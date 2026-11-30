@@ -806,7 +806,11 @@ class MeasurementChannelService:
                 or timestamp_domain != timestamp_domain.strip()
             ):
                 raise ValueError("Physical sensor channels require an explicit canonical timestamp_domain.")
-            if self._clock_domain is not None and timestamp_domain != self._clock_domain:
+            if (
+                not isinstance(self._clock_domain, str)
+                or not self._clock_domain.strip()
+                or timestamp_domain != self._clock_domain
+            ):
                 raise ValueError("Physical sensor timestamp_domain must match the configured trusted Application clock domain.")
             if "stale_after" not in definition:
                 raise ValueError("Physical sensor channels require an explicit stale_after duration.")
