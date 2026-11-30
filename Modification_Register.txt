@@ -8428,3 +8428,30 @@ Verification boundary:
   persistence round trips, runtime, CI or GUI experiments were run.
 - PR #231 remains draft; this audit does not authorize merging it.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Restore project instrumentation collection lifecycle integration
+Date: 2026-11-30
+Repository: madhuri196mishra-cpu/GridForge
+Branch: sync/root-main-preserve-fork-work-2026-11-30
+Pull request: #231
+
+Correction applied:
+- Restored the Application-owned ProjectInstrumentationCollection field,
+  typed property and setter, plus its Application-layer import.
+- The setter validates the collection type and remains the composition/lifecycle
+  boundary used by project activation and rollback; no Core or UI ownership was added.
+- Reconciled against the current authoritative root-main bootstrap and
+  ProjectPersistenceService, which already contain the matching collection
+  activation, candidate-target validation, rollback snapshot, load and save paths.
+  Those root implementations were retained unchanged.
+- Preserved the separate physical MeasurementSourceReference identity domain;
+  electrical MeasurementChannel EndpointReference semantics remain unchanged.
+- No physical cable routing or tray model was introduced.
+
+Verification boundary:
+- Static fetch-back only; no tests, imports, persistence round trips, runtime,
+  CI, GUI or startup experiments were run.
+- PR #231 remains draft/open and neither repository main branch was modified.
+======================================================================
