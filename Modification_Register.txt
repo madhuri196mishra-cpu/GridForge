@@ -8473,6 +8473,9 @@ Correction applied:
 - Restored explicit candidate ProjectInstrumentationCollection injection into
   MeasurementChannelService.activate; the service validates project identity
   and physical installation targets before provisioning channel definitions.
+- Corrected bootstrap to pass measurement_clock_domain (the configured domain
+  identifier, not the clock callable) into MeasurementChannelService. Physical
+  channels now require a non-empty trusted domain and an exact match.
 - Physical source channels resolve MeasurementSourceReference against the
   candidate project collection and require one matching installation/interface.
   A physical installation cannot be assigned to multiple channels in one
