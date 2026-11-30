@@ -8353,3 +8353,32 @@ Ownership and scope:
 Verification:
 - Static source fetch-back only. No tests, imports, runtime, GUI, startup, or
   CI were executed.
+
+======================================================================
+GridForge V2 — Preserve fork dynamics component APIs during root-main synchronization
+Date: 2026-11-30
+Repository: madhuri196mishra-cpu/GridForge
+Branch: sync/root-main-preserve-fork-work-2026-11-30
+Pull request: #231
+
+Reconciliation:
+- Retained the authoritative root-main dynamic solver exports and appended
+  the fork's public component-contract, dynamic-state-layout,
+  component-assembly and derivative-assembly exports to
+  core/solver/dynamics/__init__.py.
+- Preserved the fork-only implementation modules and their existing symbols:
+  DynamicComponentInputs, DynamicComponentEvaluation, DynamicStateComponent,
+  DynamicSystemStateLayout, DynamicComponentBinding,
+  DynamicComponentBatchEvaluation, DynamicSystemDerivativeAssembly,
+  MachineDerivativeEvaluator and composed derivative evaluation.
+- Retained root DAE, transient-stability and event exports; no root solver
+  implementation was replaced. No duplicate solver or state authority added.
+
+Verification boundary:
+- Fetch-back confirms the combined package initializer contains the root
+  transient/DAE exports and all fork component-assembly API exports.
+- Static source review only. No imports, tests, numerical simulations, CI,
+  runtime or GUI experiments were run.
+- PR #231 remains draft pending semantic reconciliation of Application,
+  MeasurementChannel and persistence shared paths.
+======================================================================
