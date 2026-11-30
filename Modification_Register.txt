@@ -8382,3 +8382,49 @@ Verification boundary:
 - PR #231 remains draft pending semantic reconciliation of Application,
   MeasurementChannel and persistence shared paths.
 ======================================================================
+
+======================================================================
+GridForge V2 — Measurement source provenance boundary audit during root-main reconciliation
+Date: 2026-11-30
+Repository: madhuri196mishra-cpu/GridForge
+Branch: sync/root-main-preserve-fork-work-2026-11-30
+Pull request: #231
+
+Audit findings:
+- Root and fork MeasurementChannel share the same blob at the audited
+  baseline. The canonical channel retains EndpointReference terminal identity,
+  sample authority, engineering configuration and validity semantics.
+- Root and fork MeasurementProvisioning are also identical. Its current
+  contract is specifically for physical electrical equipment terminals
+  (including CT/PT/CVT secondary-role checks); it is not a generic source
+  registry or a provisioning path for non-electrical sensor interfaces.
+- The fork-only MeasurementSourceInterface, PhysicalMeasurementSource,
+  MeasurementSourceInstallation and MeasurementSourceReference value objects
+  deliberately model a separate identity domain. Their module documentation
+  prohibits treating these identities as electrical EndpointReference values.
+- ProjectInstrumentationCollection owns source records and monitored-point
+  installation associations. Its target validator resolves equipment and
+  transformer winding identities without creating electrical topology edges.
+- The fork's Application/bootstrap/persistence integration for this collection
+  is absent from the root-main versions selected in the staged sync. The
+  measurement service's current channel serialization/provisioning path still
+  requires a terminal EndpointReference and resolves it through Network.
+
+Reconciliation decision:
+- Preserve the root MeasurementChannel, MeasurementProvisioning and
+  MeasurementChannelService contracts unchanged; do not coerce a
+  MeasurementSourceReference into EndpointReference or invent a terminal for
+  a non-electrical instrument.
+- Retain the fork-only source/reference/installation modules as separate
+  project instrumentation domain types.
+- Defer runtime lifecycle integration until Application activation/rollback,
+  bootstrap composition, measurement service ownership and project
+  persistence/load/save can be reconciled together. A partial setter or
+  serializer-only patch would create a non-authoritative, non-persisted source
+  catalogue and is therefore intentionally not applied here.
+
+Verification boundary:
+- Static source comparison and fetch-back review only. No imports, tests,
+  persistence round trips, runtime, CI or GUI experiments were run.
+- PR #231 remains draft; this audit does not authorize merging it.
+======================================================================
