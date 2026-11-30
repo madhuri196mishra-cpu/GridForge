@@ -16,6 +16,8 @@ from .instrumentation_wiring_schedules import PhysicalWiringScheduleRow, SignalL
 from .instrumentation_receiver_compatibility import ReceiverCompatibility, validate_control_receiver, validate_protection_receiver, validate_control_mapping_binding, validate_protection_configuration_binding, validate_inventory_receiver_bindings
 from .electrical_connection_service import ElectricalConnectionCommandHandlers, ElectricalConnectionService
 from .measurement_channel_service import MeasurementChannelService, MeasurementSampleAttestation
+from .temperature_acquisition_service import (TemperatureCalibration, RTDAcquisitionConfiguration, ThermocoupleAcquisitionConfiguration, PreparedTemperatureSample, TemperatureAcquisitionService)
+from .analog_acquisition_service import (AnalogInputKind, AnalogCalibration, AnalogInputConfiguration, PreparedAnalogSample, AnalogAcquisitionService)
 from .ct_measurement_association_service import CTMeasurementAssociationService
 from .simple_wire_service import SimpleWireConnectionCommandHandlers, SimpleWireConnectionService
 from .phase_domain_conductor_service import PhaseDomainConductorNetworkCommandHandlers, PhaseDomainConductorNetworkService
@@ -31,6 +33,16 @@ __all__ = [
     "ElectricalConnectionService",
     "MeasurementChannelService",
     "MeasurementSampleAttestation",
+    "TemperatureCalibration",
+    "RTDAcquisitionConfiguration",
+    "ThermocoupleAcquisitionConfiguration",
+    "PreparedTemperatureSample",
+    "TemperatureAcquisitionService",
+    "AnalogInputKind",
+    "AnalogCalibration",
+    "AnalogInputConfiguration",
+    "PreparedAnalogSample",
+    "AnalogAcquisitionService",
     "CTMeasurementAssociationService",
     "SimpleWireConnectionCommandHandlers",
     "SimpleWireConnectionService",

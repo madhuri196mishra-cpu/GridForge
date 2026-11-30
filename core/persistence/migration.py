@@ -417,6 +417,25 @@ class _ProjectSchema9To10(ProjectMigration):
         return result
 
 
+class _ProjectSchema10To11(ProjectMigration):
+    source_schema = 10
+    target_schema = 11
+
+    def migrate(self, data: Mapping[str, Any]) -> Mapping[str, Any]:
+        result = deepcopy(dict(data))
+        if result.get("schema") != self.source_schema:
+            raise ProjectMigrationError("Project schema 10-to-11 received a non-schema-10 payload.")
+        # Acquisition conversion profiles are new durable configuration.
+        # Existing projects receive an explicit empty inventory; no analog,
+        # RTD or thermocouple coefficients are inferred from channel metadata.
+        result.setdefault(
+            "acquisition_profiles",
+            {"schema": 1, "profiles": []},
+        )
+        result["schema"] = self.target_schema
+        return result
+
+
 class SLDMigrationError(ProjectMigrationError):
     """Raised when an historical SLD representation cannot be migrated."""
 
@@ -845,6 +864,7 @@ class ProjectPersistenceMigration:
         7: _ProjectSchema7To8(),
         8: _ProjectSchema8To9(),
         9: _ProjectSchema9To10(),
+        10: _ProjectSchema10To11(),
     }
     _sld_steps: dict[int, SLDMigration] = {1: _SLDSchema1To2(), 2: _SLDSchema2To3(), 3: _SLDSchema3To4()}
 

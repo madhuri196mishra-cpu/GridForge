@@ -876,10 +876,12 @@ def create_application(
 
     persistence = ProjectPersistenceService()
     dynamic_models = DynamicMachineModelRegistry()
+    active_acquisition_profiles: tuple[Mapping[str, Any], ...] = ()
 
     def activate_project_state(context: ProjectContext | None, loaded, network: Network, generation: int):
         """Install project-scoped protection/dynamic runtime state transactionally."""
-        nonlocal synchronism_guard
+        nonlocal synchronism_guard, active_acquisition_profiles
+        previous_acquisition_profiles = active_acquisition_profiles
         previous_configuration = protection_configuration_service.configuration
         previous_synchronism_guard = synchronism_guard
         previous_measurement_state = measurement_channel_service.snapshot_state()
@@ -913,7 +915,8 @@ def create_application(
             application.configure_control_signal_mapping(previous_control_signal_mapping)
 
         def restore_project_state() -> None:
-            nonlocal synchronism_guard
+            nonlocal synchronism_guard, active_acquisition_profiles
+            active_acquisition_profiles = previous_acquisition_profiles
             synchronism_guard = previous_synchronism_guard
             measurement_channel_service.restore_state(previous_measurement_state)
             instrumentation_wiring_service.restore_state(previous_wiring_state)
@@ -955,6 +958,10 @@ def create_application(
                 generation=generation,
             )
             temperature_instrument_service.validate_measurement_channels()
+            active_acquisition_profiles = (
+                tuple(dict(item) for item in loaded.acquisition_profiles)
+                if context is not None and loaded is not None else ()
+            )
             if context is None:
                 application.set_draft_network_collection(None)
                 control_service.activate(ControlConfiguration.empty("closed-project"))
@@ -1198,6 +1205,7 @@ def create_application(
             instrumentation_wiring=instrumentation_wiring_service.inventory,
             temperature_instruments=temperature_instrument_service.inventory,
             configuration_reviews=application.configuration_reviews,
+            acquisition_profiles=active_acquisition_profiles,
             protection_presentation=(                application.protection_presentation.to_dict()
                 if callable(getattr(getattr(application, "protection_presentation", None), "to_dict", None))
                 else getattr(application, "protection_presentation", None)

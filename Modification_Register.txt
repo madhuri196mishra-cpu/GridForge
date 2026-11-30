@@ -8387,3 +8387,82 @@ Remaining:
 Verification:
 - GitHub source edits and fetch-back only. No tests, imports, CI, hardware,
   runtime, GUI or project save/reopen checks were executed.
+
+
+======================================================================
+GridForge V2 — Industrial analog acquisition and channel scaling
+Date: 2026-11-30
+Issue: #1200
+Branch: feat/issue-1200-analog-acquisition
+
+Correction:
+- Added Application-owned AnalogAcquisitionService and explicit 4–20 mA /
+  voltage input configurations. Device and protocol drivers remain external.
+- Input profiles declare raw electrical range/unit, target MeasurementSignalType,
+  engineering range/unit, input identity and optional revisioned calibration.
+  Voltage profiles support explicit configured ranges such as 0–10 V or 1–5 V;
+  no range is inferred from a hardware module.
+- Rejects non-finite values, out-of-range electrical inputs, invalid/unknown
+  quality, channel signal-type mismatch and engineering-unit mismatch.
+  Optional overrange tolerance is explicit and clamps only within that band.
+- Adds raw/engineering value provenance and calibration identity/revision.
+- Publication delegates to trusted MeasurementChannelService ingress and
+  checks channel, quality and availability attestation consistency.
+- Compensates for MeasurementChannel scale/polarity before publication so
+  the consumer-facing engineering value is not scaled or polarity-adjusted
+  twice. Applied the same correction to TemperatureAcquisitionService.
+- Added source-level regression cases for 4–20 mA, voltage scaling,
+  calibration, range/quality/channel validation and trusted publication.
+- Exported the analog acquisition API from Application services.
+
+Remaining:
+- Actual PLC/remote-I/O/DAQ/fieldbus/OPC UA/Modbus/IEC 61850 adapters,
+  device discovery, hardware channel addressing and authenticated transport.
+- Acquisition profile persistence/versioning and project lifecycle binding.
+- Diagnostic status publication for open circuit, short circuit, under-range,
+  over-range, wire break and device fault (not numeric substitution).
+- Sampling scheduler, buffering, filtering, anti-aliasing, deadband and
+  alarm/event semantics.
+- Calibration certificate traceability, uncertainty and drift management.
+- Issue #1200 remains open.
+
+Verification:
+- GitHub source edits and fetch-back only. No tests, imports, CI, hardware,
+  runtime, GUI or project save/reopen checks were executed.
+
+======================================================================
+
+GridForge V2 — Acquisition profile persistence contract
+Date: 2026-11-30
+Issue: #1200
+Branch: feat/issue-1200-acquisition-profile-persistence
+
+Correction:
+- Added canonical project-schema 10-to-11 migration with an explicit empty
+  acquisition profile inventory for historical projects. No sensor constants,
+  calibration coefficients or hardware configuration are inferred.
+- Added a strict persistence codec for ANALOG, RTD and THERMOCOUPLE profiles.
+  Stable profile/source/channel identities and declarative configuration are
+  persisted; non-finite values and runtime objects are rejected.
+- Project save/load now carries acquisition profile records and validates each
+  profile's MeasurementChannel reference against the same project's channel
+  definitions.
+- Project activation installs the loaded declarative profile set; transition
+  rollback restores the prior set, and save sources the active project's
+  profiles so a subsequent save does not erase restored records.
+- Added regression-test source for codec round-trip, duplicate identities,
+  non-durable values, project-local channel references and schema migration.
+
+Remaining:
+- Engineer-facing profile authoring/CRUD and an Application-owned typed profile
+  registry.
+- Rehydrate typed AnalogInputConfiguration, RTDAcquisitionConfiguration and
+  ThermocoupleAcquisitionConfiguration only after the corresponding Core
+  sensor/channel identities are active and validated.
+- Validate profile-to-physical-sensor identity and equipment type at activation.
+- Approved RTD/thermocouple coefficient packs, hardware adapters, calibration
+  traceability/uncertainty, filtering, diagnostics and freshness remain open.
+- Issue #1200 remains open.
+
+Verification: source-level changes only; no tests, imports, CI, hardware,
+runtime activation or save/reopen checks were executed.
