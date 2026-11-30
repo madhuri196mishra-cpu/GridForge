@@ -22,11 +22,16 @@ class TemperatureInstrumentSerializationError(ValueError):
 
 
 def _terminal_to_dict(item: WiringTerminalReference) -> dict[str, str]:
-    return {"equipment_id": item.equipment_id, "terminal_role": item.terminal_role, "designation": item.designation}
+    result = {"equipment_id": item.equipment_id, "terminal_role": item.terminal_role, "designation": item.designation}
+    if item.terminal_point_id is not None:
+        result["terminal_point_id"] = item.terminal_point_id
+    return result
 
 
 def _terminal_from_dict(data: Mapping[str, Any]) -> WiringTerminalReference:
-    if not isinstance(data, Mapping) or set(data) != {"equipment_id", "terminal_role", "designation"}:
+    required = {"equipment_id", "terminal_role", "designation"}
+    optional = {"terminal_point_id"}
+    if not isinstance(data, Mapping) or not required.issubset(data) or set(data) - required - optional:
         raise TemperatureInstrumentSerializationError("Malformed temperature instrument terminal reference.")
     return WiringTerminalReference(**dict(data))
 

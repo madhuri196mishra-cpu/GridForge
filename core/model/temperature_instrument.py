@@ -141,7 +141,7 @@ class TemperatureReceiverInput:
             raise ValueError("Receiver input must declare physical terminal references.")
         if any(item.equipment_id != self.module_equipment_id for item in terminals):
             raise ValueError("Receiver terminals must belong to module_equipment_id.")
-        if len({item.identity for item in terminals}) != len(terminals):
+        if len({item.canonical_identity for item in terminals}) != len(terminals):
             raise ValueError("Receiver input contains duplicate terminals.")
         technologies = tuple(self.supported_sensor_technologies)
         if any(not isinstance(item, TemperatureSensorTechnology) for item in technologies):
@@ -255,9 +255,9 @@ class TemperatureInstrument:
             raise TypeError("sensor_input_mappings must contain TemperatureTerminalMapping values.")
         if any(not isinstance(item, WiringTerminalReference) for item in sensor_terms + receiver_terms):
             raise TypeError("sensor_terminals and receiver_terminals must contain WiringTerminalReference values.")
-        if len({item.identity for item in sensor_terms}) != len(sensor_terms):
+        if len({item.canonical_identity for item in sensor_terms}) != len(sensor_terms):
             raise ValueError("sensor_terminals contains duplicate terminal identities.")
-        if len({item.identity for item in receiver_terms}) != len(receiver_terms):
+        if len({item.canonical_identity for item in receiver_terms}) != len(receiver_terms):
             raise ValueError("receiver_terminals contains duplicate terminal identities.")
         if any(item.equipment_id != self.sensor_equipment_id for item in sensor_terms):
             raise ValueError("Every sensor terminal must belong to sensor_equipment_id.")
@@ -278,12 +278,23 @@ class TemperatureInstrument:
                 )
         if self.sensor_technology is TemperatureSensorTechnology.THERMOCOUPLE and sensor_terms and len(sensor_terms) != 2:
             raise ValueError("Thermocouple sensor wiring must declare exactly two measurement terminals; screen/earth is separate.")
-        if len({item.sensor_terminal.identity for item in mappings}) != len(mappings):
+        if len({item.sensor_terminal.canonical_identity for item in mappings}) != len(mappings):
             raise ValueError("sensor_input_mappings contains duplicate sensor pins.")
-        if len({item.interface_terminal.identity for item in mappings}) != len(mappings):
+        if len({item.interface_terminal.canonical_identity for item in mappings}) != len(mappings):
             raise ValueError("sensor_input_mappings contains duplicate interface input pins.")
         if any(item.sensor_terminal not in sensor_terms for item in mappings):
             raise ValueError("Every mapped sensor pin must be in sensor_terminals.")
+        if self.input_mode is TemperatureInputMode.DIRECT_SENSOR:
+            if any(item.interface_terminal not in receiver_terms for item in mappings):
+                raise ValueError(
+                    "For DIRECT_SENSOR, each mapping destination must be a declared receiver terminal."
+                )
+        elif self.interface_equipment_id and any(
+            item.interface_terminal.equipment_id != self.interface_equipment_id for item in mappings
+        ):
+            raise ValueError(
+                "For intermediary temperature modes, each mapping destination must belong to interface_equipment_id."
+            )
         if self.sensor_technology is TemperatureSensorTechnology.THERMOCOUPLE and mappings:
             polarities = {item.polarity for item in mappings}
             if None in polarities or polarities != {"POSITIVE", "NEGATIVE"}:
@@ -504,6 +515,28 @@ class TemperatureInstrumentInventory:
         for instrument in self.instruments:
             if instrument.sensor_technology is TemperatureSensorTechnology.THERMOCOUPLE and instrument.sensor_input_mappings and not instrument.thermocouple_type:
                 raise ValueError(f"Temperature instrument '{instrument.id}' has mapped thermocouple pins but no explicit thermocouple_type.")
+            if instrument.sensor_input_mappings:
+                mapped_sensors = {item.sensor_terminal for item in instrument.sensor_input_mappings}
+                expected_sensors = set(instrument.sensor_terminals)
+                if mapped_sensors != expected_sensors:
+                    raise ValueError(
+                        f"Temperature instrument '{instrument.id}' sensor lead mappings must cover every declared sensor terminal exactly once."
+                    )
+                mapped_destinations = {item.interface_terminal for item in instrument.sensor_input_mappings}
+                expected_destinations = set(
+                    instrument.receiver_terminals
+                    if instrument.input_mode is TemperatureInputMode.DIRECT_SENSOR
+                    else next(
+                        (candidate.input_terminals for candidate in self.interfaces
+                         if candidate.id == instrument.interface_equipment_id),
+                        (),
+                    )
+                )
+                if mapped_destinations != expected_destinations:
+                    raise ValueError(
+                        f"Temperature instrument '{instrument.id}' lead mappings must cover every declared "
+                        "receiver or interface input terminal exactly once."
+                    )
             if instrument.interface_equipment_id:
                 interface = interfaces.get(instrument.interface_equipment_id)
                 if interface is None:
@@ -521,7 +554,7 @@ class TemperatureInstrumentInventory:
                 receiver = receiver_inputs.get(instrument.receiver_input_id)
                 if receiver is None:
                     raise ValueError(f"Temperature instrument '{instrument.id}' references a missing receiver input.")
-                if {t.identity for t in instrument.receiver_terminals} != {t.identity for t in receiver.terminals}:
+                if {t.canonical_identity for t in instrument.receiver_terminals} != {t.canonical_identity for t in receiver.terminals}:
                     raise ValueError(f"Temperature instrument '{instrument.id}' receiver terminals do not match its receiver input.")
                 if receiver.engineering_unit != instrument.unit:
                     raise ValueError(f"Temperature instrument '{instrument.id}' unit does not match receiver input engineering unit.")

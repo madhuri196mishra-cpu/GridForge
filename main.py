@@ -1774,6 +1774,8 @@ def _build_application_impl(
     for panel_id, panel in (("properties", properties_panel), ("project", project_panel), ("equipment", equipment_panel), ("element_list", element_list_panel), ("messages", messages_panel), ("study_cases", study_cases_panel)):
         if panel is None: raise RuntimeError(f"PanelsPlugin did not create required {panel_id!r} presentation.")
 
+    properties_panel.bind_instrumentation_wiring_navigator(instrumentation_wiring_navigator)
+
     def _report_action_failure(action_id: str, error: Exception) -> None:
         """Surface routed UI/Application failures in the persistent Messages panel."""
         code = str(getattr(error, "code", "") or type(error).__name__)

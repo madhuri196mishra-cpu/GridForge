@@ -192,6 +192,7 @@ class InstrumentationWiringReadModel:
     terminal_points: tuple[Mapping[str, Any], ...] = ()
     terminal_accessories: tuple[Mapping[str, Any], ...] = ()
     ct_secondary_circuits: tuple[Mapping[str, Any], ...] = ()
+    voltage_transformer_secondary_circuits: tuple[Mapping[str, Any], ...] = ()
     endpoint_bindings: tuple[Mapping[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
@@ -202,6 +203,7 @@ class InstrumentationWiringReadModel:
         for name in (
             "cables", "cores", "panel_wires", "signals", "signal_bindings", "tag_policy", "endpoint_bindings",
             "connection_hops", "terminal_blocks", "terminal_points", "terminal_accessories", "ct_secondary_circuits",
+            "voltage_transformer_secondary_circuits",
         ):
             values = tuple(getattr(self, name))
             if any(not isinstance(item, Mapping) for item in values):
@@ -1037,6 +1039,7 @@ class InstrumentationWiringSchedulesReadModel:
     instrument_loop_schedule: tuple[Mapping[str, Any], ...] = ()
     interconnection_list: tuple[Mapping[str, Any], ...] = ()
     point_to_point_list: tuple[Mapping[str, Any], ...] = ()
+    voltage_transformer_secondary_schedule: tuple[Mapping[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.project_id, str) or not self.project_id.strip():
@@ -1046,7 +1049,7 @@ class InstrumentationWiringSchedulesReadModel:
         for name in (
             "cable_schedule", "core_schedule", "terminal_plan",
             "instrument_loop_schedule", "interconnection_list",
-            "point_to_point_list",
+            "point_to_point_list", "voltage_transformer_secondary_schedule",
         ):
             values = tuple(getattr(self, name))
             if any(not isinstance(item, Mapping) for item in values):

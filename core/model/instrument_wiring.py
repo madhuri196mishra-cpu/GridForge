@@ -290,11 +290,13 @@ class CableCore:
     thermocouple_type: Optional[str] = None
     thermocouple_polarity: Optional[str] = None
     revision: int = 1
+    lifecycle_status: str = "PLANNED"
 
     def __post_init__(self) -> None:
         for field in ("id", "cable_id"):
             object.__setattr__(self, field, _required_text(getattr(self, field), field))
         object.__setattr__(self, "core_number", _positive_int(self.core_number, "core_number"))
+        object.__setattr__(self, "lifecycle_status", _lifecycle_status(self.lifecycle_status))
         if not isinstance(self.role, WiringConductorRole):
             raise TypeError("role must be a WiringConductorRole.")
         path = tuple(self.terminal_path)
@@ -336,10 +338,12 @@ class PanelWire:
     thermocouple_polarity: Optional[str] = None
     thermocouple_cable_designation: Optional[str] = None
     revision: int = 1
+    lifecycle_status: str = "PLANNED"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", _required_text(self.id, "id"))
         object.__setattr__(self, "tag", _required_text(self.tag, "tag"))
+        object.__setattr__(self, "lifecycle_status", _lifecycle_status(self.lifecycle_status))
         if not isinstance(self.role, WiringConductorRole):
             raise TypeError("role must be a WiringConductorRole.")
         path = tuple(self.terminal_path)
@@ -622,6 +626,10 @@ class CTSecondaryCircuit:
     shorting_s2_terminal_point_id: str
     secondary_state: CTSecondaryCircuitState = CTSecondaryCircuitState.UNKNOWN
     test_disconnect_accessory_id: Optional[str] = None
+    test_disconnect_ct_s1_terminal_point_id: Optional[str] = None
+    test_disconnect_ct_s2_terminal_point_id: Optional[str] = None
+    test_disconnect_burden_s1_terminal_point_id: Optional[str] = None
+    test_disconnect_burden_s2_terminal_point_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         for name in ("id", "ct_id", "phase", "shorting_accessory_id",
@@ -646,6 +654,106 @@ class CTSecondaryCircuit:
             raise TypeError("secondary_state must be a CTSecondaryCircuitState.")
         object.__setattr__(self, "test_disconnect_accessory_id",
                            _optional_text(self.test_disconnect_accessory_id, "test_disconnect_accessory_id"))
+        test_point_fields = (
+            "test_disconnect_ct_s1_terminal_point_id",
+            "test_disconnect_ct_s2_terminal_point_id",
+            "test_disconnect_burden_s1_terminal_point_id",
+            "test_disconnect_burden_s2_terminal_point_id",
+        )
+        for name in test_point_fields:
+            object.__setattr__(self, name, _optional_text(getattr(self, name), name))
+        if self.test_disconnect_accessory_id is None:
+            if any(getattr(self, name) is not None for name in test_point_fields):
+                raise ValueError("CT test-disconnect pole terminal points require test_disconnect_accessory_id.")
+        elif any(getattr(self, name) is None for name in test_point_fields):
+            raise ValueError(
+                "A CT test-disconnect requires explicit CT-side S1/S2 and burden-side S1/S2 terminal-point IDs."
+            )
+        elif len({getattr(self, name) for name in test_point_fields}) != 4:
+            raise ValueError("CT test-disconnect pole terminal-point IDs must be four distinct points.")
+
+
+class VoltageTransformerKind(str, Enum):
+    PT = "PT"
+    CVT = "CVT"
+
+
+class VoltageTransformerSecondaryState(str, Enum):
+    IN_SERVICE = "IN_SERVICE"
+    ISOLATED = "ISOLATED"
+    UNKNOWN = "UNKNOWN"
+
+
+@dataclass(frozen=True, slots=True)
+class VoltageTransformerSecondaryCircuit:
+    """One explicitly routed PT/CVT secondary winding circuit.
+
+    This record describes only the instrument-transformer secondary circuit.
+    Primary topology and ratio remain owned by the PT/CVT Core equipment.
+    Fuse and single-point earth links are represented by terminal accessories.
+    """
+    id: str
+    transformer_kind: VoltageTransformerKind
+    transformer_id: str
+    phase: str
+    secondary_a_terminal: WiringTerminalReference
+    secondary_b_terminal: WiringTerminalReference
+    a_carrier_ids: tuple[str, ...]
+    b_carrier_ids: tuple[str, ...]
+    a_destination_terminal_point_id: str
+    b_destination_terminal_point_id: str
+    fused_leg: str
+    fuse_accessory_id: str
+    fuse_input_terminal_point_id: str
+    fuse_output_terminal_point_id: str
+    earth_accessory_id: str
+    earth_secondary_terminal_point_id: str
+    earth_pe_terminal_point_id: str
+    state: VoltageTransformerSecondaryState = VoltageTransformerSecondaryState.UNKNOWN
+
+    def __post_init__(self) -> None:
+        for name in ("id", "transformer_id", "phase", "a_destination_terminal_point_id",
+                     "b_destination_terminal_point_id", "fused_leg", "fuse_accessory_id",
+                     "fuse_input_terminal_point_id", "fuse_output_terminal_point_id",
+                     "earth_accessory_id", "earth_secondary_terminal_point_id",
+                     "earth_pe_terminal_point_id"):
+            object.__setattr__(self, name, _required_text(getattr(self, name), name))
+        if not isinstance(self.transformer_kind, VoltageTransformerKind):
+            raise TypeError("transformer_kind must be a VoltageTransformerKind.")
+        if not isinstance(self.state, VoltageTransformerSecondaryState):
+            raise TypeError("state must be a VoltageTransformerSecondaryState.")
+        expected_roles = (
+            ("secondary_a", "secondary_b") if self.transformer_kind is VoltageTransformerKind.PT
+            else ("X1", "X2")
+        )
+        if not isinstance(self.secondary_a_terminal, WiringTerminalReference) or not isinstance(self.secondary_b_terminal, WiringTerminalReference):
+            raise TypeError("PT/CVT secondary terminals must be WiringTerminalReference values.")
+        for reference, role in zip((self.secondary_a_terminal, self.secondary_b_terminal), expected_roles):
+            if (reference.equipment_id, reference.terminal_role) != (self.transformer_id, role):
+                raise ValueError(
+                    f"{self.transformer_kind.value} secondary terminal must resolve to "
+                    f"{self.transformer_id}:{role}."
+                )
+        if self.secondary_a_terminal.identity == self.secondary_b_terminal.identity:
+            raise ValueError("PT/CVT secondary terminals must be distinct.")
+        for name in ("a_carrier_ids", "b_carrier_ids"):
+            values = tuple(_required_text(value, name) for value in getattr(self, name))
+            if not values or len(values) != len(set(values)):
+                raise ValueError(f"{name} must contain non-empty unique carrier IDs.")
+            object.__setattr__(self, name, values)
+        if set(self.a_carrier_ids) & set(self.b_carrier_ids):
+            raise ValueError("PT/CVT secondary A and B routes must not reuse physical carriers.")
+        object.__setattr__(self, "fused_leg", self.fused_leg.strip().upper())
+        if self.fused_leg not in {"A", "B"}:
+            raise ValueError("fused_leg must identify exactly one fused secondary leg: A or B.")
+        if self.a_destination_terminal_point_id == self.b_destination_terminal_point_id:
+            raise ValueError("PT/CVT secondary A and B destination terminal points must be distinct.")
+        if len(self.a_carrier_ids if self.fused_leg == "A" else self.b_carrier_ids) < 2:
+            raise ValueError("The fused PT/CVT secondary leg must contain carriers on both sides of the fuse link.")
+        if self.fuse_input_terminal_point_id == self.fuse_output_terminal_point_id:
+            raise ValueError("PT/CVT fuse input and output terminal points must be distinct.")
+        if self.earth_secondary_terminal_point_id == self.earth_pe_terminal_point_id:
+            raise ValueError("PT/CVT earth link must connect a secondary point to a distinct PE point.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -668,6 +776,7 @@ class InstrumentationWiringInventory:
     terminal_accessories: tuple[TerminalAccessory, ...] = ()
     endpoint_bindings: tuple[SignalEndpointBinding, ...] = ()
     ct_secondary_circuits: tuple[CTSecondaryCircuit, ...] = ()
+    voltage_transformer_secondary_circuits: tuple[VoltageTransformerSecondaryCircuit, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.tag_policy, WiringTagPolicy):
@@ -684,6 +793,7 @@ class InstrumentationWiringInventory:
             ("terminal_points", self.terminal_points, TerminalPoint),
             ("terminal_accessories", self.terminal_accessories, TerminalAccessory),
             ("ct_secondary_circuits", self.ct_secondary_circuits, CTSecondaryCircuit),
+            ("voltage_transformer_secondary_circuits", self.voltage_transformer_secondary_circuits, VoltageTransformerSecondaryCircuit),
         )
         for name, values, expected_type in collections:
             values = tuple(values)
@@ -751,6 +861,14 @@ class InstrumentationWiringInventory:
                     f"Physical connection hop '{hop.id}' references missing "
                     f"{hop.carrier_kind.value.lower()} '{hop.carrier_id}'."
                 )
+            if (
+                carrier.lifecycle_status not in _ACTIVE_LIFECYCLE_STATUSES
+                and hop.lifecycle_status in _ACTIVE_LIFECYCLE_STATUSES
+            ):
+                raise ValueError(
+                    f"Physical connection hop '{hop.id}' cannot remain active because "
+                    f"carrier '{carrier.id}' is {carrier.lifecycle_status}."
+                )
             path = carrier.terminal_path
             pair = (hop.from_terminal.canonical_identity, hop.to_terminal.canonical_identity)
             adjacent_pairs = {
@@ -815,6 +933,17 @@ class InstrumentationWiringInventory:
                 raise ValueError(f"Signal binding '{binding.id}' references missing cable core '{binding.carrier_id}'.")
             if binding.carrier_kind is CarrierKind.PANEL_WIRE and binding.carrier_id not in {item.id for item in self.panel_wires}:
                 raise ValueError(f"Signal binding '{binding.id}' references missing panel wire '{binding.carrier_id}'.")
+            physical_carrier = (
+                next((item for item in self.cores if item.id == binding.carrier_id), None)
+                if binding.carrier_kind is CarrierKind.CABLE_CORE
+                else next((item for item in self.panel_wires if item.id == binding.carrier_id), None)
+                if binding.carrier_kind is CarrierKind.PANEL_WIRE else None
+            )
+            if physical_carrier is not None and physical_carrier.lifecycle_status not in _ACTIVE_LIFECYCLE_STATUSES:
+                raise ValueError(
+                    f"Signal binding '{binding.id}' cannot reference {physical_carrier.lifecycle_status.lower()} "
+                    f"physical carrier '{physical_carrier.id}'."
+                )
             if binding.carrier_kind in {CarrierKind.FIBRE, CarrierKind.LOGICAL} and binding.carrier_id in carrier_ids:
                 raise ValueError(
                     f"Signal binding '{binding.id}' reuses a physical core/wire ID "
@@ -958,6 +1087,134 @@ class InstrumentationWiringInventory:
         carrier_by_id.update({item.id: item for item in self.panel_wires})
         accessory_by_id = {item.id: item for item in self.terminal_accessories}
         point_by_id = {item.id: item for item in self.terminal_points}
+        vt_circuits: set[tuple[str, str]] = set()
+        for circuit in self.voltage_transformer_secondary_circuits:
+            key = (circuit.transformer_id, circuit.phase)
+            if key in vt_circuits:
+                raise ValueError(
+                    f"Voltage transformer '{circuit.transformer_id}' has duplicate secondary circuit phase '{circuit.phase}'."
+                )
+            vt_circuits.add(key)
+            for route_name, carrier_ids, source_terminal, destination_point_id in (
+                ("A", circuit.a_carrier_ids, circuit.secondary_a_terminal, circuit.a_destination_terminal_point_id),
+                ("B", circuit.b_carrier_ids, circuit.secondary_b_terminal, circuit.b_destination_terminal_point_id),
+            ):
+                route = [carrier_by_id.get(carrier_id) for carrier_id in carrier_ids]
+                if any(carrier is None for carrier in route):
+                    missing = next(carrier_id for carrier_id, carrier in zip(carrier_ids, route) if carrier is None)
+                    raise ValueError(f"PT/CVT secondary circuit '{circuit.id}' references missing carrier '{missing}'.")
+                if any(carrier.lifecycle_status not in _ACTIVE_LIFECYCLE_STATUSES for carrier in route):
+                    raise ValueError(f"PT/CVT secondary circuit '{circuit.id}' route {route_name} references an inactive carrier.")
+                if any(carrier.role not in {WiringConductorRole.SIGNAL, WiringConductorRole.RETURN} for carrier in route):
+                    raise ValueError(f"PT/CVT secondary circuit '{circuit.id}' route {route_name} must use SIGNAL or RETURN conductors.")
+                if any(len(carrier.terminal_path) < 2 for carrier in route):
+                    raise ValueError(f"PT/CVT secondary circuit '{circuit.id}' route {route_name} contains an incomplete carrier path.")
+                first = route[0].terminal_path
+                if source_terminal.canonical_identity not in {first[0].canonical_identity, first[-1].canonical_identity}:
+                    raise ValueError(f"PT/CVT secondary route {route_name} '{circuit.id}' does not start at its exact transformer winding terminal.")
+                fuse_used = False
+                fuse_pair = tuple(sorted((circuit.fuse_input_terminal_point_id, circuit.fuse_output_terminal_point_id)))
+                for left, right in zip(route, route[1:]):
+                    left_ends = {left.terminal_path[0].canonical_identity, left.terminal_path[-1].canonical_identity}
+                    right_ends = {right.terminal_path[0].canonical_identity, right.terminal_path[-1].canonical_identity}
+                    if left_ends.intersection(right_ends):
+                        continue
+                    left_points = {item.terminal_point_id for item in (left.terminal_path[0], left.terminal_path[-1])}
+                    right_points = {item.terminal_point_id for item in (right.terminal_path[0], right.terminal_path[-1])}
+                    input_point, output_point = (
+                        circuit.fuse_input_terminal_point_id, circuit.fuse_output_terminal_point_id
+                    )
+                    fuse_crosses_gap = (
+                        (input_point in left_points and output_point in right_points)
+                        or (output_point in left_points and input_point in right_points)
+                    )
+                    if route_name == circuit.fused_leg and not fuse_used and fuse_crosses_gap:
+                        fuse_used = True
+                        continue
+                    raise ValueError(f"PT/CVT secondary route {route_name} '{circuit.id}' is discontinuous between physical carriers.")
+                final = route[-1].terminal_path
+                if destination_point_id not in {final[0].terminal_point_id, final[-1].terminal_point_id}:
+                    raise ValueError(f"PT/CVT secondary route {route_name} '{circuit.id}' does not terminate at its declared terminal point.")
+                if route_name == circuit.fused_leg and not fuse_used:
+                    raise ValueError(f"PT/CVT secondary route {route_name} '{circuit.id}' does not physically traverse its declared fuse-link points.")
+            for carrier_id in circuit.a_carrier_ids + circuit.b_carrier_ids:
+                carrier = carrier_by_id.get(carrier_id)
+                if carrier is None:
+                    raise ValueError(
+                        f"PT/CVT secondary circuit '{circuit.id}' references missing carrier '{carrier_id}'."
+                    )
+                if carrier.lifecycle_status not in _ACTIVE_LIFECYCLE_STATUSES:
+                    raise ValueError(
+                        f"PT/CVT secondary circuit '{circuit.id}' references inactive physical carrier '{carrier_id}'."
+                    )
+                if carrier.role not in {WiringConductorRole.SIGNAL, WiringConductorRole.RETURN}:
+                    raise ValueError(
+                        f"PT/CVT secondary carrier '{carrier_id}' must use SIGNAL or RETURN conductor role."
+                    )
+                if len(carrier.terminal_path) < 2:
+                    raise ValueError(
+                        f"PT/CVT secondary carrier '{carrier_id}' has no complete terminal path."
+                    )
+            fuse = accessory_by_id.get(circuit.fuse_accessory_id)
+            if fuse is None or fuse.kind is not TerminalAccessoryKind.FUSE_LINK:
+                raise ValueError(f"PT/CVT secondary circuit '{circuit.id}' requires a registered FUSE_LINK accessory.")
+            fuse_pair = tuple(sorted((circuit.fuse_input_terminal_point_id, circuit.fuse_output_terminal_point_id)))
+            if fuse_pair not in fuse.conductive_pairs:
+                raise ValueError(
+                    f"PT/CVT secondary circuit '{circuit.id}' fuse accessory must explicitly bridge its declared input/output points."
+                )
+            earth = accessory_by_id.get(circuit.earth_accessory_id)
+            if earth is None or earth.kind is not TerminalAccessoryKind.EARTH_LINK:
+                raise ValueError(f"PT/CVT secondary circuit '{circuit.id}' requires one registered EARTH_LINK accessory.")
+            earth_pair = tuple(sorted((circuit.earth_secondary_terminal_point_id, circuit.earth_pe_terminal_point_id)))
+            if earth_pair not in earth.conductive_pairs:
+                raise ValueError(
+                    f"PT/CVT secondary circuit '{circuit.id}' earth accessory must explicitly bridge its secondary and PE points."
+                )
+            if circuit.fuse_accessory_id == circuit.earth_accessory_id:
+                raise ValueError("PT/CVT fuse and earth functions must use distinct terminal accessories.")
+            if circuit.earth_secondary_terminal_point_id not in {
+                circuit.a_destination_terminal_point_id, circuit.b_destination_terminal_point_id
+            }:
+                raise ValueError("PT/CVT single-point earth must be connected to exactly one declared secondary destination point.")
+            if point_by_id.get(circuit.earth_pe_terminal_point_id) is None or point_by_id[circuit.earth_pe_terminal_point_id].function.upper() not in {
+                "PE", "PROTECTIVE_EARTH", "EARTH"
+            }:
+                raise ValueError("PT/CVT earth link destination must be an explicitly designated protective-earth terminal point.")
+            duplicate_earths = [
+                item.id for item in self.terminal_accessories
+                if item.kind is TerminalAccessoryKind.EARTH_LINK
+                and item.id != circuit.earth_accessory_id
+                and circuit.earth_secondary_terminal_point_id in item.terminal_point_ids
+            ]
+            if duplicate_earths:
+                raise ValueError(
+                    f"PT/CVT secondary circuit '{circuit.id}' has more than one declared earth link at its secondary point: "
+                    + ", ".join(duplicate_earths)
+                )
+            accessory_point_ids = (
+                circuit.fuse_input_terminal_point_id, circuit.fuse_output_terminal_point_id,
+                circuit.earth_secondary_terminal_point_id, circuit.earth_pe_terminal_point_id,
+            )
+            if any(point_id not in point_by_id for point_id in accessory_point_ids):
+                raise ValueError(f"PT/CVT secondary circuit '{circuit.id}' references a missing terminal point.")
+            for accessory, pair in ((fuse, fuse_pair), (earth, earth_pair)):
+                if any(point_by_id[point_id].terminal_block_id != accessory.terminal_block_id for point_id in pair):
+                    raise ValueError(
+                        f"PT/CVT secondary circuit '{circuit.id}' accessory points must belong to their accessory terminal block."
+                    )
+            if circuit.state is VoltageTransformerSecondaryState.IN_SERVICE:
+                if fuse.state is not TerminalAccessoryState.CLOSED:
+                    raise ValueError(f"PT/CVT secondary circuit '{circuit.id}' is IN_SERVICE with its fuse link not CLOSED.")
+                if earth.state is not TerminalAccessoryState.CLOSED:
+                    raise ValueError(
+                        f"PT/CVT secondary circuit '{circuit.id}' requires its declared single-point secondary earth link CLOSED while IN_SERVICE."
+                    )
+            elif circuit.state is VoltageTransformerSecondaryState.ISOLATED:
+                if fuse.state is not TerminalAccessoryState.OPEN:
+                    raise ValueError(f"PT/CVT secondary circuit '{circuit.id}' is ISOLATED but its fuse link is not OPEN.")
+            elif circuit.state is VoltageTransformerSecondaryState.UNKNOWN:
+                raise ValueError(f"PT/CVT secondary circuit '{circuit.id}' has UNKNOWN service state.")
         ct_phases: set[tuple[str, str]] = set()
         for circuit in self.ct_secondary_circuits:
             phase_key = (circuit.ct_id, circuit.phase)
@@ -967,6 +1224,17 @@ class InstrumentationWiringInventory:
             for carrier_id in circuit.s1_carrier_ids + circuit.s2_carrier_ids:
                 if carrier_id not in carrier_by_id:
                     raise ValueError(f"CT secondary circuit '{circuit.id}' references missing carrier '{carrier_id}'.")
+                carrier = carrier_by_id[carrier_id]
+                if carrier.lifecycle_status not in _ACTIVE_LIFECYCLE_STATUSES:
+                    raise ValueError(
+                        f"CT secondary circuit '{circuit.id}' references {carrier.lifecycle_status.lower()} "
+                        f"physical carrier '{carrier_id}'; reconcile the CT circuit before retiring or replacing it."
+                    )
+                if carrier.role not in {WiringConductorRole.SIGNAL, WiringConductorRole.RETURN}:
+                    raise ValueError(
+                        f"CT secondary circuit '{circuit.id}' carrier '{carrier_id}' has conductor role "
+                        f"{carrier.role.value}; only SIGNAL or RETURN conductors may form an S1/S2 route."
+                    )
             for route_name, carrier_ids, source_terminal, target_point_id in (
                 ("S1", circuit.s1_carrier_ids, circuit.s1_terminal, circuit.shorting_s1_terminal_point_id),
                 ("S2", circuit.s2_carrier_ids, circuit.s2_terminal, circuit.shorting_s2_terminal_point_id),
@@ -1006,6 +1274,33 @@ class InstrumentationWiringInventory:
                 test_accessory = accessory_by_id.get(circuit.test_disconnect_accessory_id)
                 if test_accessory is None or test_accessory.kind is not TerminalAccessoryKind.TEST_DISCONNECT:
                     raise ValueError(f"CT secondary circuit '{circuit.id}' references an invalid test-disconnect accessory.")
+                ct_s1 = circuit.test_disconnect_ct_s1_terminal_point_id
+                ct_s2 = circuit.test_disconnect_ct_s2_terminal_point_id
+                burden_s1 = circuit.test_disconnect_burden_s1_terminal_point_id
+                burden_s2 = circuit.test_disconnect_burden_s2_terminal_point_id
+                pole_points = (ct_s1, ct_s2, burden_s1, burden_s2)
+                if set(pole_points) - set(test_accessory.terminal_point_ids):
+                    raise ValueError(
+                        f"CT secondary circuit '{circuit.id}' test-disconnect poles must all belong to "
+                        "the registered test-disconnect accessory."
+                    )
+                expected_poles = {
+                    tuple(sorted((ct_s1, burden_s1))),
+                    tuple(sorted((ct_s2, burden_s2))),
+                }
+                if expected_poles - set(test_accessory.conductive_pairs):
+                    raise ValueError(
+                        f"CT secondary circuit '{circuit.id}' test-disconnect accessory must explicitly "
+                        "bridge CT-side S1 to burden-side S1 and CT-side S2 to burden-side S2."
+                    )
+                if any(point_by_id[point_id].terminal_block_id != test_accessory.terminal_block_id for point_id in pole_points):
+                    raise ValueError(
+                        f"CT secondary circuit '{circuit.id}' test-disconnect poles must belong to the accessory terminal block."
+                    )
+                if ct_s1 != circuit.shorting_s1_terminal_point_id or ct_s2 != circuit.shorting_s2_terminal_point_id:
+                    raise ValueError(
+                        f"CT secondary circuit '{circuit.id}' shorting link must bridge the CT-side S1/S2 test-disconnect poles."
+                    )
 
     @staticmethod
     def _validate_unique_tags(records: tuple, label: str) -> None:
@@ -1035,6 +1330,9 @@ __all__ = [
     "TerminalAccessory",
     "CTSecondaryCircuitState",
     "CTSecondaryCircuit",
+    "VoltageTransformerKind",
+    "VoltageTransformerSecondaryState",
+    "VoltageTransformerSecondaryCircuit",
     "WiringTagSeries",
     "WiringTagPolicy",
     "InstrumentationWiringInventory",

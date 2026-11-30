@@ -73,3 +73,23 @@ def test_temperature_calibration_evidence_round_trip_and_legacy_payload_compatib
     legacy = serialize_temperature_instruments(TemperatureInstrumentInventory())
     legacy.pop("calibrations")
     assert deserialize_temperature_instruments(legacy) == TemperatureInstrumentInventory()
+
+
+def test_temperature_terminal_point_identity_round_trips_and_legacy_references_remain_readable():
+    from core.model import TemperatureReceiverInput, TemperatureReceiverInputKind, WiringTerminalReference
+
+    reference = WiringTerminalReference("tb-persist-1", "1", "X1:1", "tp-persist-1")
+    receiver = TemperatureReceiverInput(
+        id="receiver-persist-1", module_equipment_id="tb-persist-1",
+        channel_designation="1", input_kind=TemperatureReceiverInputKind.ANALOG_CURRENT,
+        terminals=(reference,), engineering_unit="degC",
+    )
+    inventory = TemperatureInstrumentInventory(receiver_inputs=(receiver,))
+    payload = serialize_temperature_instruments(inventory)
+    assert payload["receiver_inputs"][0]["terminals"][0]["terminal_point_id"] == "tp-persist-1"
+    assert deserialize_temperature_instruments(payload) == inventory
+
+    legacy_payload = serialize_temperature_instruments(inventory)
+    legacy_payload["receiver_inputs"][0]["terminals"][0].pop("terminal_point_id")
+    restored_legacy = deserialize_temperature_instruments(legacy_payload)
+    assert restored_legacy.receiver_inputs[0].terminals[0].terminal_point_id is None

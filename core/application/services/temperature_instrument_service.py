@@ -52,10 +52,10 @@ class TemperatureInstrumentService:
         for instrument in self._inventory.instruments:
             if instrument.input_mode.value != "DIRECT_SENSOR" and instrument.sensor_input_mappings:
                 interface = interfaces[instrument.interface_equipment_id]
-                mapped_inputs = {item.interface_terminal.identity for item in instrument.sensor_input_mappings}
-                declared_inputs = {item.identity for item in interface.input_terminals}
-                mapped_sensors = {item.sensor_terminal.identity for item in instrument.sensor_input_mappings}
-                declared_sensors = {item.identity for item in instrument.sensor_terminals}
+                mapped_inputs = {item.interface_terminal.canonical_identity for item in instrument.sensor_input_mappings}
+                declared_inputs = {item.canonical_identity for item in interface.input_terminals}
+                mapped_sensors = {item.sensor_terminal.canonical_identity for item in instrument.sensor_input_mappings}
+                declared_sensors = {item.canonical_identity for item in instrument.sensor_terminals}
                 if mapped_inputs != declared_inputs or mapped_sensors != declared_sensors:
                     raise ValueError(
                         f"Temperature instrument '{instrument.id}' terminal map must cover every declared sensor and interface input pin exactly once."
@@ -115,7 +115,43 @@ class TemperatureInstrumentService:
         self._network, self._inventory = state.network, state.inventory
 
     @staticmethod
-    def _validate_terminal(network: Any, reference: Any) -> None:
+    def _validate_terminal(network: Any, reference: Any, wiring_inventory: Any | None = None) -> None:
+        terminal_blocks = {
+            item.id: item for item in getattr(wiring_inventory, "terminal_blocks", ())
+        }
+        terminal_points = {
+            item.id: item for item in getattr(wiring_inventory, "terminal_points", ())
+        }
+        block = terminal_blocks.get(reference.equipment_id)
+        if reference.terminal_point_id is not None:
+            point = terminal_points.get(reference.terminal_point_id)
+            if point is None:
+                raise ValueError(
+                    f"Temperature terminal point '{reference.terminal_point_id}' is not registered in the active wiring inventory."
+                )
+            if (
+                block is None
+                or point.terminal_block_id != reference.equipment_id
+                or point.terminal_number != reference.terminal_role
+                or point.designation != reference.designation
+            ):
+                raise ValueError(
+                    f"Temperature terminal point '{reference.terminal_point_id}' does not match its declared terminal-block reference."
+                )
+            if block.lifecycle_status not in {"PLANNED", "INSTALLED"}:
+                raise ValueError(
+                    f"Temperature terminal point '{reference.terminal_point_id}' belongs to a non-active terminal block."
+                )
+            if point.lifecycle_status not in {"PLANNED", "INSTALLED"}:
+                raise ValueError(
+                    f"Temperature terminal point '{reference.terminal_point_id}' is not active."
+                )
+            return
+        if block is not None:
+            raise ValueError(
+                f"Temperature terminal-block reference '{reference.equipment_id}:{reference.terminal_role}' "
+                "must carry a stable terminal_point_id."
+            )
         try:
             equipment = network.get_by_identity(reference.equipment_id)
         except (KeyError, TypeError, ValueError) as exc:
@@ -135,11 +171,15 @@ class TemperatureInstrumentService:
             )
 
     @classmethod
-    def _validate_inventory(cls, network: Any, inventory: TemperatureInstrumentInventory) -> None:
+    def _validate_inventory(
+        cls, network: Any, inventory: TemperatureInstrumentInventory, wiring_inventory: Any | None = None
+    ) -> None:
         refs = []
         for instrument in inventory.instruments:
             refs.extend(instrument.sensor_terminals)
             refs.extend(instrument.receiver_terminals)
+            for mapping in instrument.sensor_input_mappings:
+                refs.extend((mapping.sensor_terminal, mapping.interface_terminal))
         for interface in inventory.interfaces:
             refs.extend(interface.input_terminals)
             refs.extend(interface.output_terminals)
@@ -147,10 +187,10 @@ class TemperatureInstrumentService:
             refs.extend(receiver.terminals)
         seen = set()
         for reference in refs:
-            if reference.identity in seen:
+            if reference.canonical_identity in seen:
                 continue
-            seen.add(reference.identity)
-            cls._validate_terminal(network, reference)
+            seen.add(reference.canonical_identity)
+            cls._validate_terminal(network, reference, wiring_inventory)
 
     @staticmethod
     def _has_physical_route(
@@ -164,9 +204,11 @@ class TemperatureInstrumentService:
         panel wires. Signal bindings and MeasurementChannel IDs are not treated
         as evidence of physical continuity.
         """
-        adjacency: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        adjacency: dict[tuple[str, str, str | None], set[tuple[str, str, str | None]]] = {}
         cable_by_id = {item.id: item for item in wiring_inventory.cables}
         for carrier in tuple(wiring_inventory.cores) + tuple(wiring_inventory.panel_wires):
+            if getattr(carrier, "lifecycle_status", "PLANNED") not in {"PLANNED", "INSTALLED"}:
+                continue
             role = getattr(getattr(carrier, "role", None), "value", getattr(carrier, "role", None))
             if role not in {"SIGNAL", "RETURN", "COMMUNICATION"}:
                 continue
@@ -194,11 +236,11 @@ class TemperatureInstrumentService:
                     continue
             path = tuple(carrier.terminal_path)
             for left, right in zip(path, path[1:]):
-                a, b = left.identity, right.identity
+                a, b = left.canonical_identity, right.canonical_identity
                 adjacency.setdefault(a, set()).add(b)
                 adjacency.setdefault(b, set()).add(a)
 
-        def reachable(start: tuple[str, str], targets: set[tuple[str, str]]) -> bool:
+        def reachable(start: tuple[str, str, str | None], targets: set[tuple[str, str, str | None]]) -> bool:
             pending = [start]
             visited = {start}
             while pending:
@@ -211,8 +253,8 @@ class TemperatureInstrumentService:
                         pending.append(neighbour)
             return False
 
-        start_ids = {item.identity for item in starts}
-        end_ids = {item.identity for item in ends}
+        start_ids = {item.canonical_identity for item in starts}
+        end_ids = {item.canonical_identity for item in ends}
         if not start_ids or not end_ids:
             return False
         return (
@@ -237,7 +279,34 @@ class TemperatureInstrumentService:
                 unverified.append(instrument.id)
                 continue
             if instrument.input_mode.value == "DIRECT_SENSOR":
-                if not cls._has_physical_route(
+                if instrument.sensor_technology.value in {"RTD", "THERMOCOUPLE"}:
+                    if not instrument.sensor_input_mappings:
+                        unverified.append(instrument.id)
+                        continue
+                    for mapping in instrument.sensor_input_mappings:
+                        if instrument.sensor_technology.value == "THERMOCOUPLE":
+                            if not instrument.thermocouple_type:
+                                raise ValueError(
+                                    f"Temperature instrument '{instrument.id}' has mapped thermocouple leads "
+                                    "but no explicit thermocouple_type."
+                                )
+                            continuous = cls._has_physical_route(
+                                wiring_inventory, (mapping.sensor_terminal,), (mapping.interface_terminal,),
+                                thermocouple_type=instrument.thermocouple_type,
+                                polarity=mapping.polarity,
+                                thermocouple_cable_specs=inventory.thermocouple_cable_specs,
+                            )
+                        else:
+                            continuous = cls._has_physical_route(
+                                wiring_inventory, (mapping.sensor_terminal,), (mapping.interface_terminal,)
+                            )
+                        if not continuous:
+                            lead = mapping.polarity.lower() if mapping.polarity else mapping.sensor_terminal.designation
+                            raise ValueError(
+                                f"Temperature instrument '{instrument.id}' direct sensor lead '{lead}' "
+                                "has no continuous canonical physical route to its mapped receiver terminal."
+                            )
+                elif not cls._has_physical_route(
                     wiring_inventory, tuple(instrument.sensor_terminals), tuple(instrument.receiver_terminals)
                 ):
                     raise ValueError(
@@ -366,11 +435,13 @@ class TemperatureInstrumentService:
         if command.payload["expected_inventory"] is not self._inventory:
             raise ValueError("Temperature inventory changed since command preparation.")
         replacement = command.payload["replacement_inventory"]
-        self._validate_inventory(network, replacement)
-        if self._instrumentation_wiring_service is not None:
-            self._validate_physical_continuity(
-                replacement, self._instrumentation_wiring_service.inventory
-            )
+        wiring_inventory = (
+            self._instrumentation_wiring_service.inventory
+            if self._instrumentation_wiring_service is not None else None
+        )
+        self._validate_inventory(network, replacement, wiring_inventory)
+        if wiring_inventory is not None:
+            self._validate_physical_continuity(replacement, wiring_inventory)
         previous_inventory = self._inventory
         self._inventory = replacement
         try:
@@ -422,11 +493,13 @@ class TemperatureInstrumentService:
                 raise ValueError("generation must be a positive integer.")
             if network is None or not callable(getattr(network, "get_by_identity", None)):
                 raise ValueError("Active temperature instruments require the canonical Core Network.")
-            self._validate_inventory(network, candidate)
-            if self._instrumentation_wiring_service is not None:
-                self._validate_physical_continuity(
-                    candidate, self._instrumentation_wiring_service.inventory
-                )
+            wiring_inventory = (
+                self._instrumentation_wiring_service.inventory
+                if self._instrumentation_wiring_service is not None else None
+            )
+            self._validate_inventory(network, candidate, wiring_inventory)
+            if wiring_inventory is not None:
+                self._validate_physical_continuity(candidate, wiring_inventory)
             next_project, next_generation, next_network = project_id.strip(), generation, network
         previous = self.snapshot_state()
         self._project_id, self._activation_generation = next_project, next_generation

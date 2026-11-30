@@ -20,7 +20,8 @@ from core.model.instrument_wiring import (
     SignalCarrierBinding, SignalDefinition, SignalEndpointBinding, PhysicalConnectionHop,
     TerminalBlock, TerminalPoint, TerminalAccessory,
     CTSecondaryCircuitState, CTSecondaryCircuit,
-    TerminalAccessoryState,
+    TerminalAccessoryState, VoltageTransformerKind, VoltageTransformerSecondaryState,
+    VoltageTransformerSecondaryCircuit,
 )
 
 
@@ -63,6 +64,12 @@ class InstrumentationWiringService:
             raise TypeError("inventory must be an InstrumentationWiringInventory.")
         if self._receiver_validator is not None:
             self._receiver_validator(candidate)
+
+    def read_receiver_reconciliation(self) -> tuple[Any, ...]:
+        """Return the active project's validated Control/Protection consumer projection."""
+        if self._receiver_validator is None:
+            return ()
+        return tuple(self._receiver_validator(self._inventory) or ())
 
     @property
     def project_id(self) -> str | None:
@@ -136,6 +143,15 @@ class InstrumentationWiringService:
                 )
             if not bool(getattr(ct, "in_service", False)):
                 continue
+            test_disconnect = (
+                accessories.get(circuit.test_disconnect_accessory_id)
+                if circuit.test_disconnect_accessory_id is not None else None
+            )
+            if circuit.test_disconnect_accessory_id is not None and test_disconnect is None:
+                raise ValueError(
+                    f"In-service CT '{circuit.ct_id}' references missing test-disconnect accessory "
+                    f"'{circuit.test_disconnect_accessory_id}'."
+                )
             if circuit.secondary_state is CTSecondaryCircuitState.UNKNOWN:
                 raise ValueError(
                     f"In-service CT '{circuit.ct_id}' has UNKNOWN secondary state; resolve the physical circuit before activation."
@@ -148,13 +164,54 @@ class InstrumentationWiringService:
             if circuit.secondary_state is CTSecondaryCircuitState.OPEN:
                 if shorting.state is not TerminalAccessoryState.CLOSED:
                     raise ValueError(
-                        f"In-service CT '{circuit.ct_id}' secondary is OPEN without a CLOSED, explicitly bridged shorting link."
+                        f"In-service CT '{circuit.ct_id}' secondary is OPEN without a CLOSED, explicitly bridged CT-side shorting link."
+                    )
+                if test_disconnect is not None and test_disconnect.state is not TerminalAccessoryState.OPEN:
+                    raise ValueError(
+                        f"In-service CT '{circuit.ct_id}' is declared OPEN but its test-disconnect "
+                        "contacts are not explicitly OPEN; verify isolation with the CT-side shorting link closed."
                     )
             elif circuit.secondary_state is CTSecondaryCircuitState.CLOSED:
                 if shorting.state is not TerminalAccessoryState.OPEN:
                     raise ValueError(
-                        f"In-service CT '{circuit.ct_id}' normal CLOSED secondary service requires the shorting link to be explicitly OPEN."
+                        f"In-service CT '{circuit.ct_id}' normal CLOSED secondary service requires the CT-side shorting link to be explicitly OPEN."
                     )
+                if test_disconnect is not None and test_disconnect.state is not TerminalAccessoryState.CLOSED:
+                    raise ValueError(
+                        f"In-service CT '{circuit.ct_id}' is declared CLOSED but its test-disconnect "
+                        "S1/S2 through-poles are not explicitly CLOSED."
+                    )
+
+    @staticmethod
+    def _validate_voltage_transformer_secondary_circuits(
+        network: Any, inventory: InstrumentationWiringInventory
+    ) -> None:
+        """Resolve each secondary circuit against its exact Core PT or CVT identity."""
+        for circuit in inventory.voltage_transformer_secondary_circuits:
+            try:
+                transformer = network.get_by_identity(circuit.transformer_id)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"PT/CVT secondary circuit '{circuit.id}' references transformer "
+                    f"'{circuit.transformer_id}' which is not registered."
+                ) from exc
+            expected_type = circuit.transformer_kind.value
+            if getattr(transformer, "id", None) != circuit.transformer_id or getattr(
+                transformer, "element_type", None
+            ) != expected_type:
+                raise ValueError(
+                    f"Secondary circuit '{circuit.id}' must reference the exact Core {expected_type} identity."
+                )
+            InstrumentationWiringService._validate_terminal_reference(
+                network, circuit.secondary_a_terminal
+            )
+            InstrumentationWiringService._validate_terminal_reference(
+                network, circuit.secondary_b_terminal
+            )
+            if not bool(getattr(transformer, "in_service", False)) and circuit.state is VoltageTransformerSecondaryState.IN_SERVICE:
+                raise ValueError(
+                    f"Out-of-service {expected_type} '{circuit.transformer_id}' cannot have an IN_SERVICE secondary circuit."
+                )
 
     @classmethod
     def _validate_inventory_terminals(cls, network: Any, inventory: InstrumentationWiringInventory) -> None:
@@ -169,6 +226,8 @@ class InstrumentationWiringService:
         references.extend(binding.endpoint.physical_terminal for binding in inventory.endpoint_bindings)
         for circuit in inventory.ct_secondary_circuits:
             references.extend((circuit.s1_terminal, circuit.s2_terminal))
+        for circuit in inventory.voltage_transformer_secondary_circuits:
+            references.extend((circuit.secondary_a_terminal, circuit.secondary_b_terminal))
         terminal_points = {item.id: item for item in inventory.terminal_points}
         terminal_blocks = {item.id: item for item in inventory.terminal_blocks}
         seen: set[tuple[str, str, str | None]] = set()
@@ -248,6 +307,9 @@ class InstrumentationWiringService:
             terminal_points=tuple(self._read_value(item) for item in inventory.terminal_points),
             terminal_accessories=tuple(self._read_value(item) for item in inventory.terminal_accessories),
             ct_secondary_circuits=tuple(self._read_value(item) for item in inventory.ct_secondary_circuits),
+            voltage_transformer_secondary_circuits=tuple(
+                self._read_value(item) for item in inventory.voltage_transformer_secondary_circuits
+            ),
         )
 
     def allocate_tag(
@@ -290,6 +352,7 @@ class InstrumentationWiringService:
             TerminalPoint: "terminal_points",
             TerminalAccessory: "terminal_accessories",
             CTSecondaryCircuit: "ct_secondary_circuits",
+            VoltageTransformerSecondaryCircuit: "voltage_transformer_secondary_circuits",
         }
         try:
             return collections[record_type]
@@ -304,6 +367,7 @@ class InstrumentationWiringService:
         for field in (
             "cables", "cores", "panel_wires", "signals", "signal_bindings", "endpoint_bindings", "connection_hops",
             "terminal_blocks", "terminal_points", "terminal_accessories", "ct_secondary_circuits",
+            "voltage_transformer_secondary_circuits",
         ):
             if getattr(candidate, field) != getattr(self._inventory, field):
                 raise ValueError("Tag allocation candidate cannot contain record mutations.")
@@ -439,6 +503,85 @@ class InstrumentationWiringService:
             replace(self._inventory, terminal_blocks=blocks, terminal_points=points)
         )
 
+    def create_remove_signal_carrier_binding_command(
+        self, binding_id: str
+    ) -> SetInstrumentationWiringInventoryCommand:
+        """Explicitly remove one signal-to-carrier binding before carrier retirement."""
+        from core.model.instrument_wiring import SignalCarrierBinding
+
+        if not isinstance(binding_id, str) or not binding_id.strip() or binding_id != binding_id.strip():
+            raise ValueError("binding_id must be a canonical non-empty string.")
+        matches = tuple(
+            item for item in self._inventory.signal_bindings if item.id == binding_id
+        )
+        if len(matches) != 1:
+            raise KeyError(f"Signal carrier binding '{binding_id}' does not exist uniquely.")
+        return self.create_remove_record_command(SignalCarrierBinding, binding_id)
+
+    def create_retire_carrier_command(
+        self, carrier_kind: Any, carrier_id: str
+    ) -> SetInstrumentationWiringInventoryCommand:
+        """Retire a physical core/wire without deleting its identity or route history.
+
+        Active signal bindings must be explicitly reconciled before retirement;
+        they are never silently removed as a side effect.
+        """
+        from core.model.instrument_wiring import CarrierKind
+
+        if carrier_kind not in {CarrierKind.CABLE_CORE, CarrierKind.PANEL_WIRE}:
+            raise ValueError("Only cable-core and panel-wire carriers can be retired.")
+        if not isinstance(carrier_id, str) or not carrier_id.strip() or carrier_id != carrier_id.strip():
+            raise ValueError("carrier_id must be a canonical non-empty string.")
+        field = "cores" if carrier_kind is CarrierKind.CABLE_CORE else "panel_wires"
+        records = list(getattr(self._inventory, field))
+        matches = [index for index, item in enumerate(records) if item.id == carrier_id]
+        if len(matches) != 1:
+            raise KeyError(f"Physical carrier '{carrier_id}' does not exist uniquely.")
+        index = matches[0]
+        carrier = records[index]
+        if carrier.lifecycle_status not in {"PLANNED", "INSTALLED"}:
+            raise ValueError(f"Physical carrier '{carrier_id}' is already {carrier.lifecycle_status}.")
+        active_bindings = [
+            item.id for item in self._inventory.signal_bindings
+            if item.carrier_kind is carrier_kind and item.carrier_id == carrier_id
+        ]
+        active_ct_circuits = [
+            item.id for item in self._inventory.ct_secondary_circuits
+            if carrier_id in item.s1_carrier_ids or carrier_id in item.s2_carrier_ids
+        ]
+        if active_ct_circuits:
+            raise ValueError(
+                f"Cannot retire physical carrier '{carrier_id}' while CT secondary circuit "
+                f"references remain: {', '.join(active_ct_circuits)}. Reconcile the CT circuit first."
+            )
+        active_vt_circuits = [
+            item.id for item in self._inventory.voltage_transformer_secondary_circuits
+            if carrier_id in item.a_carrier_ids or carrier_id in item.b_carrier_ids
+        ]
+        if active_vt_circuits:
+            raise ValueError(
+                f"Cannot retire physical carrier '{carrier_id}' while PT/CVT secondary circuit "
+                f"references remain: {', '.join(active_vt_circuits)}. Reconcile the secondary circuit first."
+            )
+        if active_bindings:
+            raise ValueError(
+                f"Cannot retire physical carrier '{carrier_id}' while active signal carrier "
+                f"bindings remain: {', '.join(active_bindings)}. Reconcile those bindings first."
+            )
+        records[index] = replace(
+            carrier, lifecycle_status="RETIRED", revision=carrier.revision + 1,
+        )
+        hops = tuple(
+            replace(item, lifecycle_status="RETIRED", revision=item.revision + 1)
+            if item.carrier_kind is carrier_kind and item.carrier_id == carrier_id
+            and item.lifecycle_status in {"PLANNED", "INSTALLED"}
+            else item
+            for item in self._inventory.connection_hops
+        )
+        return self.create_replace_command(
+            replace(self._inventory, **{field: tuple(records), "connection_hops": hops})
+        )
+
     def create_remove_record_command(self, record_type: type, record_id: str) -> SetInstrumentationWiringInventoryCommand:
         """Prepare a removal; dependent records must be removed before their owner."""
         field = self._record_collection(record_type)
@@ -489,6 +632,10 @@ class InstrumentationWiringService:
             raise KeyError(f"Instrumentation wiring carrier {carrier_id!r} does not exist uniquely.")
         carrier_index = matches[0]
         carrier = records[carrier_index]
+        if carrier.lifecycle_status not in {"PLANNED", "INSTALLED"}:
+            raise ValueError(
+                f"Physical carrier '{carrier_id}' is {carrier.lifecycle_status} and cannot be revised."
+            )
         new_pairs = [
             frozenset((path[index].canonical_identity, path[index + 1].canonical_identity))
             for index in range(len(path) - 1)
@@ -601,7 +748,7 @@ class InstrumentationWiringService:
         current: InstrumentationWiringInventory,
         replacement: InstrumentationWiringInventory,
     ) -> None:
-        """Prevent terminal history deletion and lifecycle reactivation."""
+        """Prevent wiring carrier/terminal history deletion and lifecycle reactivation."""
         transitions = {
             "PLANNED": {"PLANNED", "INSTALLED", "RETIRED", "REPLACED"},
             "INSTALLED": {"INSTALLED", "RETIRED", "REPLACED"},
@@ -611,6 +758,8 @@ class InstrumentationWiringService:
         collections = (
             ("terminal_blocks", "Terminal block"),
             ("terminal_points", "Terminal point"),
+            ("cores", "Cable core"),
+            ("panel_wires", "Panel wire"),
         )
         for field, label in collections:
             previous_by_id = {
@@ -676,6 +825,7 @@ class InstrumentationWiringService:
             self._validate_terminal_lifecycle_revision(expected, replacement)
         self._validate_inventory_terminals(network, replacement)
         self._validate_ct_secondary_circuits(network, replacement)
+        self._validate_voltage_transformer_secondary_circuits(network, replacement)
         if self._inventory_validator is not None:
             self._inventory_validator(replacement)
         self.validate_receiver_bindings(replacement)
@@ -715,6 +865,7 @@ class InstrumentationWiringService:
                 "terminal_points": len(replacement.terminal_points),
                 "terminal_accessories": len(replacement.terminal_accessories),
                 "ct_secondary_circuits": len(replacement.ct_secondary_circuits),
+                "voltage_transformer_secondary_circuits": len(replacement.voltage_transformer_secondary_circuits),
                 "endpoint_bindings": len(replacement.endpoint_bindings),
             },
         )
@@ -750,6 +901,7 @@ class InstrumentationWiringService:
                 raise ValueError("An active project wiring inventory requires the canonical Core Network.")
             self._validate_inventory_terminals(network, candidate)
             self._validate_ct_secondary_circuits(network, candidate)
+            self._validate_voltage_transformer_secondary_circuits(network, candidate)
             next_project_id = project_id.strip()
             next_generation = generation
             next_network = network

@@ -317,6 +317,81 @@ def build_instrumentation_wiring_schedules(
             "accessories": accessories,
         })
 
+    accessories = {str(item["id"]): item for item in wiring.terminal_accessories}
+    voltage_transformer_secondary_schedule = []
+    for circuit in sorted(
+        wiring.voltage_transformer_secondary_circuits,
+        key=lambda item: (str(item.get("transformer_kind")), str(item.get("transformer_id")),
+                          str(item.get("phase")), str(item.get("id"))),
+    ):
+        fuse = accessories.get(str(circuit.get("fuse_accessory_id")))
+        earth = accessories.get(str(circuit.get("earth_accessory_id")))
+        a_route = tuple(
+            carrier_summary(
+                "CABLE_CORE" if carrier_id in cores else "PANEL_WIRE", str(carrier_id)
+            )
+            for carrier_id in circuit.get("a_carrier_ids", ())
+        )
+        b_route = tuple(
+            carrier_summary(
+                "CABLE_CORE" if carrier_id in cores else "PANEL_WIRE", str(carrier_id)
+            )
+            for carrier_id in circuit.get("b_carrier_ids", ())
+        )
+
+        def point_payload(point_id: Any) -> dict[str, Any] | None:
+            point = terminal_points.get(str(point_id)) if point_id is not None else None
+            if point is None:
+                return None
+            block = terminal_blocks.get(str(point.get("terminal_block_id")))
+            return {
+                "terminal_point_id": point.get("id"),
+                "terminal_block_id": point.get("terminal_block_id"),
+                "terminal_block_tag": block.get("tag") if block is not None else None,
+                "terminal_number": point.get("terminal_number"),
+                "designation": point.get("designation"),
+                "function": point.get("function"),
+                "lifecycle_status": point.get("lifecycle_status"),
+            }
+
+        def accessory_payload(item: Mapping[str, Any] | None) -> dict[str, Any] | None:
+            if item is None:
+                return None
+            return {
+                "accessory_id": item.get("id"),
+                "tag": item.get("tag"),
+                "kind": item.get("kind"),
+                "state": item.get("state"),
+                "conductive": str(item.get("state")) == "CLOSED",
+                "conductive_pairs": tuple(tuple(pair) for pair in item.get("conductive_pairs", ())),
+                "terminal_point_ids": tuple(item.get("terminal_point_ids", ())),
+                "manufacturer": item.get("manufacturer"),
+                "part_number": item.get("part_number"),
+                "rated_voltage_v": item.get("rated_voltage_v"),
+                "rated_current_a": item.get("rated_current_a"),
+            }
+
+        voltage_transformer_secondary_schedule.append({
+            "circuit_id": circuit.get("id"),
+            "transformer_kind": circuit.get("transformer_kind"),
+            "transformer_id": circuit.get("transformer_id"),
+            "phase": circuit.get("phase"),
+            "state": circuit.get("state"),
+            "secondary_a_terminal": _terminal_payload(circuit.get("secondary_a_terminal", {})),
+            "secondary_b_terminal": _terminal_payload(circuit.get("secondary_b_terminal", {})),
+            "a_route": a_route,
+            "b_route": b_route,
+            "a_destination": point_payload(circuit.get("a_destination_terminal_point_id")),
+            "b_destination": point_payload(circuit.get("b_destination_terminal_point_id")),
+            "fused_leg": circuit.get("fused_leg"),
+            "fuse": accessory_payload(fuse),
+            "fuse_input": point_payload(circuit.get("fuse_input_terminal_point_id")),
+            "fuse_output": point_payload(circuit.get("fuse_output_terminal_point_id")),
+            "earth": accessory_payload(earth),
+            "earth_secondary": point_payload(circuit.get("earth_secondary_terminal_point_id")),
+            "earth_pe": point_payload(circuit.get("earth_pe_terminal_point_id")),
+        })
+
     instrument_loop_schedule = []
     for signal_id in sorted(signals):
         signal = signals[signal_id]
@@ -395,6 +470,7 @@ def build_instrumentation_wiring_schedules(
             point_to_point_list,
             key=lambda item: (item["carrier_kind"], item["carrier_id"]),
         )),
+        voltage_transformer_secondary_schedule=tuple(voltage_transformer_secondary_schedule),
     )
 
 

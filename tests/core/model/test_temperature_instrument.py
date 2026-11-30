@@ -466,3 +466,118 @@ def test_temperature_calibration_rejects_invalid_points_uncertainty_and_naive_ti
             calibration_standard="CERT-1", calibrated_at="2026-10-01T09:00:00Z",
             expanded_uncertainty=-0.1,
         )
+
+
+def test_temperature_terminal_point_is_resolved_by_wiring_inventory():
+    from core.model.instrument_wiring import (
+        InstrumentationWiringInventory, TerminalBlock, TerminalPoint,
+    )
+
+    reference = WiringTerminalReference("tb-temp-1", "1", "X1:1", "tp-temp-1")
+    receiver = TemperatureReceiverInput(
+        id="receiver-terminal-point", module_equipment_id="tb-temp-1",
+        channel_designation="1", input_kind=TemperatureReceiverInputKind.ANALOG_CURRENT,
+        terminals=(reference,), engineering_unit="degC",
+    )
+    wiring = InstrumentationWiringInventory(
+        terminal_blocks=(TerminalBlock(
+            id="tb-temp-1", tag="TB-TEMP-1", panel_id="panel-1",
+            location="control panel", terminal_count=1,
+        ),),
+        terminal_points=(TerminalPoint(
+            id="tp-temp-1", terminal_block_id="tb-temp-1",
+            terminal_number="1", designation="X1:1",
+        ),),
+    )
+
+    class CoreNetworkMustNotResolveTerminalBlocks:
+        def get_by_identity(self, identity):
+            raise AssertionError("Terminal-block references must resolve through wiring inventory.")
+
+    TemperatureInstrumentService._validate_inventory(
+        CoreNetworkMustNotResolveTerminalBlocks(),
+        TemperatureInstrumentInventory(receiver_inputs=(receiver,)),
+        wiring,
+    )
+
+
+def test_temperature_terminal_block_reference_requires_stable_point_id():
+    from core.model.instrument_wiring import InstrumentationWiringInventory, TerminalBlock
+
+    reference = WiringTerminalReference("tb-temp-2", "1", "X1:1")
+    receiver = TemperatureReceiverInput(
+        id="receiver-terminal-point-missing-id", module_equipment_id="tb-temp-2",
+        channel_designation="1", input_kind=TemperatureReceiverInputKind.ANALOG_CURRENT,
+        terminals=(reference,), engineering_unit="degC",
+    )
+    wiring = InstrumentationWiringInventory(terminal_blocks=(TerminalBlock(
+        id="tb-temp-2", tag="TB-TEMP-2", panel_id="panel-1",
+        location="control panel", terminal_count=1,
+    ),))
+
+    with pytest.raises(ValueError, match="must carry a stable terminal_point_id"):
+        TemperatureInstrumentService._validate_inventory(
+            object(), TemperatureInstrumentInventory(receiver_inputs=(receiver,)), wiring,
+        )
+
+
+def test_temperature_physical_route_does_not_collapse_distinct_terminal_points():
+    left = WiringTerminalReference("tb-route-1", "1", "X1:1", "tp-route-left")
+    right = WiringTerminalReference("sensor-1", "A", "A")
+    same_legacy_identity_different_point = WiringTerminalReference(
+        "tb-route-1", "1", "X1:1", "tp-route-replaced",
+    )
+    carrier = SimpleNamespace(
+        role=SimpleNamespace(value="SIGNAL"),
+        terminal_path=(left, right),
+    )
+    wiring = SimpleNamespace(cables=(), cores=(), panel_wires=(carrier,))
+
+    assert TemperatureInstrumentService._has_physical_route(wiring, (left,), (right,))
+    assert not TemperatureInstrumentService._has_physical_route(
+        wiring, (left,), (same_legacy_identity_different_point,),
+    )
+
+
+@pytest.mark.parametrize(
+    ("block_changes", "point_changes", "message"),
+    [
+        ({}, {"terminal_block_id": "tb-other"}, "does not match its declared terminal-block reference"),
+        ({}, {"terminal_number": "2"}, "does not match its declared terminal-block reference"),
+        ({}, {"designation": "X2:1"}, "does not match its declared terminal-block reference"),
+        ({"lifecycle_status": "RETIRED"}, {}, "belongs to a non-active terminal block"),
+        ({}, {"lifecycle_status": "RETIRED"}, "is not active"),
+    ],
+)
+def test_temperature_terminal_point_rejects_mismatched_or_inactive_inventory_records(
+    block_changes, point_changes, message,
+):
+    from core.model.instrument_wiring import (
+        InstrumentationWiringInventory, TerminalBlock, TerminalPoint,
+    )
+
+    block_data = {
+        "id": "tb-validate-1", "tag": "TB-VALIDATE-1", "panel_id": "panel-1",
+        "location": "control panel", "terminal_count": 2,
+    }
+    block_data.update(block_changes)
+    point_data = {
+        "id": "tp-validate-1", "terminal_block_id": "tb-validate-1",
+        "terminal_number": "1", "designation": "X1:1",
+    }
+    point_data.update(point_changes)
+    reference = WiringTerminalReference("tb-validate-1", "1", "X1:1", "tp-validate-1")
+    receiver = TemperatureReceiverInput(
+        id="receiver-terminal-point-validation", module_equipment_id="tb-validate-1",
+        channel_designation="1", input_kind=TemperatureReceiverInputKind.ANALOG_CURRENT,
+        terminals=(reference,), engineering_unit="degC",
+    )
+    wiring = InstrumentationWiringInventory(
+        terminal_blocks=(TerminalBlock(**block_data),),
+        terminal_points=(TerminalPoint(**point_data),),
+    )
+
+    with pytest.raises(ValueError, match=message):
+        TemperatureInstrumentService._validate_inventory(
+            object(), TemperatureInstrumentInventory(receiver_inputs=(receiver,)), wiring,
+        )

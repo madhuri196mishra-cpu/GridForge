@@ -66,7 +66,6 @@ from .events import (
     JunctionCreated, JunctionRemoved,
 )
 from .project import ProjectContext, ProjectSnapshot
-from .instrumentation import ProjectInstrumentationCollection
 from .project_lifecycle import ProjectLifecycleService
 from .project_transition import ProjectTransitionDecision, ProjectTransitionRequired
 from .recovery import ApplicationRecoveryStatus
@@ -183,7 +182,6 @@ class Application:
         self._workspace_dirty_provider: Callable[[], bool] | None = None
         self._draft_network: Any | None = None
         self._draft_network_collection: DraftNetworkCollection | None = None
-        self._instrumentation_collection: ProjectInstrumentationCollection | None = None
         self._execution_lock = RLock()
         self._commit_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gridforge-network-commit")
         self._commit_state_lock = RLock()
@@ -236,18 +234,6 @@ class Application:
     def terminal_roles_by_type(self) -> Mapping[str, tuple[str, ...]]:
         """Return the immutable Core-derived terminal-role contract."""
         return self.TERMINAL_ROLES_BY_TYPE
-
-    @property
-    def instrumentation_collection(self) -> ProjectInstrumentationCollection | None:
-        """Return the active project-owned physical instrumentation collection."""
-        return self._instrumentation_collection
-
-    @instrumentation_collection.setter
-    def instrumentation_collection(self, collection: ProjectInstrumentationCollection | None) -> None:
-        """Replace the active instrumentation value during project activation/rollback."""
-        if collection is not None and not isinstance(collection, ProjectInstrumentationCollection):
-            raise TypeError("instrumentation_collection must be ProjectInstrumentationCollection or None.")
-        self._instrumentation_collection = collection
 
     @property
     def integrity_state(self) -> str:
@@ -5743,6 +5729,13 @@ class Application:
             command = service.create_update_record_command(record)
             return self.execute(command)
 
+    def remove_instrumentation_wiring_record(self, record_type: type, record_id: str) -> ApplicationResult:
+        """Remove one dependency-free wiring record through the canonical Application command path."""
+        with self._execution_lock:
+            service = self._active_instrumentation_wiring_service()
+            command = service.create_remove_record_command(record_type, record_id)
+            return self.execute(command)
+
     def revise_instrumentation_carrier_route(
         self, carrier_kind: Any, carrier_id: str, terminal_path: tuple[Any, ...] | list[Any]
     ) -> ApplicationResult:
@@ -5752,6 +5745,26 @@ class Application:
             command = service.create_update_carrier_route_command(
                 carrier_kind, carrier_id, terminal_path,
             )
+            return self.execute(command)
+
+    def read_instrumentation_receiver_reconciliation(self) -> tuple[Any, ...]:
+        """Read validated Control/Protection consumers of canonical instrumentation signals."""
+        with self._execution_lock:
+            service = self._active_instrumentation_wiring_service()
+            return service.read_receiver_reconciliation()
+
+    def remove_instrumentation_signal_carrier_binding(self, binding_id: str) -> ApplicationResult:
+        """Explicitly remove one signal-to-carrier binding through Application."""
+        with self._execution_lock:
+            service = self._active_instrumentation_wiring_service()
+            command = service.create_remove_signal_carrier_binding_command(binding_id)
+            return self.execute(command)
+
+    def retire_instrumentation_carrier(self, carrier_kind: Any, carrier_id: str) -> ApplicationResult:
+        """Retire a physical cable core or panel wire through one atomic inventory command."""
+        with self._execution_lock:
+            service = self._active_instrumentation_wiring_service()
+            command = service.create_retire_carrier_command(carrier_kind, carrier_id)
             return self.execute(command)
 
     def retire_instrumentation_terminal_point(self, terminal_point_id: str) -> ApplicationResult:

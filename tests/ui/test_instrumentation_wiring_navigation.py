@@ -178,3 +178,67 @@ def test_sld_consumer_navigation_rejects_target_from_previous_project_activation
 
     assert result.success is False
     assert calls == []
+
+
+
+def test_endpoint_reconciliation_keeps_unresolved_logical_consumers_visible():
+    application = _Application((
+        _resolution(status="RESOLVED"),
+        _resolution(
+            endpoint_id="retained-unresolved-component",
+            status="UNRESOLVED",
+            carrier_ids=(),
+            binding_id="binding-unresolved",
+        ),
+        _resolution(
+            endpoint_kind="PROTECTION_INPUT",
+            endpoint_id="protection-binding-unresolved",
+            owner_id="protection-element-unresolved",
+            port="phase_b",
+            status="AMBIGUOUS",
+            carrier_ids=(),
+            binding_id="binding-ambiguous",
+        ),
+        _resolution(endpoint_id="stale-component", generation=6, binding_id="binding-stale"),
+    ))
+    navigator = InstrumentationWiringNavigator(
+        application=application,
+        activate_sld=lambda: None,
+        refresh_sld=lambda: None,
+        surface=_Surface(),
+    )
+
+    targets = navigator.endpoint_reconciliation_targets()
+
+    assert {item["binding_id"] for item in targets} == {
+        "binding-1", "binding-unresolved", "binding-ambiguous",
+    }
+    unresolved = next(item for item in targets if item["binding_id"] == "binding-unresolved")
+    assert unresolved["consumer_kind"] == "Control"
+    assert unresolved["consumer_identity"] == "retained-unresolved-component"
+    assert unresolved["route_status"] == "UNRESOLVED"
+    assert "binding-unresolved" not in {
+        item["binding_id"]
+        for entries in navigator.provenance_targets().values()
+        for item in entries
+    }
+
+
+def test_endpoint_reconciliation_fails_closed_when_project_changes_during_read():
+    application = _Application((_resolution(status="UNRESOLVED", carrier_ids=()),))
+    navigator = InstrumentationWiringNavigator(
+        application=application,
+        activate_sld=lambda: None,
+        refresh_sld=lambda: None,
+        surface=_Surface(),
+    )
+    original = application.resolve_instrumentation_signal_endpoints
+
+    def change_project_during_resolution():
+        result = original()
+        application.project_lifecycle.activation_generation = 8
+        return result
+
+    application.resolve_instrumentation_signal_endpoints = change_project_during_resolution
+
+    assert navigator.endpoint_reconciliation_targets() == ()

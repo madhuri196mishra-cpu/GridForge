@@ -43,6 +43,7 @@ from .pt import PT
 PotentialTransformer = PT
 from .cvt import CVT
 from .relay import Relay
+from .temperature_sensor import RTDWiringConfiguration, ThermocoupleType, RTD, Thermocouple
 
 # Relay is a physical Core model and participates in the canonical identity
 # contract without introducing a second identity implementation. The mature
@@ -71,6 +72,7 @@ from .instrument_wiring import (
     PhysicalConnectionHop, TerminalAccessoryKind, TerminalAccessoryState,
     TerminalBlock, TerminalPoint, TerminalAccessory,
     CTSecondaryCircuitState, CTSecondaryCircuit,
+    VoltageTransformerKind, VoltageTransformerSecondaryState, VoltageTransformerSecondaryCircuit,
     WiringTagSeries, WiringTagPolicy, InstrumentationWiringInventory,
 )
 
@@ -88,6 +90,6 @@ __all__ = (
     "ElectricalObject", "Terminal", "Injection", "PhysicalConductorPath", "PhysicalConductorConstruction", "TransformerWindingConductorConstruction", "TransformerPhysicalConductorConstruction", "Bus", "Branch", "ConductorRole", "ConductorMaterial", "PhysicalConductor", "BranchConductorSystem", "Line", "Cable", "ImpedanceBasis", "TransformerCoreConstruction", "TransformerWindingConnection", "TransformerVectorGroupConnection", "TransformerWindingPolarity", "ZeroSequenceTestEnergizedWinding", "ZeroSequenceTestOtherWindingCondition", "TransformerVectorGroupConfiguration", "TransformerZeroSequenceTestConfiguration", "TransformerZeroSequenceTwoWindingTestData", "TransformerZeroSequenceMultiportEvidence", "TransformerDeltaLoopState", "transformer_multiport_fingerprint", "transformer_delta_loop_fingerprint", "validate_zero_sequence_test_applicability", "Transformer", "Switch",
     "Breaker", "Disconnector", "Fuse", "Load", "Generator", "SynchronousMachine", "SyncMachine", "Motor",
     "Shunt", "Capacitor", "Reactor", "Solar", "Battery", "Grid", "CTPolarity", "CurrentTransformer", "PT",
-    "PotentialTransformer", "CVT", "Relay", "WiringTerminalReference", "WiringConductorRole", "SignalKind", "CarrierKind", "CableAssembly", "CableCore", "PanelWire", "SignalDefinition", "SignalCarrierBinding", "SignalEndpointKind", "SignalEndpointReference", "SignalEndpointBinding", "PhysicalConnectionHop", "TerminalAccessoryKind", "TerminalAccessoryState", "TerminalBlock", "TerminalPoint", "TerminalAccessory", "CTSecondaryCircuitState", "CTSecondaryCircuit", "WiringTagSeries", "WiringTagPolicy", "InstrumentationWiringInventory", "EndpointReference", "EndpointReferenceKind", "EquipmentType", "TemperatureService", "TemperatureSensorTechnology", "TemperatureInputMode", "TemperatureConsumerKind", "TemperatureInstrument", "TemperatureInterfaceDevice", "TemperatureTerminalMapping", "TemperatureReceiverInputKind", "TemperatureReceiverInput", "TemperatureThermocoupleCableClass", "TemperatureThermocoupleCableSpec",
+    "PotentialTransformer", "CVT", "Relay", "RTDWiringConfiguration", "ThermocoupleType", "RTD", "Thermocouple", "WiringTerminalReference", "WiringConductorRole", "SignalKind", "CarrierKind", "CableAssembly", "CableCore", "PanelWire", "SignalDefinition", "SignalCarrierBinding", "SignalEndpointKind", "SignalEndpointReference", "SignalEndpointBinding", "PhysicalConnectionHop", "TerminalAccessoryKind", "TerminalAccessoryState", "TerminalBlock", "TerminalPoint", "TerminalAccessory", "CTSecondaryCircuitState", "CTSecondaryCircuit", "VoltageTransformerKind", "VoltageTransformerSecondaryState", "VoltageTransformerSecondaryCircuit", "WiringTagSeries", "WiringTagPolicy", "InstrumentationWiringInventory", "EndpointReference", "EndpointReferenceKind", "EquipmentType", "TemperatureService", "TemperatureSensorTechnology", "TemperatureInputMode", "TemperatureConsumerKind", "TemperatureInstrument", "TemperatureInterfaceDevice", "TemperatureTerminalMapping", "TemperatureReceiverInputKind", "TemperatureReceiverInput", "TemperatureThermocoupleCableClass", "TemperatureThermocoupleCableSpec",
     "TemperatureAlarmTripBinding", "TemperatureInstrumentInventory", "TemperatureCalibrationPoint", "TemperatureCalibrationRecord",
 )

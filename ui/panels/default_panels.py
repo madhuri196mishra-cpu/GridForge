@@ -36,6 +36,7 @@ from .properties_panel import PropertiesPanel
 from .engineering_parameter_editor import EngineeringParameterEditor
 from .transformer_configuration_editor import TransformerConfigurationEditor
 from .ct_secondary_channel_editor import CTSecondaryChannelEditor
+from .voltage_transformer_secondary_circuit_panel import VoltageTransformerSecondaryCircuitPanel
 from .study_cases_panel import StudyCasesPanelWidget
 
 
@@ -361,6 +362,7 @@ class PropertiesPanelWidget(QWidget):
         self._engineering_editor: EngineeringParameterEditor | None = None
         self._transformer_configuration_editor = TransformerConfigurationEditor(self)
         self._ct_secondary_channel_editor = CTSecondaryChannelEditor(self)
+        self._voltage_transformer_secondary_circuit_panel = VoltageTransformerSecondaryCircuitPanel(self)
         self._application: Any | None = None
         self._parameter_controls: dict[str, QWidget] = {}
         self._parameter_states: dict[str, EngineeringParameterState] = {}
@@ -403,6 +405,7 @@ class PropertiesPanelWidget(QWidget):
         single_layout.addLayout(self._form_layout)
         single_layout.addWidget(self._transformer_configuration_editor)
         single_layout.addWidget(self._ct_secondary_channel_editor)
+        single_layout.addWidget(self._voltage_transformer_secondary_circuit_panel)
         self._annotation_layout = QFormLayout()
         single_layout.addWidget(QLabel("SLD Data Annotations", self))
         single_layout.addLayout(self._annotation_layout)
@@ -416,6 +419,7 @@ class PropertiesPanelWidget(QWidget):
         self._symbol_variant_details: dict[str, str] = {}
         self._sld_controller: Any | None = None
         self._sld_selection_manager: Any | None = None
+        self._instrumentation_wiring_navigator: Any | None = None
         self._sld_selection_ids: tuple[str, ...] = ()
         self._sld_annotations_cleared = False
         footer = QWidget(self)
@@ -494,6 +498,8 @@ class PropertiesPanelWidget(QWidget):
         self._transformer_configuration_editor.bind_application(application)
         self._ct_secondary_channel_editor.bind_application(application)
         self._ct_secondary_channel_editor.set_target(self.logical_panel.target)
+        self._voltage_transformer_secondary_circuit_panel.bind_application(application)
+        self._voltage_transformer_secondary_circuit_panel.set_target(self.logical_panel.target)
         self._creation_context = creation_context
         self._creation_controller = controller
         if controller is not None:
@@ -531,6 +537,15 @@ class PropertiesPanelWidget(QWidget):
         self._sld_selection_ids = tuple(
             str(value) for value in selection_manager.get_selected_ids()
         )
+        self._refresh_sld_annotation_controls()
+
+    def bind_instrumentation_wiring_navigator(self, navigator: Any) -> None:
+        """Bind the host-composed, read-only cross-canvas instrumentation navigator."""
+        if navigator is None or not callable(getattr(navigator, "provenance_targets", None)) or not callable(
+            getattr(navigator, "navigate_to_consumer", None)
+        ):
+            raise TypeError("navigator must provide provenance_targets() and navigate_to_consumer().")
+        self._instrumentation_wiring_navigator = navigator
         self._refresh_sld_annotation_controls()
 
     def bind_symbol_review_runtime(self, *, symbol_registry: Any, equipment_registry: Any) -> None:
@@ -1063,6 +1078,34 @@ class PropertiesPanelWidget(QWidget):
             result, f"Panel wire {tag.strip()} route ({len(path)} terminals)"
         )
 
+    def _remove_signal_carrier_binding(self, controller: Any, binding_id: str) -> None:
+        """Remove a selected carrier binding only by explicit user action."""
+        try:
+            result = controller.application.remove_instrumentation_signal_carrier_binding(
+                binding_id.strip(),
+            )
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Signal carrier binding removal rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(
+            result, f"Removed signal carrier binding {binding_id.strip()}"
+        )
+
+    def _retire_physical_carrier(self, controller: Any, carrier_kind: str, carrier_id: str) -> None:
+        """Retire a selected physical carrier through the canonical Application API."""
+        try:
+            result = controller.application.retire_instrumentation_carrier(
+                CarrierKind(carrier_kind), carrier_id.strip(),
+            )
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Physical carrier retirement rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(
+            result, f"Retired physical carrier {carrier_id.strip()}"
+        )
+
     def _revise_physical_carrier_route(
         self, controller: Any, carrier_kind: str, carrier_id: str, path_text: str,
     ) -> None:
@@ -1295,6 +1338,8 @@ class PropertiesPanelWidget(QWidget):
                 return
             if revise_kind.currentData() == CarrierKind.CABLE_CORE.value:
                 for record in route_inventory.cores:
+                    if record.get("lifecycle_status", "PLANNED") not in {"PLANNED", "INSTALLED"}:
+                        continue
                     cable = next(
                         (item for item in route_inventory.cables if item.get("id") == record.get("cable_id")),
                         {},
@@ -1302,13 +1347,17 @@ class PropertiesPanelWidget(QWidget):
                     label = (
                         f"{cable.get('tag', record.get('cable_id', 'Cable'))} / "
                         f"Core {record.get('core_number', '?')} / "
-                        f"{record.get('core_tag') or record.get('id')}"
+                        f"{record.get('core_tag') or record.get('id')} "
+                        f"[{record.get('lifecycle_status', 'PLANNED')}]"
                     )
                     revise_id.addItem(label, record.get("id"))
             else:
                 for record in route_inventory.panel_wires:
+                    if record.get("lifecycle_status", "PLANNED") not in {"PLANNED", "INSTALLED"}:
+                        continue
                     revise_id.addItem(
-                        f"Panel wire {record.get('tag', record.get('id'))} / {record.get('id')}",
+                        f"Panel wire {record.get('tag', record.get('id'))} / {record.get('id')} "
+                        f"[{record.get('lifecycle_status', 'PLANNED')}]",
                         record.get("id"),
                     )
 
@@ -1341,6 +1390,210 @@ class PropertiesPanelWidget(QWidget):
         )
         layout.addRow(revise_route)
 
+        retire_carrier = QPushButton("Retire Selected Physical Carrier", self)
+        retire_carrier.setObjectName("RetirePhysicalCarrier")
+        retire_carrier.setEnabled(revise_id.currentData() is not None)
+        revise_id.currentIndexChanged.connect(
+            lambda _=0: retire_carrier.setEnabled(revise_id.currentData() is not None)
+        )
+        revise_kind.currentIndexChanged.connect(
+            lambda _=0: retire_carrier.setEnabled(revise_id.currentData() is not None)
+        )
+        retire_carrier.setToolTip(
+            "Retirement preserves carrier and hop history. Active signal bindings must be "
+            "explicitly reconciled before retirement can proceed."
+        )
+        retire_carrier.clicked.connect(
+            lambda _=False, kind=revise_kind, cid=revise_id:
+            self._retire_physical_carrier(
+                controller, str(kind.currentData()), str(cid.currentData() or ""),
+            )
+        )
+        layout.addRow(retire_carrier)
+
+        binding_selector = QComboBox(self)
+        binding_selector.setObjectName("SignalCarrierBindingSelector")
+
+        def populate_binding_choices(_index: int = 0) -> None:
+            binding_selector.clear()
+            try:
+                current_inventory = controller.application.read_instrumentation_wiring()
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                return
+            selected_kind = revise_kind.currentData()
+            selected_carrier = revise_id.currentData()
+            for binding in current_inventory.signal_bindings:
+                if (binding.get("carrier_kind") == selected_kind
+                        and binding.get("carrier_id") == selected_carrier):
+                    binding_selector.addItem(
+                        f"{binding.get('signal_id', 'Signal')} / {binding.get('id')}",
+                        binding.get("id"),
+                    )
+
+        revise_id.currentIndexChanged.connect(populate_binding_choices)
+        revise_kind.currentIndexChanged.connect(populate_binding_choices)
+        populate_binding_choices()
+        remove_binding = QPushButton("Remove Selected Signal-to-Carrier Binding", self)
+        remove_binding.setObjectName("RemoveSignalCarrierBinding")
+        remove_binding.setEnabled(binding_selector.currentData() is not None)
+        binding_selector.currentIndexChanged.connect(
+            lambda _=0: remove_binding.setEnabled(binding_selector.currentData() is not None)
+        )
+        def remove_selected_binding(_checked: bool = False) -> None:
+            binding_id = str(binding_selector.currentData() or "")
+            if not binding_id:
+                return
+            self._remove_signal_carrier_binding(controller, binding_id)
+            populate_binding_choices()
+
+        remove_binding.clicked.connect(remove_selected_binding)
+        layout.addRow("Signal carrier bindings (explicit reconciliation)", binding_selector)
+        layout.addRow(remove_binding)
+
+        # Retired/replaced physical carriers remain visible as immutable history.
+        # This selector is intentionally read-only: route and binding mutations
+        # are available only for active carriers above.
+        history_selector = QComboBox(self)
+        history_selector.setObjectName("PhysicalCarrierHistorySelector")
+        try:
+            history_inventory = controller.application.read_instrumentation_wiring()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            history_inventory = None
+        if history_inventory is not None:
+            for kind, records in (
+                (CarrierKind.CABLE_CORE.value, history_inventory.cores),
+                (CarrierKind.PANEL_WIRE.value, history_inventory.panel_wires),
+            ):
+                for record in records:
+                    status = record.get("lifecycle_status", "PLANNED")
+                    if status not in {"RETIRED", "REPLACED"}:
+                        continue
+                    carrier_id = record.get("id", "")
+                    hop_count = sum(
+                        1 for hop in history_inventory.connection_hops
+                        if hop.get("carrier_kind") == kind
+                        and hop.get("carrier_id") == carrier_id
+                    )
+                    revision = record.get("revision", "?")
+                    history_selector.addItem(
+                        f"{kind} / {carrier_id} [{status}] rev {revision} / {hop_count} hops",
+                        carrier_id,
+                    )
+        if history_selector.count() == 0:
+            history_selector.addItem("No retired/replaced physical carriers", None)
+        history_selector.setEnabled(False)
+        layout.addRow("Physical carrier history (read-only)", history_selector)
+
+        # Read-only projection of actual Control/Protection receivers validated
+        # against the active project's canonical MeasurementChannel identities.
+        receiver_selector = QComboBox(self)
+        receiver_selector.setObjectName("InstrumentationReceiverReconciliation")
+        try:
+            receiver_rows = controller.application.read_instrumentation_receiver_reconciliation()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            receiver_rows = ()
+        for receiver in receiver_rows:
+            status = "COMPATIBLE" if receiver.compatible else "INCOMPATIBLE"
+            diagnostic = "; ".join(receiver.diagnostics)
+            label = (
+                f"{receiver.receiver_kind} / {receiver.receiver_id} / "
+                f"{receiver.input_id} [{status}]"
+            )
+            if diagnostic:
+                label += f" — {diagnostic}"
+            receiver_selector.addItem(label, receiver.receiver_id)
+        if receiver_selector.count() == 0:
+            receiver_selector.addItem(
+                "No mapped Control/Protection consumers for instrumentation signals",
+                None,
+            )
+        receiver_selector.setEnabled(False)
+        layout.addRow("Control/Protection compatibility (read-only)", receiver_selector)
+
+        # Logical endpoint bindings remain visible even when their physical
+        # carrier route is unresolved, retired or intentionally unbound. This
+        # list is informational only; route navigation remains resolved-only.
+        endpoint_selector = QComboBox(self)
+        endpoint_selector.setObjectName("InstrumentationLogicalEndpointReconciliation")
+        endpoint_targets: tuple[dict[str, Any], ...] = ()
+        navigator = self._instrumentation_wiring_navigator
+        if navigator is not None:
+            try:
+                endpoint_targets = tuple(navigator.endpoint_reconciliation_targets())
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                endpoint_targets = ()
+        for target in endpoint_targets:
+            status = str(target.get("route_status", "UNRESOLVED")).upper()
+            label = (
+                f"{target.get('consumer_kind')} / {target.get('consumer_identity')} / "
+                f"{target.get('port')} — Signal {target.get('signal_id')} [{status}]"
+            )
+            endpoint_selector.addItem(label, target)
+            diagnostic = "; ".join(target.get("diagnostics", ()))
+            endpoint_selector.setItemData(
+                endpoint_selector.count() - 1,
+                f"Logical endpoint binding {target.get('binding_id')} is retained. "
+                f"Physical route: {status}. {diagnostic}".strip(),
+                Qt.ItemDataRole.ToolTipRole,
+            )
+        if endpoint_selector.count() == 0:
+            endpoint_selector.addItem("No persisted Control/Protection endpoint bindings", None)
+        endpoint_selector.setEnabled(False)
+        layout.addRow("Logical consumer endpoints (read-only)", endpoint_selector)
+
+        # Navigation targets come from the same exact endpoint resolver used by
+        # SLD route provenance. They are revalidated again on activation.
+        navigator = self._instrumentation_wiring_navigator
+        navigation_selector = QComboBox(self)
+        navigation_selector.setObjectName("InstrumentationConsumerNavigation")
+        navigation_targets: list[dict[str, Any]] = []
+        if navigator is not None:
+            try:
+                provenance = navigator.provenance_targets()
+                navigation_targets = [
+                    dict(target)
+                    for entries in provenance.values()
+                    for target in entries
+                    if isinstance(target, dict)
+                ]
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                navigation_targets = []
+        navigation_targets.sort(key=lambda target: (
+            str(target.get("target_editor", "")),
+            str(target.get("owner_id", "")),
+            str(target.get("port", "")),
+            str(target.get("signal_id", "")),
+            str(target.get("binding_id", "")),
+        ))
+        for target in navigation_targets:
+            label = str(target.get("label") or "Resolved instrumentation consumer")
+            signal_id = str(target.get("signal_id") or "")
+            navigation_selector.addItem(f"{label} — Signal {signal_id}", target)
+            navigation_selector.setItemData(
+                navigation_selector.count() - 1,
+                str(target.get("detail") or ""),
+                Qt.ItemDataRole.ToolTipRole,
+            )
+        if navigation_selector.count() == 0:
+            navigation_selector.addItem("No resolved physical consumers available", None)
+        navigation_selector.setEnabled(bool(navigation_targets))
+        layout.addRow("Open resolved consumer", navigation_selector)
+        navigate_button = QPushButton("Open Control / Protection Consumer", self)
+        navigate_button.setObjectName("NavigateInstrumentationConsumer")
+        navigate_button.setEnabled(bool(navigation_targets) and navigator is not None)
+        navigation_status = QLabel(
+            "Select a resolved consumer and open its owning workspace." if navigation_targets
+            else "Navigation requires a current, resolved physical signal path.",
+            self,
+        )
+        navigation_status.setWordWrap(True)
+        navigate_button.clicked.connect(
+            lambda _=False, combo=navigation_selector, status=navigation_status:
+                self._navigate_to_instrumentation_consumer(combo, status)
+        )
+        layout.addRow(navigate_button)
+        layout.addRow(navigation_status)
+
         offset_x, offset_y = QDoubleSpinBox(self), QDoubleSpinBox(self)
         for control, key in ((offset_x, "offset_x"), (offset_y, "offset_y")):
             control.setRange(-1000000.0, 1000000.0)
@@ -1360,6 +1613,26 @@ class PropertiesPanelWidget(QWidget):
         reset_button.clicked.connect(lambda _=False, bid=block_id: self._reset_terminal_block_layout(bid))
         layout.addRow(apply_button, reset_button)
         return True
+
+    def _navigate_to_instrumentation_consumer(self, selector: QComboBox, status: QLabel) -> None:
+        """Revalidate and navigate to the selected canonical Control/Protection consumer."""
+        navigator = self._instrumentation_wiring_navigator
+        target = selector.currentData()
+        if navigator is None or not isinstance(target, dict):
+            status.setText("No canonical resolved consumer is selected.")
+            return
+        try:
+            result = navigator.navigate_to_consumer(dict(target))
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            status.setText(f"Consumer navigation failed: {exc}")
+            return
+        status.setText(str(getattr(result, "message", "Consumer navigation did not return a result.")))
+        status.setProperty("role", "validationSuccess" if getattr(result, "success", False) else "validationError")
+        try:
+            status.style().unpolish(status)
+            status.style().polish(status)
+        except RuntimeError:
+            pass
 
     def _save_terminal_block_layout(
         self, block_id: str, offset_x: float, offset_y: float, visible: bool,
@@ -1665,6 +1938,7 @@ class PropertiesPanelWidget(QWidget):
     def _render_projection(self, target: ProjectionState | None) -> None:
         self._transformer_configuration_editor.set_target(target)
         self._ct_secondary_channel_editor.set_target(target)
+        self._voltage_transformer_secondary_circuit_panel.set_target(target)
         self._clear_parameter_controls()
         if target is None:
             if self._validation_label is not None:
@@ -1932,6 +2206,7 @@ class PropertiesPanelWidget(QWidget):
     def _render_creation_draft(self, draft: CreationDraft) -> None:
         self._transformer_configuration_editor.set_target(None)
         self._ct_secondary_channel_editor.set_target(None)
+        self._voltage_transformer_secondary_circuit_panel.set_target(None)
         self._clear_parameter_controls()
         assert self._form_layout is not None
         for definition in draft.parameter_schema:
@@ -2314,6 +2589,7 @@ __all__ = [
     "PropertiesPanelWidget",
     "TransformerConfigurationEditor",
     "CTSecondaryChannelEditor",
+    "VoltageTransformerSecondaryCircuitPanel",
     "ElementListPanelWidget",
     "MessagesPanelWidget",
     "StudyCasesPanelWidget",

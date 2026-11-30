@@ -1,3 +1,55 @@
+GridForge V2 — Signal carrier binding reconciliation
+Date: 2026-11-29
+Issue: #1203
+Branch: fix/issue-1203-carrier-lifecycle
+
+Correction:
+- Added an explicit Application command path to remove a selected
+  SignalCarrierBinding by stable binding ID.
+- SLD Properties now lists bindings for the selected physical carrier and
+  provides a deliberate remove action. Carrier retirement remains blocked
+  until every active binding is explicitly reconciled.
+- No binding is silently removed during carrier retirement.
+
+Remaining:
+- Cross-canvas reconciliation and retired-carrier historical detail/read-only
+  projection.
+- GUI and save/reopen acceptance.
+
+Verification: source-level review only; no tests, imports, CI, Qt GUI or runtime
+persistence checks were executed. Issue #1203 remains open.
+
+======================================================================
+
+GridForge V2 — Physical instrumentation carrier lifecycle semantics
+Date: 2026-11-29
+Issue: #1203
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+
+Correction:
+- Added explicit PLANNED/INSTALLED/RETIRED/REPLACED lifecycle state to CableCore
+  and PanelWire, preserving stable carrier IDs and revision counters.
+- Core inventory validation rejects active physical hops or signal-carrier
+  bindings that reference retired/replaced carriers.
+- Application carrier retirement is atomic: it refuses retirement while active
+  SignalCarrierBinding records remain, then retires the carrier and its active
+  physical hops together without deleting historical hop records.
+- Route revision rejects retired/replaced carriers.
+- Advanced the instrumentation wiring codec to schema 9. Schema 2–8 records
+  remain readable; legacy core/wire lifecycle defaults to PLANNED, avoiding
+  invented installed-state claims.
+
+Remaining:
+- Retired-carrier historical detail/read-only projection.
+- Full cross-canvas reconciliation and retired-carrier historical detail/read-only projection.
+- GUI interaction and save/reopen acceptance.
+
+Verification: source-level changes only. No imports, tests, Qt GUI or runtime
+persistence checks were executed. Issue #1203 remains open.
+
+======================================================================
+
 GridForge V2 — Existing carrier discovery in SLD route revision
 Date: 2026-11-29
 Issue: #1203
@@ -7703,845 +7755,635 @@ Verification boundary:
   end-to-end circuit acceptance.
 ======================================================================
 
-======================================================================
-GridForge V2 — Engineer-Facing CT Secondary Channel Editor
-Date: 2026-11-11
-Implementation repository: madhuri196mishra-cpu/GridForge
-Authoritative audit repository: SubhenduMishra29/GridForge
-Upstream contribution: PR #1189 (DRAFT)
-Related issues: Madhuri #156 / upstream #774
-
-Implementation:
-- Added CTSecondaryChannelEditor as an engineer-facing Properties-panel section for one selected, committed CurrentTransformer.
-- The editor exposes existing S1/S2 channel selection and create/update/delete actions. A New Channel action clears the current selection so a CT can own distinct S1 and S2 channels without reusing an existing channel identity.
-- The form explicitly captures channel ID, optional display name, physical secondary terminal, phase, nominal secondary current, channel scale, polarity, trusted producer identity, timestamp domain, and staleness duration. Signal type CURRENT and unit A are fixed by the CT channel contract.
-- The editor obtains channel inventory and authoring metadata only through Application.read_measurement_channels(), which returns detached MeasurementChannelReadModel snapshots. It does not inspect live Core equipment or MeasurementChannel objects.
-- Extended MeasurementChannelReadModel with source equipment identity, source terminal role, nameplate channel definition values, scale, and polarity so presentation can filter and edit channels without crossing the Core boundary.
-- All create/update/delete operations instantiate immutable MeasurementChannel commands and call Application.execute(). Protection/Control reference guards, transaction history, persistence, and runtime composition remain Application-owned.
-- The editor is mounted in the existing PropertiesPanelWidget, shown only for a committed CurrentTransformer projection, and hidden for other equipment and draft placements. No parallel panel registry or editor lifecycle was introduced.
-- New and restored channels continue to display their actual quality/availability; the UI explicitly reports that a channel awaits trusted sample publication and never simulates a live value.
-
-Changed source:
-- ui/panels/ct_secondary_channel_editor.py (new)
-- ui/panels/default_panels.py
-- core/application/read_models.py
-- core/application/read_service.py
-- Modification_Register.txt
-
-Verification boundary:
-- Static source and composition-path review only. No tests, CI, application startup, GUI interaction, or runtime experiments were run.
-- Manual acceptance still required for CT selection/visibility, authoring S1 and S2 separately, update/delete with bound and unbound channels, save/reopen, undo/redo, and trusted sample ingress.
-- PT/CVT channel authoring and broader inline replacement acceptance remain outside this CT-only editor slice. Madhuri #156 and upstream #774 remain open pending full issue scope and acceptance.
-
 
 ======================================================================
-GridForge V2 — CT Secondary Measurement-Channel Application Lifecycle
-Date: 2026-11-11
-Implementation repository: madhuri196mishra-cpu/GridForge
-Authoritative audit repository: SubhenduMishra29/GridForge
-Upstream contribution: PR #1189 (DRAFT)
-Related issues: Madhuri #156 / upstream #774
-
-Application implementation:
-- Added immutable create/update/delete MeasurementChannel commands and dedicated Application handlers.
-- Extended the existing MeasurementChannelService as the sole project-scoped channel authority; no duplicate registry was introduced.
-- CT authoring requires a canonical CurrentTransformer source, explicit S1/S2 EndpointReference, CURRENT signal, explicit phase, A unit, positive nominal secondary value, positive scale, polarity (+1/-1), producer identity, timestamp domain, and positive staleness duration.
-- Duplicate channel identities and duplicate CT secondary terminal assignments are rejected both on authoring and persisted project activation. CT P1/P2 inline insertion remains unchanged.
-- Authored/restored channels start unavailable with UNKNOWN quality. Only trusted sample ingress can publish live values; no sample, producer, or timestamp is fabricated.
-- Mutations participate in the existing Application transaction journal, rollback, undo/redo, instrumentation revision tracking, and ProtectionRuntime recomposition.
-- Update/delete fail closed while Protection input bindings, ANSI 25 configuration, active ControlSignalMapping, or project-scoped dynamic ControlSignalMapping reference the channel.
-- Existing project package measurement.channels serialization/load path remains authoritative.
-
-UI implementation:
-- The engineer-facing CTSecondaryChannelEditor is integrated into PropertiesPanelWidget and operates only on a committed CurrentTransformer projection.
-- The UI reads detached MeasurementChannelReadModel values and submits immutable commands through Application.execute(). It supports separate S1/S2 authoring and existing-channel update/delete.
-- The read model exposes source equipment/terminal identity and definition fields without exposing Core MeasurementChannel objects to the UI.
-- The editor explicitly captures producer and timestamp identity and reports unavailable/UNKNOWN channels until trusted sample ingress.
-
-Changed files:
-- core/application/commands/measurement_commands.py
-- core/application/commands/__init__.py
-- core/application/protection_configuration_handlers.py
-- core/application/services/measurement_channel_service.py
-- core/application/services/protection_configuration_service.py
-- core/application/revision_service.py
-- core/application/application.py
-- core/application/bootstrap.py
-- core/application/read_models.py
-- core/application/read_service.py
-- ui/panels/ct_secondary_channel_editor.py
-- ui/panels/default_panels.py
-
-Verification boundary:
-- Static source and composition-path review plus GitHub fetch-back only. No tests, CI, application startup, GUI interaction, or runtime experiments were run.
-- Manual acceptance remains required for channel create/update/delete, S1 and S2 separation, binding guards, undo/redo, save/reopen, CT selection/visibility, and trusted sample ingress.
-- PT/CVT channel authoring and broader inline replacement mechanics remain outside this CT-only implementation. Madhuri #156 and upstream #774 remain open pending their full scope and acceptance.
-
-## CT Secondary Measurement-Channel Restore Contract — 11 November 2026
-
-- Reconciled against upstream `SubhenduMishra29/GridForge:main` at `c3b00a699371d7213e49f2d6b16e1d43c30592c9`; Madhuri `main` was already a descendant and 34 commits ahead, 0 behind before this correction.
-- Corrected `MeasurementChannelService.activate()` so persisted CurrentTransformer channel definitions pass the same CT-specific validation contract as newly authored definitions. Previously activation used generic `_provision_definition()` directly, which accepted incomplete CT metadata (including absent producer/timestamp domain, omitted explicit phase/scale/polarity/staleness, non-current signal type, non-ampere unit, and invalid rating values) that the UI authoring path rejected.
-- Extracted one CT validation boundary and reused it for authoring and project restore. It checks authoritative CT source, S1/S2 secondary terminal, CURRENT signal, explicit producer identity, canonical timestamp domain and configured clock-domain agreement, explicit phase/scale/polarity/staleness, ampere unit, positive finite nominal/scale/staleness, polarity ±1, and unique CT-terminal channel ownership.
-- Generic non-CT measurement definitions retain their existing provisioning path. Project activation remains candidate-first and transactional; invalid CT definitions fail before the active registry is replaced, preserving the prior registry through existing activation compensation.
-- Existing transaction semantics remain unchanged: channel create/update/delete register inverse registry snapshots; undo applies those inverses; redo re-executes immutable commands; save serializes definitions only; reopen re-provisions against the candidate Network with live sample state reset to unavailable/UNKNOWN.
-- Verification: static source inspection and GitHub fetch-back only. No tests, CI, app startup, GUI interaction, or runtime experiments were run. Manual acceptance remains required for command rollback/undo/redo, save/reopen, and trusted sample ingress.
-
-======================================================================
-
-UI audit follow-up — issue #1190:
-- Additional source evidence: GraphicsView.__init__ registers Q/E QAction shortcuts
-  with WidgetWithChildrenShortcut, while GraphicsView.keyPressEvent also
-  intercepts Q/E and directly invokes the same single-symbol transform helper.
-  The same gesture therefore has two shortcut-dispatch registrations.
-- The issue acceptance contract now requires one authoritative dispatch route
-  for menu, keyboard and contextual rotation controls.
-
-======================================================================
-
-UI audit closure — #757 Equipment Placement Tool State Leak:
-- ModelPlacementTool.on_cancel() and on_deactivate() clear transient state and
-  PreviewLayer preview graphics.
-- ToolManager.activate(cancel_active_creation=True) cancels the active creation
-  before changing tools; ToolManager.cancel() clears temporary interaction
-  ownership and CreationContext state.
-- Successful placement is separately persisted in Application DraftNetwork and
-  projected by DraftSLDProjection using stable draft identity; it is not an
-  untracked PreviewLayer ghost.
-- Closed authoritative audit issue #757 as completed against current source.
-- Implementation mirror madhuri196mishra-cpu/GridForge #168 remains open for
-  synchronized closure because the current connection is read-only there.
-- Source inspection only; no runtime or test execution.
-
-GridForge V2 — Viewport drag-and-drop insertion corridor correction
-Date: 2026-11-11
+GridForge V2 — Physical carrier lifecycle and read-only history projection
+Date: 2026-11-30
 Repository: SubhenduMishra29/GridForge
-Branch: main
-Issue: #822 — Viewport Drag-and-Drop Drop-Zone Ambiguity
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
 
 Correction:
-- Added viewport-scaled insertion tolerance metadata to CanvasMouseEvent.
-- GraphicsView converts a 15-viewport-pixel radius into scene-space tolerance
-  using the active viewport transform; the corridor therefore tracks zoom.
-- Palette drag now probes eligible Simple Wire routes automatically without
-  requiring Shift. The nearest route is resolved from its routed polyline.
-- ElectricalInsertionTool searches the corridor bounds, applies exact
-  point-to-polyline distance filtering, and retains fail-closed handling for
-  equidistant distinct connection identities.
-- Insertion preview uses the existing insertion-owned preview layer, including
-  the proposed symbol, terminal anchors, split route legs, and highlighted
-  target wire.
-- The release path carries the same viewport tolerance and revalidates the
-  current target before submitting the canonical insertion command.
-- Ordinary position-first DraftNetwork placement remains the fallback when no
-  eligible wire is inside the corridor. Ambiguous wire crossings cancel the
-  drop instead of silently placing overlapping equipment.
-- Modified:
-  ui/canvas/mouse_event_adapter.py
-  ui/canvas/graphics_view.py
-  ui/tools/electrical_insertion_tool.py
+- Added explicit RETIRED lifecycle to cable cores and panel wires while
+  preserving stable carrier IDs and physical-hop history.
+- Carrier retirement is rejected while active signal-to-carrier bindings
+  remain. Those bindings must be explicitly reconciled; retirement does not
+  silently delete them.
+- Active physical hops are retired atomically with the carrier.
+- Retired/replaced carriers are excluded from route revision choices.
+- SLD Properties now includes a disabled, read-only history selector listing
+  retired/replaced carrier kind, stable ID, lifecycle, revision and hop count.
+- Retired history remains visible without exposing route/binding edit actions.
 
-Verification:
-- Fetched back all three changed files from authoritative main and confirmed
-  the new corridor metadata, automatic insertion path, ambiguity handling,
-  and release-time target validation are present.
-- Source inspection only. Qt GUI interaction and automated tests were not run.
-- Implementation mirror issue #133 remains separate; authoritative issue #822
-  is closed as completed against the integrated source.
+Architecture:
+- Lifecycle and referential integrity remain in the Core inventory.
+- Retirement and binding reconciliation remain Application commands.
+- The history selector is a read-only UI projection; no Qt or SLD objects
+  enter Core.
+
+Verification boundary:
+- Source-level review only. Tests, imports, CI, GUI interaction and
+  save/reopen were not executed.
+- Issue #1203 remains open pending full cross-canvas reconciliation and
+  end-to-end circuit acceptance.
 ======================================================================
 
-PR UI audit note — #1189 (CT secondary measurement-channel authoring):
-- The PR root-relative diff adds ui/panels/ct_secondary_channel_editor.py and
-  integrates CTSecondaryChannelEditor into PropertiesPanelWidget.
-- The widget imports Qt only through ui.core.qt and submits immutable
-  measurement commands through Application.execute(); no direct Core mutation
-  is visible in the inspected widget.
-- The PR description says a dedicated UI editor is not included, contradicting
-  the actual diff. A review comment requests correction: CT S1/S2 editor is
-  included; PT/CVT authoring remains out of scope.
-- The new editor increases the Properties inspector's vertical content and is
-  covered by new issue #1191.
-- PR #1189 remains Draft; no merge was performed.
 
-
-GridForge V2 — Multi-asset Inspector audit
-Date: 2026-11-11
+======================================================================
+GridForge V2 — Read-only Control/Protection consumer reconciliation projection
+Date: 2026-11-30
 Repository: SubhenduMishra29/GridForge
-Branch: main
-Issue: #821 — Menu and Input Navigation Barriers
-Implementation mirror: madhuri196mishra-cpu/GridForge#134
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
 
-Source findings:
-- SelectionManager supports additive selection and returns the complete selected ID tuple.
-- SelectionProjectionCoordinator reads the complete tuple but projects only selected_ids[0].
-- PropertiesPanelWidget renders a single ProjectionState and builds one object's
-  parameter form. Its EngineeringConfigurationIntent contains one element_id.
-- EngineeringParameterEditor validates and submits one target at a time.
-- No mixed-value aggregate projection, multi-target editor, batch update command,
-  or per-target batch validation/result contract is present.
-- The existing typed edit path already routes changes through Application-prepared
-  commands; this boundary must be retained.
-- Ordinary Qt focus traversal inside a single form is not evidence of a missing
-  Tab key implementation. The unimplemented requirement is cross-asset keyboard
-  traversal and spreadsheet-style batch editing.
+Correction:
+- The active Application receiver validator now returns its validated
+  receiver rows after enforcing the existing Control/Protection compatibility
+  rules. Incompatible candidates continue to raise and are rejected.
+- Added an Application read-only API for the active project's validated
+  instrumentation receiver reconciliation.
+- SLD Properties now lists the mapped Control/Protection receiver kind,
+  receiver identity, input identity and compatibility status, including
+  diagnostics where present.
+- The projection uses the canonical signal-to-MeasurementChannel and
+  existing receiver mapping rules. It does not infer relationships from tags,
+  cable routes, list order or descriptions.
+- Updated Modification_Register.txt.
 
-Required design before implementation:
-- Define a common parameter contract and explicitly supported equipment scope.
-- Represent mixed values distinctly from zero, false, and null.
-- Validate every selected target against its own canonical update contract,
-  including coupled fields and topology/study impact.
-- Use fail-all transactional semantics by default: one Application transaction,
-  one undo record, and no partial commits. Return target/field-specific errors.
-- Preserve UI-only selection and editor state; all persistent changes remain
-  Application commands.
+Architecture:
+- Receiver compatibility remains owned by the existing Application service.
+- The new facade is read-only; no Control/Protection mapping mutation or
+  duplicate signal store is introduced.
+- UI consumes a projection and does not access receiver registries directly.
 
-Disposition:
-- No safe production correction is ready without the common-field, mixed-value,
-  validation, and transaction contracts above.
-- Keep root issue #821 and implementation issue #134 open.
-- This is a source audit; no Qt GUI, tests, pytest, or CI were run.
-
-UI audit closure / partial completion — placement corridor:
-- CLOSED #822 (Viewport Drag-and-Drop Drop-Zone Ambiguity) as completed:
-  GraphicsView calculates a 15-viewport-pixel corridor; ElectricalInsertionTool
-  searches the expanded scene rectangle, ranks by geometric distance, and
-  rejects ambiguous crossings; drag/drop routes through the insertion preview
-  and release commit path.
-- Implementation mirror madhuri196mishra-cpu/GridForge #133 remains OPEN pending
-  synchronized closure because this connection is read-only there.
-- #827 (Predictive Placement Shadow Corridor) remains OPEN. The corridor,
-  nearest-wire resolution and split-route/symbol preview are present, but the
-  current preview is a dense-pattern/dashed VisualState.PREVIEW, and the
-  split-route QGraphicsLineItem preview does not set a dedicated preview pen.
-  A review comment records this residual visual requirement. Do not duplicate
-  the already-implemented 15px corridor.
-- Static source inspection only.
-
-
-UI audit partial-status notes:
-- #818: multi-sheet comparison is present through SLDCanvasSurface +
-  ReadOnlySLDViewport, including per-view viewport persistence, topology
-  reconciliation status and promotion to editing. Incremental renderer
-  reconciliation is present, but synchronous UI-thread performance remains
-  unverified; issue stays OPEN for large-scene navigation/performance.
-- #823: contextual strips now expose single-symbol rotate/mirror, annotation
-  placement and group transforms; symbol-variant review exists in the inspector.
-  Standard/style and remaining quick visual attributes are not fully available
-  in the contextual strip; issue stays OPEN. Rotation dispatch reconciliation
-  is tracked in #1190.
-
-
-UI audit closures — renderer/terminal cleanup:
-- CLOSED #761: EquipmentItem owns its terminal snap points; terminals are not
-  separate child QGraphicsItems. SLDCanvasRenderSystem._remove_realized()
-  unbinds route-edit callbacks, unregisters snap candidates and removes each
-  realized item from the scene with independent cleanup guards.
-  Implementation mirror #165 remains OPEN pending synchronized closure.
-- CLOSED #767: current rendering uses one SLDConnectionItem per stable
-  connection identity, not the former SimpleWireGroup model. Full-snapshot
-  synchronization removes stale connection IDs; equipment snap points are
-  unregistered with their owning EquipmentItem; endpoint geometry is resolved
-  against current realized items.
-  Implementation mirror #83 remains OPEN pending synchronized closure.
-- Closures apply only to the authoritative audit repository. Implementation
-  repository write/triage access is unavailable in this connection.
-- Static source inspection only.
-
-
-UI audit closure — #820 Information Density & Visual Clutter Controls:
-- Annotation labels are suppressed below DEFAULT_ANNOTATION_MIN_ZOOM (0.65);
-  _reflow_annotation_layout() tests sceneBoundingRect collisions, progressively
-  scales labels from 1.0 to 0.6 and hides only labels that still cannot fit.
-- Equipment symbol text is painted in item-local coordinates and follows the
-  item/view transform; it is not a fixed-pixel viewport overlay.
-- Non-destructive document-owned SLDPresentationLayer and SLDLayerManagerWidget
-  provide visibility, lock, opacity, ordering and layer CRUD; the renderer
-  applies layer state to equipment, connections and annotations.
-- Closed authoritative audit issue #820 as completed.
-- Implementation mirror madhuri196mishra-cpu/GridForge #135 remains OPEN pending
-  synchronized closure because the current connection is read-only there.
-- Static source inspection only.
+Verification boundary:
+- Source-level changes only. Tests, imports, CI, GUI interaction and
+  save/reopen were not executed.
+- This is consumer visibility, not yet cross-canvas navigation/highlighting.
+  Issue #1203 remains open pending that work and end-to-end circuit acceptance.
+======================================================================
 
 
 ======================================================================
-GRIDFORGE V2 — UI INSPECTOR CONTENT REACHABILITY (#1191)
-Date: 11 November 2026
-Repository: madhuri196mishra-cpu/GridForge
-Upstream issue: SubhenduMishra29/GridForge#1191
+GridForge V2 — SLD Properties Control/Protection consumer navigation
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
 
-- Reworked PropertiesPanelWidget composition so all variable-height content
-  (engineering parameter rows, transformer configuration, CT secondary
-  channel editor, SLD annotation controls, and symbol-variant review) is
-  hosted by one widget-resizable vertical QScrollArea.
-- Kept the validation/status label and both Apply / Commit and Commit Network
-  actions in a persistent footer outside the scroll area.
-- Disabled horizontal scrolling and removed the scroll container itself from
-  the keyboard Tab chain; focus remains on actual editor controls in their
-  declared layout order.
-- Preserved the existing PropertiesPanelWidget, single-target projection,
-  Application command submission, and editor splitter composition. No Core,
-  Application, SLD model, registry, or command authority was added.
-- Verification: static source inspection and GitHub fetch-back only. No Qt
-  GUI, tests, pytest, CI, startup, or runtime experiments were run. Manual
-  keyboard-focus and constrained-height acceptance remains outstanding.
+Correction:
+- Bound the existing host-composed InstrumentationWiringNavigator into the SLD
+  Properties panel; no duplicate navigation service or Core dependency added.
+- Added an actionable consumer selector populated only from current resolved
+  endpoint identities with physical carrier paths.
+- Opening a consumer delegates to the existing navigator, which revalidates
+  project activation, signal, binding, endpoint, owner and port before opening
+  and refreshing the owning Control/Protection workspace and selecting its
+  canonical UI object.
+- Kept receiver compatibility diagnostics as a separate read-only projection.
+  No signal, endpoint or carrier bindings are mutated by navigation.
+
+Architecture:
+- Application endpoint resolution remains authoritative for consumer identity.
+- Workspace activation, refresh and selection remain UI composition actions.
+- Core remains Qt-free; no electrical connectivity is inferred from selection.
+
+Verification boundary:
+- Source-level implementation only. No tests, imports, CI, GUI interaction or
+  save/reopen verification were performed.
+- Issue #1203 remains open pending full circuit and persistence acceptance.
+======================================================================
+
 
 ======================================================================
-GRIDFORGE V2 — UI AUDIT BATCH 2 / PANEL VISIBILITY STATE
-Date: 2026-11-11
-New authoritative issue: #undefined
+GridForge V2 — CT secondary carrier lifecycle dependency guard
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Confirmed defect:
+- Carrier retirement previously blocked active SignalCarrierBinding dependencies
+  but did not explicitly check CTSecondaryCircuit.s1_carrier_ids/s2_carrier_ids.
+- The Core inventory also accepted a CT secondary circuit whose referenced
+  carrier had already become RETIRED or REPLACED.
+- A CT S1/S2 route could therefore retain a dangling/non-active physical
+  carrier reference after retirement.
+
+Correction:
+- Core inventory validation now rejects CT secondary circuit references to
+  RETIRED/REPLACED cable cores or panel wires.
+- CT S1/S2 route carriers must use SIGNAL or RETURN conductor roles; SCREEN,
+  DRAIN, ARMOUR, PROTECTIVE_EARTH, SPARE, RESERVED, COMMUNICATION and OTHER
+  roles are rejected as CT secondary current-carrying routes.
+- Application carrier retirement now checks CT secondary circuit dependencies
+  before constructing the inventory replacement and reports the circuit IDs.
+- Carrier IDs, CT circuit IDs and S1/S2 route definitions remain unchanged;
+  no dependency is silently deleted or rewritten.
+
+Architecture:
+- CT secondary carrier referential integrity remains Core-owned.
+- Retirement dependency diagnostics remain Application-owned.
+- No UI/Qt dependency enters Core.
+
+Verification boundary:
+- Source-level implementation only. No tests, imports, CI, GUI or runtime
+  save/reopen verification were performed.
+- Issue #1203 remains open pending CT/PT, RTD/thermocouple, complete circuit,
+  cross-canvas and persistence acceptance.
+======================================================================
+
+
+Issue #1203 — Temperature-loop lifecycle continuity correction
+- Temperature instrument physical-continuity discovery now excludes cable cores and panel wires whose lifecycle is RETIRED or REPLACED. A historical carrier can no longer satisfy a live sensor-to-receiver route check.
+- PLANNED and INSTALLED carriers remain eligible; the existing role and thermocouple material/type/polarity checks are unchanged.
+- CT shorting/test-disconnect safety validation remains deferred: the current model does not distinguish CT-side and burden-side test-disconnect poles, so a safe interlock cannot yet be proven from the stored topology.
+
+
+======================================================================
+GridForge V2 — Direct RTD/thermocouple lead-to-receiver continuity
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Confirmed defects:
+- Direct RTD/thermocouple loops were accepted when one aggregate graph path connected the sensor terminal set to the receiver terminal set. This did not prove the correct sensor pin was connected to the correct receiver pin.
+- Temperature route discovery keyed terminals only by equipment ID and role, discarding canonical terminal-point identity and allowing distinct panel terminal points to collapse into one graph node.
+- Direct sensor terminal mappings were not required to target the declared receiver terminals, and mapping coverage was not checked against both ends of the loop.
+
+Correction:
+- Direct-sensor mappings now target declared receiver terminals; intermediary-mode mappings must target the declared interface equipment.
+- When mappings are supplied, Core requires complete one-to-one coverage of all declared sensor terminals and all declared receiver/interface input terminals.
+- Direct RTD and thermocouple continuity is evaluated per mapped lead rather than by aggregate graph reachability.
+- Thermocouple per-lead continuity continues to enforce explicit type, polarity, conductor material and approved cable-construction specification.
+- Physical continuity graph nodes now use canonical terminal identity including terminal_point_id.
+- Legacy/direct sensor records without explicit lead mappings remain loadable but are reported as unverified; they are no longer presented as per-lead verified.
+
+Verification boundary:
+- Source-level changes only. No tests, imports, CI, GUI or save/reopen verification were performed.
+- CT test-disconnect pole topology and PT/CVT secondary circuit modelling remain outstanding; Issue #1203 remains open.
+======================================================================
+
+
+GridForge V2 — Fail-closed CT test-disconnect activation guard
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Confirmed safety-model limitation:
+- CTSecondaryCircuit identifies the shorting-link bridge but does not identify the four poles/sides of a test-disconnect assembly or prove which side is shorted when the burden is isolated.
+- A test-disconnect accessory reference alone is not evidence of safe CT-side shorting.
+
+Correction:
+- Application activation validation now rejects an in-service CT secondary circuit that references a test-disconnect accessory while the pole topology is not explicitly represented.
+- The diagnostic identifies the CT and accessory and requires explicit CT-side/burden-side pole topology before activation.
+- Existing CT circuits without a test-disconnect accessory continue through the declared secondary-state and explicit shorting-link checks.
+
+Verification boundary:
+- Source-level change only; no tests, imports, CI, GUI or runtime activation were executed.
+- This is a fail-closed safety boundary, not completed test-disconnect support. Issue #1203 remains open.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Explicit CT test-disconnect pole topology and short-before-open validation
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Correction:
+- CTSecondaryCircuit now records four distinct terminal-point identities: CT-side S1/S2 and burden-side S1/S2.
+- A configured test-disconnect accessory must register all four points, belong to the same terminal block, and declare the S1-through and S2-through pole pairs explicitly.
+- The existing CT shorting accessory must bridge the CT-side S1/S2 points, not the burden-side points.
+- In-service CT declared CLOSED state requires the test-disconnect through contacts CLOSED and CT-side shorting link OPEN.
+- In-service CT declared OPEN state requires the test-disconnect contacts OPEN and CT-side shorting link CLOSED. This encodes the short-before-open / short-maintained-while-isolated state requirement.
+- A test-disconnect accessory reference without complete four-pole topology is rejected by the Core model; a missing accessory is rejected by Application validation.
+- Instrumentation wiring persistence advanced to schema 10. Schemas 2–9 remain accepted; newly introduced pole fields are optional for legacy records. A legacy record referencing a test-disconnect without the new pole identities fails closed during model reconstruction rather than assuming safe wiring.
+
+Verification boundary:
+- Source-level changes only. No tests, imports, CI, Qt GUI, live circuit switching, or save/reopen checks were performed.
+- The model represents two-pole S1/S2 through contacts and CT-side shorting; it does not yet represent manufacturer-specific test-block mechanisms, auxiliary contacts, or interlock sequencing beyond the declared contact state. Validate against the actual test-block schematic before field use.
+- PT/CVT secondary circuit modelling and end-to-end acceptance remain outstanding. Issue #1203 remains open.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Explicit PT/CVT secondary circuit domain and persistence
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Correction:
+- Added VoltageTransformerSecondaryCircuit with explicit PT/CVT kind, exact transformer identity, phase, winding terminal references, separate A/B physical carrier chains, destination terminal points, a declared fused leg, fuse accessory poles, single-point earth accessory poles and secondary service state.
+- Core inventory validation requires unique transformer/phase circuit identity, distinct A/B carrier sets, active SIGNAL/RETURN physical carriers, complete carrier paths, exact winding-terminal start identities, destination terminal-point termination and continuity between adjacent carriers.
+- The declared fuse link must bridge two adjacent carrier segments on exactly the selected A or B leg. Both fuse pole terminal points must be registered in the accessory topology.
+- The earth link must bridge one declared secondary destination point to a terminal point explicitly designated PE/PROTECTIVE_EARTH/EARTH. Duplicate earth-link accessories at the same secondary point are rejected.
+- IN_SERVICE circuits require the fuse link CLOSED and the declared single-point earth link CLOSED. ISOLATED circuits require the fuse link OPEN. UNKNOWN service state is rejected.
+- Application validation resolves the exact registered Core PT or CVT identity and validates both winding terminal references against the equipment-owned Core terminals. An out-of-service transformer cannot have an IN_SERVICE secondary circuit; an energized transformer may have an isolated secondary.
+- Instrumentation wiring persistence advanced to schema 11. Schemas 2–10 remain accepted; PT/CVT secondary circuits are introduced only in schema 11.
+- Corrected strict CT deserialization field validation so schema-10 CT test-disconnect pole topology fields are accepted by the explicit record contract.
+
+Scope and limitations:
+- This is the domain/persistence/Application-validation tranche. Dedicated SLD Properties authoring controls, manufacturer-specific fuse characteristic curves, voltage-transformer burden calculations, primary-side fuse topology, multi-winding PT/CVT variants, and end-to-end Control/Protection consumer projection are not yet implemented.
+- The earth-link record expresses one declared secondary earth point; it is not a substitute for review of the actual plant earthing schematic and applicable standards.
+
+Verification boundary:
+- Source-level review only. No tests, imports, CI, Qt GUI, project activation, runtime route tracing or save/reopen checks were performed.
+- PR #1296 remains draft and Issue #1203 remains open.
+======================================================================
+
+
+======================================================================
+GridForge V2 — PT/CVT secondary-circuit Application lifecycle integration
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Confirmed integration defect:
+- The schema-11 Core inventory and serializer contained PT/CVT secondary-circuit records, but the Application record factory did not recognize VoltageTransformerSecondaryCircuit. The normal add/update record command path therefore could not author these records through the Application boundary.
+- InstrumentationWiringReadModel and InstrumentationWiringService.read_model() omitted PT/CVT secondary circuits, so UI/read-side consumers could not retrieve the persisted records.
+- Tag-policy candidate validation did not include the new PT/CVT collection, and carrier retirement diagnostics checked CT dependencies but omitted PT/CVT secondary-circuit dependencies.
+
+Correction:
+- Registered VoltageTransformerSecondaryCircuit in the Application record-to-collection mapping.
+- Included PT/CVT secondary-circuit records in tag-policy mutation guards and the detached immutable Application read model.
+- Added explicit PT/CVT dependency checks before physical carrier retirement, with circuit IDs in the rejection diagnostic.
+- Included PT/CVT secondary-circuit count in the Application inventory-change event payload.
+
+Architecture:
+- Core remains the authority for PT/CVT topology and carrier referential integrity.
+- Application owns controlled record mutation, dependency diagnostics and read-model projection.
+- No UI/Qt dependency was introduced into Core.
+
+Verification boundary:
+- Source-level correction only. No tests, imports, CI, Qt GUI, project activation or save/reopen checks were executed.
+- PT/CVT SLD Properties authoring controls and complete end-to-end circuit acceptance remain outstanding. Issue #1203 remains open.
+======================================================================
+
+
+======================================================================
+GridForge V2 — PT/CVT physical secondary circuit Properties projection
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Correction:
+- Added VoltageTransformerSecondaryCircuitPanel to the SLD Properties inspector.
+- The panel resolves the selected committed PT/CVT identity and displays only matching canonical physical secondary circuit records from Application.read_instrumentation_wiring().
+- Displays circuit identity, phase, declared service state, A/B physical carrier chains, fused leg/accessory and single-point earth accessory.
+- Subscribes to InstrumentationWiringChanged and refreshes from the detached Application read model; no direct Core or Qt-scene mutation is introduced.
+- Explicitly identifies itself as read-only while dedicated physical-circuit authoring/editing controls remain incomplete. It does not imply that a MeasurementChannel is equivalent to a physical secondary circuit.
+
+Architecture:
+- Core inventory remains authoritative for circuit topology and accessory/carrier constraints.
+- Application supplies the detached read model and change event.
+- UI is a read-only projection; no Qt/UI dependency enters Core.
+
+Verification boundary:
+- Source-level implementation only. No imports, tests, CI, Qt GUI, event delivery, project activation or save/reopen checks were executed.
+- Physical circuit create/update/delete controls and full circuit acceptance remain outstanding. Issue #1203 remains open.
+======================================================================
+
+
+======================================================================
+GridForge V2 — PT/CVT secondary circuit Properties authoring
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Correction:
+- Extended the PT/CVT SLD Properties panel with create and update controls
+  for VoltageTransformerSecondaryCircuit.
+- Authoring captures ordered A/B carrier IDs, phase, declared IN_SERVICE or
+  ISOLATED state, fused leg, fuse accessory and pole terminal points,
+  destination terminal points, and single-point earth accessory/PE points.
+- Winding terminal references are resolved only from the first selected
+  registered active carrier's actual terminal path and must match the exact
+  selected PT/CVT identity and winding role. No terminal designation is
+  fabricated from a tag or display label.
+- Existing circuit selection loads its persisted values for update. Stable
+  circuit identity is preserved by the Application update operation.
+- Create/update is dispatched through Application.add_instrumentation_wiring_record()
+  and Application.update_instrumentation_wiring_record(); Core inventory and
+  Application project/terminal validation remain authoritative.
+- The read-only history list remains available beneath the authoring controls.
+
+Scope and limitations:
+- Carrier routes and terminal/accessory records must already exist. This panel
+  does not create cables, cores, panel wires, terminal blocks, terminal points,
+  fuse links or earth links.
+- Route order and exact terminal-point/accessory IDs are explicitly entered
+  by the engineer; Core rejects discontinuous, incomplete, inactive, duplicate
+  or unsafe references.
+- Delete controls, manufacturer-specific fuse characteristics, burden
+  calculations and multi-winding variants remain outside this correction.
+
+Verification boundary:
+- Source-level implementation only. No tests, imports, CI, Qt GUI interaction,
+  active-project authoring, event delivery or save/reopen checks were executed.
+- Issue #1203 remains open pending full PT/CVT lifecycle and end-to-end acceptance.
+======================================================================
+
+
+======================================================================
+GridForge V2 — PT/CVT secondary circuit deletion
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Correction:
+- Exposed Application.remove_instrumentation_wiring_record(record_type, record_id)
+  as the public mutation boundary backed by the existing typed
+  InstrumentationWiringService.create_remove_record_command().
+- Added a Delete circuit action to the PT/CVT SLD Properties editor with an
+  explicit warning/confirmation dialog.
+- Deletion removes only the selected VoltageTransformerSecondaryCircuit
+  record. It deliberately retains physical carriers, terminal blocks,
+  terminal points, fuse accessories and earth accessories.
+- The candidate aggregate is reconstructed and validated by the existing
+  canonical inventory replacement command; invalid remaining inventory is
+  rejected rather than silently cascading into unrelated records.
+- Editor selection and delete enablement are cleared when the selected
+  transformer changes or its read-side inventory becomes unavailable.
+
+Scope and limitations:
+- This is dependency-preserving record removal, not cascading physical asset
+  deletion. It does not automatically retire or delete carrier/terminal/
+  accessory records.
+- Existing aggregate validation is the authority for rejecting invalid
+  post-removal inventory; no separate dependency graph or cascading cleanup
+  was introduced.
+
+Verification boundary:
+- Source-level implementation only. No tests, imports, CI, Qt GUI interaction,
+  active-project delete operation, event delivery or save/reopen checks ran.
+- Issue #1203 remains open pending full circuit lifecycle and end-to-end acceptance.
+======================================================================
+
+
+======================================================================
+GridForge V2 — PT/CVT secondary circuit engineering schedule
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Correction:
+- Extended InstrumentationWiringSchedulesReadModel with a dedicated
+  voltage_transformer_secondary_schedule collection.
+- Schedule rows are derived from the detached canonical instrumentation
+  wiring snapshot and include transformer kind/identity, phase, winding
+  terminal identities, ordered A/B carrier summaries, destination terminal
+  points, fused leg, fuse accessory state/pole topology, and the declared
+  secondary earth/PE points and accessory state.
+- Carrier and terminal-point details are resolved from the same inventory
+  snapshot; missing optional schedule details remain None rather than being
+  inferred. The schedule builder is read-only and does not mutate Core.
+- PT/CVT Properties authoring controls already present in this branch are
+  retained: create/update/delete circuit records through Application; the
+  panel requires existing carrier, terminal-point and accessory records.
+
+Verification boundary:
+- Source-level review only. No tests, imports, CI, Qt GUI interaction,
+  active-project schedule generation or save/reopen checks were performed.
+- PR #1296 remains draft; Issue #1203 remains open.
+======================================================================
+
+
+======================================================================
+GridForge V2 — PT/CVT Application and package export reconciliation
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Correction:
+- Corrected the InstrumentationWiringService typed-record import so its
+  PT/CVT VoltageTransformerSecondaryCircuit dispatch in _record_collection()
+  resolves the canonical model class rather than raising NameError.
+- Exported VoltageTransformerKind, VoltageTransformerSecondaryState and
+  VoltageTransformerSecondaryCircuit from core.model.
+- Exported VoltageTransformerSecondaryCircuitPanel from ui.panels.
+- Confirmed the PT/CVT schedule field is part of the immutable
+  InstrumentationWiringSchedulesReadModel and populated by the canonical
+  read-only schedule builder.
+
+Verification boundary:
+- Source inspection only; no imports, tests, CI, GUI or runtime checks.
+- PR #1296 remains draft; Issue #1203 remains open.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Retained logical consumer endpoint reconciliation
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Correction:
+- Added a dedicated read-only endpoint reconciliation projection to
+  InstrumentationWiringNavigator. It enumerates persisted Control/Protection
+  SignalEndpointBinding resolutions for the active project, including
+  UNRESOLVED and AMBIGUOUS states, while preserving project activation checks.
+- Kept endpoint reconciliation separate from provenance_targets(): SLD route
+  highlighting and consumer navigation continue to use only currently resolved
+  physical routes with canonical carrier identities.
+- Added a distinct read-only selector to SLD Properties showing each retained
+  logical consumer identity, signal, endpoint binding and current physical
+  route status/diagnostics. It does not offer navigation or imply continuity
+  for unresolved routes.
+- Receiver compatibility remains independently validated; no receiver
+  compatibility rule or Core identity was weakened or inferred.
+- Added regression cases for unresolved Control/Protection endpoint retention,
+  exclusion from resolved-only provenance and project-activation race rejection.
+
+Verification boundary:
+- Source-level change only. Regression tests were added but not executed;
+  no imports, CI, Qt GUI interaction, active-project retirement/reconciliation
+  or save/reopen checks were run.
+- PR #1296 remains draft and Issue #1203 remains open.
+======================================================================
+
+
+======================================================================
+GridForge V2 — PT/CVT circuit inventory-backed authoring selectors
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Branch: fix/issue-1203-carrier-lifecycle
+Issue: #1203
+PR: #1296 (open draft; not merged)
+
+Correction:
+- Replaced free-text destination terminal-point and fuse/earth accessory
+  references in the PT/CVT circuit editor with selectors populated from the
+  current canonical instrumentation-wiring inventory.
+- Added ordered A/B route assembly controls. Engineers select registered,
+  active cable-core or panel-wire identities and append/remove route members;
+  route order is retained in the circuit record.
+- Excluded retired/replaced carriers and removed accessories from authoring
+  choices. Ambiguous duplicate carrier IDs across carrier collections are not
+  offered. Fuse and earth accessory selectors are constrained to FUSE_LINK and
+  EARTH_LINK respectively.
+- Existing references that are no longer present remain visible as unavailable
+  references during record editing; the editor does not silently substitute a
+  different terminal point or accessory.
+- Selector state is reset when the selected PT/CVT changes or the inventory
+  becomes unavailable. Exact Core topology and Application validation remain
+  authoritative.
+
+Verification boundary:
+- Source-level implementation only. No tests, imports, CI or Qt GUI exercise
+  was run. Active-project authoring and save/reopen acceptance remain pending.
+- PR #1296 remains draft; Issue #1203 remains open.
+======================================================================
+
+### PT/CVT editor accessory-pole selector correction
+- Constrained fuse input/output terminal-point choices to the selected fuse-link accessory's declared terminal points.
+- Constrained earth secondary/PE terminal-point choices to the selected earth-link accessory's declared terminal points.
+- Accessory changes refresh the dependent pole selectors; stale pole selections are cleared rather than silently retained across accessory changes. No fuse/earth pole choices are shown until the corresponding accessory is selected.
+- Selector repopulation blocks intermediate Qt signals to avoid recursive refresh while preserving valid current selections.
+- Core/Application topology validation remains authoritative; this is an authoring guard that prevents presenting unrelated terminal points as valid accessory poles.
+- Source-only correction; Qt GUI and save/reopen behavior not executed.
+
+======================================================================
+GridForge V2 — Temperature terminal-point identity and validation
+Date: 2026-11-30
+Repository: SubhenduMishra29/GridForge
+Issue: #1200 (temperature instrumentation)
 
 Finding:
-- SLD editor header has checkable Explorer, Inspector and Messages controls;
-  SLDEditor._sync_panel_buttons() projects actual region visibility into them.
-- View -> Panels menu exposes corresponding Project Explorer, Inspector and
-  Messages & Diagnostics actions, plus Tool Settings.
-- Canonical ActionDefinition entries for view.toggle_explorer,
-  view.toggle_inspector, view.toggle_messages and view.toggle_tool_settings
-  are not checkable. MenuPlugin therefore creates ordinary menu actions and
-  does not project actual panel visibility into their checked state.
-- Application menu/toolbar refresh currently projects enabled state, not panel
-  visibility state. Header and menu feedback are therefore inconsistent.
-
-New issue #undefined requires a single authoritative panel-visibility presentation
-state projected to all applicable controls. Keep Layers and Equipment Browser
-as distinct navigation/open actions unless their behavior is separately
-reconciled.
-
-Batch 2 findings reviewed:
-- SLD editor region sizing is definition-driven; SLD tool shelf preferred
-  width 52 px, Explorer 250 px when shown, Inspector 300 px when shown.
-- Canvas minimum region is 520 x 360 px in the editor composition, with
-  workspace definition preserving the stronger existing minimum.
-- Primary canvas zoom +/- header controls and View-menu/keyboard navigation
-  are multiple affordances to the same NavigationController, not independent
-  navigation authorities. The comparison viewport Fit button is a separate
-  viewport operation and must not be removed as a duplicate.
-- Toolbar is intentionally a compact global command bar (Undo/Redo/Delete/
-  Commit/Equipment/Studies); discipline tools remain in the ToolShelf.
-- Existing rotation shortcut/action inconsistency remains tracked in #1190.
-
-Verification:
-- Static source inspection only. No GUI, runtime, tests or CI.
-
-Batch 2 follow-up — issue #1193:
-- Confirmed both the SLD header and View-menu toggles already converge on the
-  same workspace region state: header -> SLDEditor.set_region_visible();
-  menu -> main.py::_toggle_active_region() ->
-  WorkspaceSurfaceHost.toggle_region().
-- Defect is limited to missing menu QAction checked-state projection; do not
-  introduce a second visibility state store or duplicate toggle authority.
-
-
-======================================================================
-GRIDFORGE V2 — UI AUDIT / PANEL VISIBILITY MENU STATE (#1193)
-Date: 11 November 2026
-Repository: madhuri196mishra-cpu/GridForge
-Upstream issue: SubhenduMishra29/GridForge#1193
-
-- Declared Explorer, Inspector, Messages and Tool Settings surface actions
-  checkable in the canonical ActionDefinition catalogue.
-- Extended UIActionRouter with a read-only checked-state provider. It stores
-  no panel visibility; the composition root reads the owning editor's current
-  effective region visibility.
-- MenuPlugin now projects canonical checkability and checked state to QAction,
-  refreshes the View -> Panels submenu immediately before display, and
-  refreshes again after routed menu actions.
-- Added ControlSurfaceHost.region_visibility() as a query over the existing
-  editor region state. SLDEditor reports pending restore visibility while
-  maximized, matching its header button projection.
-- Corrected ControlSurfaceHost.toggle_region() to invert effective region
-  visibility rather than QWidget.isVisible(), which is false for every region
-  while the SLD editor is maximized. Header and menu therefore use the same
-  effective visibility contract without a second state store.
-- Existing _action_enabled ownership checks continue to disable the actions
-  when the active editor does not own the requested region. Layers and
-  Equipment Browser remain show/navigation actions, not visibility toggles.
-- Workspace activation refreshes menu/toolbar projections after initial
-  region composition. User override and splitter-size paths remain unchanged.
-- Verification: static source inspection and GitHub fetch-back only. No GUI,
-  tests, pytest, CI, startup, or runtime experiments were run.
-
-
-UI visibility follow-up — immediate menu projection:
-- SLDEditor emits region visibility changes after direct header toggles,
-  maximize/restore, and workspace region-definition application.
-- ControlSurfaceHost relays those events and emits equivalent notifications
-  for editors without their own region signal.
-- The composition root subscribes the existing menu/toolbar presentation
-  refresh to that event. The checked-state provider remains a live read from
-  the active editor; the signal carries no stored visibility state.
-
-
-======================================================================
-GRIDFORGE V2 — UI ROTATION COMMAND UNIFICATION (#1190)
-Date: 11 November 2026
-Implementation: madhuri196mishra-cpu/GridForge
-Upstream tracking: SubhenduMishra29/GridForge#1190
-
-- Added one GraphicsView.apply_selection_rotation() contract for active SLD
-  selection rotation. It resolves exactly one selected symbol to the existing
-  SLDController presentation command, or a fully preflighted multi-selection
-  to SelectTool.apply_group_transform() and one SetSLDNodeTransformsCommand.
-- The group resolver compares the complete typed NODE selection with the
-  SelectTool preflight result; unresolved/partially resolvable selections are
-  disabled and fail closed rather than transforming a subset.
-- Edit → Rotate 90° Clockwise is now canonical action `edit.rotate` with R;
-  Edit → Rotate 90° Counter-clockwise is `edit.rotate_ccw` with Shift+R.
-  Both are bound through UIActionRouter and share the selection-aware view
-  contract. The competing R/Shift+R handling was removed from SelectTool.
-- Q/E remain single-symbol-only WidgetWithChildren QActions and the contextual
-  single/group rotation buttons call the same selection rotation contract.
-  Duplicate Q/E keyPressEvent handling was removed.
-- Group mutation remains presentation-only: SLDService preflights the full
-  transform payload, captures one inverse journal entry, and changes only
-  SLD node position/presentation plus ownership metadata. Equipment identity,
-  terminals, Core topology and connection route data are not mutated.
-- SLDCanvasProjection re-projects the unchanged connection records after node
-  transforms; renderer endpoints are resolved from the transformed terminal
-  anchors while authored route data remains unchanged.
-- Verification: static source inspection and GitHub fetch-back only. No tests,
-  CI, GUI, startup or runtime experiments were run.
-
-
-======================================================================
-GridForge V2 — Controlled root-main reconciliation (partial, source-reviewed)
-Date: 2026-11-12
-Repository: madhuri196mishra-cpu/GridForge
-Branch: sync/root-main-controlled-reconciliation-2026-11-12
-Pull request: #221 (open, not merged)
-Authoritative root main: c75b3a43ce4125d787dc9bd584313430d95d9691
-Madhuri main: 7a9f5374d5f121dc4a81b3e1571f9d8cddbba263
-Common ancestor: 070d1db89c7452b17c493da2c718f82f3ae1b31a
-
-Reconciled root correction:
-- Ported the root-main active-document and complete-selection guard into
-  ui/canvas/graphics_view.py::_refresh_contextual_tool_strip.
-- Contextual group/single-symbol controls now derive visibility from the
-  canonical _rotation_selection_mode() preflight rather than selection count
-  alone. The existing Madhuri Q/E QAction enablement is retained and now
-  requires a fully resolvable single-symbol selection.
-- No Core, Application, SLD document, electrical topology, equipment identity,
-  or persistence contract was changed by this correction.
-
-Preserved Madhuri implementation:
-- Preserved the current main versions of MeasurementSourceReference,
-  physical source installations, MeasurementProvisioning, transformer
-  telemetry, generator/motor dynamics, CT secondary editor, and existing
-  project instrumentation lifecycle. No root file was copied over these
-  implementations.
-- Preserved the independent PR #219 engineering-batch salvage branch.
-
-Deliberate exclusions / unresolved integration:
-- Root instrumentation-wiring and temperature-instrument additions are not
-  imported in this pass. Root uses InstrumentationWiringService and
-  TemperatureInstrumentService; Madhuri currently owns physical source
-  installation and MeasurementChannel provisioning through
-  ProjectInstrumentationCollection and MeasurementSourceReference. Their
-  bootstrap, receiver validation, MeasurementChannel, migration and
-  .gridforge persistence contracts require a dedicated semantic integration;
-  copying root bootstrap/service/persistence files would remove or bypass
-  Madhuri source-installation behavior.
-- Root signal-endpoint PR #1207 remains a separate root-side draft and is not
-  imported.
-- Electrical dynamics PR #218 and optional DWG PR #19 remain independent.
-- Root/Madhuri path deltas remain divergent; this commit does not claim full
-  repository synchronization.
-
-PR disposition:
-- Stale root reconciliation PR #214 closed as superseded after its useful
-  engineering-batch changes were preserved in current-main PR #219.
-- PR #219 remains open/draft; it is not part of this synchronization branch.
-- PR #218, #19, and root #1207 remain separate and unmerged.
-
-Verification:
-- Static source inspection of root and Madhuri graphics_view.py, select_tool.py,
-  Application/bootstrap, MeasurementChannelService, read models, migration,
-  persistence, and existing package instrumentation contracts.
-- Confirmed branch base and changed-file scope through GitHub comparison.
-- No tests, CI, Python imports, application startup, GUI, or runtime experiments
-  were run.
-======================================================================
-
-
-----------------------------------------------------------------------
-Controlled reconciliation follow-up — measurement and instrumentation contract review
-Date: 2026-11-12
-Pull request: #221 (same controlled synchronization branch)
-
-Source-level comparison:
-- Root MeasurementChannelService / MeasurementChannel use terminal-backed
-  EndpointReference provenance and retain channel lifecycle, attestation,
-  sample sequence, stale_after and CT/temperature engineering validation.
-- Madhuri MeasurementChannel adds canonical MeasurementSourceReference,
-  source_installation_id, physical source bounds and source-interface unit
-  validation. Its activation explicitly resolves ProjectInstrumentationCollection
-  before provisioning channels and validates each source installation.
-- Madhuri MeasurementProvisioning deliberately keeps two separate paths:
-  terminal-backed CT/PT/CVT provisioning through EndpointReference, and
-  non-electrical physical-source interface provisioning through
-  MeasurementSourceReference. This distinction must be preserved.
-- Madhuri ProjectInstrumentationCollection explicitly states that it owns
-  physical source records and monitored-equipment installation associations;
-  it is not the live sample registry, electrical Network collection, or
-  MeasurementChannel authority.
-- Root InstrumentationWiringService owns a separate project-scoped physical
-  wiring inventory and validates cable/panel-wire terminal paths against
-  canonical Core equipment terminals. Root TemperatureInstrumentService
-  consumes that wiring authority and the MeasurementChannel provider.
-
-Reconciliation classification:
-- PRESERVE Madhuri: MeasurementChannel, MeasurementChannelService,
-  MeasurementSourceReference, PhysicalMeasurementSource,
-  MeasurementSourceInstallation, MeasurementProvisioning and
-  ProjectInstrumentationCollection. Root versions do not contain the
-  physical-source provenance/installation contract and are not safe
-  replacements.
-- INCORPORATE ROOT AS A SIBLING AUTHORITY: InstrumentationWiringInventory
-  and TemperatureInstrumentInventory. These represent physical cable/core/
-  panel-wire/signal-carrier and service-specific temperature instrumentation
-  concerns, not replacements for MeasurementSourceReference or channel
-  ownership.
-- INTEGRATION REQUIRED BEFORE ACTIVATION: wire the root services through the
-  Madhuri Application command registry, project activation rollback, receiver
-  validation, read models and persistence. Temperature service must consume
-  the existing Madhuri MeasurementChannelService.channels provider; no second
-  measurement-channel registry is permitted.
-- PERSISTENCE BLOCKER: root ProjectPersistenceService/ProjectPackage and
-  migration changes add instrumentation_wiring and temperature_instruments
-  payloads. Madhuri has its own instrumentation schema and channel source
-  reference serialization. These payloads must be added independently while
-  retaining old .gridforge package loading and the existing Madhuri
-  instrumentation collection schema.
-- PR #1207 signal endpoint binding remains a separate root-side integration
-  item; do not fold its branch into this work.
-
-No source files in the measurement or persistence contracts were changed in
-this follow-up. The review establishes the safe ownership boundary and the
-required integration order; implementation must proceed through focused
-Application and persistence changes rather than copying root files wholesale.
-----------------------------------------------------------------------
-
-
-======================================================================
-GridForge V2 — Root-main startup splash display-fit correction
-Date: 2026-11-28
-Repository: madhuri196mishra-cpu/GridForge
-Branch: sync/splash-screen-fit-root-main-2026-11-28
-Upstream source: SubhenduMishra29/GridForge@6e0e905f40689919ecd0a10fea0c5a3f5d373eec
+- Temperature terminal references use the shared WiringTerminalReference
+  contract, but the temperature codec omitted terminal_point_id.
+- TemperatureInstrumentService resolved every temperature terminal as a Core
+  equipment terminal, although terminal-block/terminal-point identity is
+  owned by the active instrumentation wiring inventory.
+- Temperature model uniqueness, receiver matching, sensor mappings and
+  physical continuity used the backward-compatible equipment/role identity,
+  discarding stable terminal-point identity.
 
 Correction:
-- Ported the upstream startup splash sizing correction to ui/splash_screen.py.
-- The splash now checks the primary screen, falls back to the first available
-  screen, and preserves the original pixmap when display geometry is unavailable.
-- Oversized artwork is scaled within 82% of available screen width and 78% of
-  available screen height, preserving aspect ratio with smooth transformation.
-- Qt access remains through ui.core.qt; no new UI or display authority added.
+- Temperature terminal persistence now writes optional terminal_point_id and
+  accepts legacy schema-1 references without that field.
+- Temperature activation and inventory replacement validate terminal-point
+  references against active TerminalBlock/TerminalPoint records, including
+  ownership, terminal number, designation and PLANNED/INSTALLED lifecycle.
+- Terminal-block references without terminal_point_id fail closed; ordinary
+  Core equipment terminals retain the existing Core Network resolution path.
+- Temperature model uniqueness, receiver matching, sensor/interface mappings
+  and physical-route graph identity now use canonical_identity.
+- Added regression source for terminal-point activation and schema-1
+  round-trip/legacy payload behavior.
 
-Scope and verification:
-- Only ui/splash_screen.py was changed in this source correction.
-- Source compared against upstream main and fetched back from the implementation
-  branch. Static inspection only; no GUI, startup, runtime or test execution.
-- This focused port is independent of the still-unresolved broad synchronization
-  PR #225 and does not claim full repository synchronization.
+Architecture:
+- Core Network remains authoritative for Core equipment terminals.
+- InstrumentationWiringInventory remains authoritative for terminal blocks
+  and terminal points.
+- No duplicate terminal authority or new engineering records introduced.
+
+Verification boundary:
+- Static source integration only. Tests, imports, CI, GUI and project
+  save/reopen were not executed.
 ======================================================================
-GridForge V2 — Instrumentation wiring domain and persistence codec foundation
-Date: 2026-11-28
-Repository: madhuri196mishra-cpu/GridForge
-Branch: feature/instrumentation-wiring-domain-codec-2026-11-28
-Upstream source: SubhenduMishra29/GridForge@6e0e905f40689919ecd0a10fea0c5a3f5d373eec
+
+
+Follow-up regression coverage — temperature terminal-point validation
+Date: 2026-11-30
+Pull request: SubhenduMishra29/GridForge#1297
+
+- Added parameterized source-level regression cases for a terminal point owned
+  by another block, mismatched terminal number, mismatched designation,
+  retired terminal block and retired terminal point.
+- Each case exercises TemperatureInstrumentService._validate_inventory against
+  the candidate wiring inventory and expects fail-closed validation.
+- Existing positive inventory-resolution, missing stable ID, canonical route
+  identity and persistence compatibility cases remain in the same PR.
+
+Verification: source edit and fetch-back only. No tests, imports, CI, runtime,
+GUI or project save/reopen were executed.
+
+======================================================================
+GridForge V2 — Core RTD and thermocouple physical identities
+Date: 2026-11-30
+Status: Implemented on focused branch feat/core-rtd-thermocouple-identities
+
+- Added Core RTD identity with explicit 2-wire, 3-wire and 4-wire terminal-role contracts (A/B, A/B1/B2, A1/A2/B1/B2), owner-bound Terminal objects and configuration validation.
+- Added Core thermocouple identity with explicit positive/negative terminals and declared J/K/T/E/N/R/S/B type enumeration.
+- Registered RTD and Thermocouple as canonical terminal-owning equipment families for EndpointReference and EquipmentType.
+- Extended Terminal role contracts and EndpointReference validation so terminal roles are checked against the owning equipment family.
+- Exported the sensor models and their configuration/type enums through core.model.
+- Added focused model/endpoint regression-test source. Existing Application TemperatureInstrument and TemperatureSensorCircuit contracts remain distinct; this adds physical Core equipment identity only and does not implement acquisition, compensation or calibration.
+
+Verification: source edits and fetch-back only. No tests, imports, CI, runtime, GUI or project save/reopen were executed.
+
+
+======================================================================
+GridForge V2 — RTD and thermocouple acquisition and calibration tranche
+Date: 2026-11-30
+Issue: #1200
+Branch: feat/issue-1200-temperature-acquisition
 
 Correction:
-- Added the upstream immutable instrumentation-wiring domain records as a
-  separate Core model module, preserving separation from power-network Cable
-  and MeasurementChannel ownership.
-- Added the versioned lossless wiring-inventory serializer as a Persistence
-  codec, with public model and persistence exports.
-- No Application service, project activation, project package payload, schema
-  migration, command registry, or UI wiring was enabled in this foundation
-  change. Those remain separate integration work and must preserve the fork's
-  ProjectInstrumentationCollection and MeasurementSourceReference contracts.
+- Added an Application-owned TemperatureAcquisitionService; Core remains
+  limited to physical sensor identities and terminal contracts.
+- RTD resistance conversion uses explicitly configured Callendar–Van Dusen
+  coefficients, nominal resistance, declared 2/3/4-wire configuration and
+  explicit lead-resistance correction. Lead correction is never inferred.
+- Thermocouple conversion uses declared J/K/T/E/N/R/S/B sensor identity,
+  configured type-specific forward/inverse EMF polynomials and explicit
+  cold-junction compensation.
+- Added revisioned affine calibration with identity, gain, offset and
+  validated temperature range. Calibration is separate from
+  MeasurementChannel scale/polarity.
+- Prepared samples preserve raw value/unit, calibration identity/revision,
+  engineering Celsius value, quality and availability.
+- GOOD/SUSPECT samples only are converted into numeric values. INVALID,
+  UNKNOWN or unavailable acquisition quality is rejected rather than
+  represented as numeric zero.
+- Publication delegates to the existing MeasurementChannelService trusted
+  ingress and requires a matching channel/quality/availability attestation.
+  The configured deployment verifier remains responsible for authenticating
+  the signed engineering value and producer/time/sequence envelope.
+- Added source-level regression cases for RTD conversion, sensor/config
+  mismatch, thermocouple cold-junction compensation, calibration, invalid
+  quality and trusted-ingress delegation.
 
-Scope and verification:
-- Added core/model/instrument_wiring.py and
-  core/persistence/instrument_wiring_serializer.py from the stated upstream
-  revision; updated the two package export modules.
-- Static source inspection only. No tests, runtime, GUI, startup, or imports
-  were executed.
-- This is a domain/codec foundation only, not a claim that project-level
-  instrumentation wiring is activated or persisted in .gridforge packages.
-======================================================================
-GridForge V2 — Temperature instrument domain and persistence codec foundation
-Date: 2026-11-28
-Repository: madhuri196mishra-cpu/GridForge
-Branch: feature/temperature-instrument-domain-codec-2026-11-28
-Upstream source: SubhenduMishra29/GridForge@6e0e905f40689919ecd0a10fea0c5a3f5d373eec
-
-Correction:
-- Added the canonical service-specific BTD/OTD/WTD temperature instrument
-  records, receiver input contracts, interface-device declarations,
-  thermocouple cable specifications, and alarm/trip bindings as a Core model.
-- Added the strict schema-versioned temperature-instrument serializer and
-  deserializer as a Persistence codec.
-- Exported the model and codec through the existing package APIs.
-- Kept temperature service inventory separate from the fork's physical
-  measurement-source catalogue and MeasurementChannel registry.
-
-Scope boundary:
-- No Application service, command registration, bootstrap activation,
-  transactional rollback, receiver compatibility orchestration, project
-  package payload, migration, read model, or UI action is added here.
-- The codec is not yet connected to .gridforge project save/load. That
-  integration requires a separate compatibility review of the fork's
-  existing instrumentation payload and project activation sequence.
-- No cable routes or physical installation paths are inferred.
+Remaining:
+- Hardware and protocol adapters (4–20 mA, voltage, digital/contact and
+  communication-derived acquisition) are not implemented.
+- Manufacturer-standard polynomial datasets / ITS-90 coefficient packs are
+  not bundled; thermocouple coefficients must be supplied from an approved
+  profile. No IEC 61850 SV/GOOSE or PLC/fieldbus adapter is claimed.
+- Three-wire RTD lead mismatch and two-wire lead resistance must be supplied
+  explicitly from the installation/instrument profile; no wiring inference.
+- Calibration certificate traceability, uncertainty budgets, drift handling,
+  filtering, diagnostics, stale/freshness propagation and unavailable-sample
+  publication still require implementation.
+- This tranche does not close Issue #1200.
 
 Verification:
-- Static source fetch-back and export/register inspection only.
-- No tests, imports, runtime, GUI, startup, or CI were executed.
-======================================================================
-GridForge V2 — Backward-compatible project persistence for instrumentation
-Date: 2026-11-28
-Repository: madhuri196mishra-cpu/GridForge
-Branch: feature/project-instrumentation-inventory-persistence-2026-11-28
-Base: dfe1bb97d61055fedfdf1d87846e4a749996fb95
-
-Correction:
-- Extended LoadedProject and ProjectPersistenceService.save/load with separate
-  instrumentation_wiring and temperature_instruments inventory fields.
-- Project save writes each inventory through its own versioned canonical codec.
-- Project load reconstructs both inventories and wraps malformed payload errors
-  as ProjectPersistenceError.
-- Canonical project field validation now explicitly allows these two fields.
-- Legacy packages without either field load as empty inventories through the
-  codecs' documented None behavior; existing project schema and physical
-  ProjectInstrumentationCollection payload remain unchanged.
-
-Ownership:
-- Physical measurement sources/installations remain in instrumentation.
-- Measurement channel definitions remain in measurement.channels.
-- Wiring and temperature records are independent sibling inventories.
-- No duplicate channel registry, automatic channel provisioning, physical
-  route inference, or Application service activation is introduced here.
-
-Verification:
-- Static source inspection and fetch-back only; no tests, imports, runtime,
-  GUI, startup, or CI were executed.
-======================================================================
-GridForge V2 — Application activation and rollback for instrumentation inventories
-Date: 2026-11-28
-Repository: madhuri196mishra-cpu/GridForge
-Branch: feature/application-instrumentation-inventory-activation-2026-11-28
-Base: 474ccbf9d342033a68d7c72b83830a57bcc3019e
-
-Correction:
-- Added Application composition-root ownership for the immutable instrumentation
-  wiring and temperature inventories.
-- Project activation selects the candidate inventories from LoadedProject,
-  with empty canonical inventories for legacy/unspecified payloads.
-- Closed-project activation clears both inventories.
-- Project-state rollback restores the exact previous inventory references.
-- Project save now passes both active inventories to ProjectPersistenceService,
-  completing the bootstrap-to-.gridforge persistence path.
-
-Ownership and scope:
-- Existing ProjectInstrumentationCollection and MeasurementChannelService
-  remain unchanged and authoritative for physical sources and channels.
-- The new inventories are project-scoped immutable state only at this stage;
-  this change does not yet add mutation commands/services, receiver compatibility
-  checks, cross-inventory physical continuity validation, or channel provisioning.
-- No physical cable routes are inferred.
-
-Verification:
-- Static source fetch-back only. No tests, imports, runtime, GUI, startup, or
-  CI were executed.
-
-======================================================================
-GridForge V2 — Preserve fork dynamics component APIs during root-main synchronization
-Date: 2026-11-30
-Repository: madhuri196mishra-cpu/GridForge
-Branch: sync/root-main-preserve-fork-work-2026-11-30
-Pull request: #231
-
-Reconciliation:
-- Retained the authoritative root-main dynamic solver exports and appended
-  the fork's public component-contract, dynamic-state-layout,
-  component-assembly and derivative-assembly exports to
-  core/solver/dynamics/__init__.py.
-- Preserved the fork-only implementation modules and their existing symbols:
-  DynamicComponentInputs, DynamicComponentEvaluation, DynamicStateComponent,
-  DynamicSystemStateLayout, DynamicComponentBinding,
-  DynamicComponentBatchEvaluation, DynamicSystemDerivativeAssembly,
-  MachineDerivativeEvaluator and composed derivative evaluation.
-- Retained root DAE, transient-stability and event exports; no root solver
-  implementation was replaced. No duplicate solver or state authority added.
-
-Verification boundary:
-- Fetch-back confirms the combined package initializer contains the root
-  transient/DAE exports and all fork component-assembly API exports.
-- Static source review only. No imports, tests, numerical simulations, CI,
-  runtime or GUI experiments were run.
-- PR #231 remains draft pending semantic reconciliation of Application,
-  MeasurementChannel and persistence shared paths.
-======================================================================
-
-======================================================================
-GridForge V2 — Measurement source provenance boundary audit during root-main reconciliation
-Date: 2026-11-30
-Repository: madhuri196mishra-cpu/GridForge
-Branch: sync/root-main-preserve-fork-work-2026-11-30
-Pull request: #231
-
-Audit findings:
-- Root and fork MeasurementChannel share the same blob at the audited
-  baseline. The canonical channel retains EndpointReference terminal identity,
-  sample authority, engineering configuration and validity semantics.
-- Root and fork MeasurementProvisioning are also identical. Its current
-  contract is specifically for physical electrical equipment terminals
-  (including CT/PT/CVT secondary-role checks); it is not a generic source
-  registry or a provisioning path for non-electrical sensor interfaces.
-- The fork-only MeasurementSourceInterface, PhysicalMeasurementSource,
-  MeasurementSourceInstallation and MeasurementSourceReference value objects
-  deliberately model a separate identity domain. Their module documentation
-  prohibits treating these identities as electrical EndpointReference values.
-- ProjectInstrumentationCollection owns source records and monitored-point
-  installation associations. Its target validator resolves equipment and
-  transformer winding identities without creating electrical topology edges.
-- The fork's Application/bootstrap/persistence integration for this collection
-  is absent from the root-main versions selected in the staged sync. The
-  measurement service's current channel serialization/provisioning path still
-  requires a terminal EndpointReference and resolves it through Network.
-
-Reconciliation decision:
-- Preserve the root MeasurementChannel, MeasurementProvisioning and
-  MeasurementChannelService contracts unchanged; do not coerce a
-  MeasurementSourceReference into EndpointReference or invent a terminal for
-  a non-electrical instrument.
-- Retain the fork-only source/reference/installation modules as separate
-  project instrumentation domain types.
-- Defer runtime lifecycle integration until Application activation/rollback,
-  bootstrap composition, measurement service ownership and project
-  persistence/load/save can be reconciled together. A partial setter or
-  serializer-only patch would create a non-authoritative, non-persisted source
-  catalogue and is therefore intentionally not applied here.
-
-Verification boundary:
-- Static source comparison and fetch-back review only. No imports, tests,
-  persistence round trips, runtime, CI or GUI experiments were run.
-- PR #231 remains draft; this audit does not authorize merging it.
-======================================================================
-
-
-======================================================================
-GridForge V2 — Restore project instrumentation collection lifecycle integration
-Date: 2026-11-30
-Repository: madhuri196mishra-cpu/GridForge
-Branch: sync/root-main-preserve-fork-work-2026-11-30
-Pull request: #231
-
-Correction applied:
-- Restored the Application-owned ProjectInstrumentationCollection field,
-  typed property and setter, plus its Application-layer import.
-- The setter validates the collection type and remains the composition/lifecycle
-  boundary used by project activation and rollback; no Core or UI ownership was added.
-- Added ProjectPersistenceService load/parse/save support for the optional
-  canonical instrumentation payload, project-ID validation, target validation,
-  LoadedProject exposure and schema allow-list entry. Older packages without the
-  payload load as an empty project-scoped collection.
-- Added bootstrap initialization, candidate activation, candidate-target
-  validation, rollback restoration and save forwarding. Preserved the root
-  wiring/temperature service lifecycle and kept measurement-channel electrical
-  terminal provisioning separate.
-- Preserved the separate physical MeasurementSourceReference identity domain;
-  electrical MeasurementChannel EndpointReference semantics remain unchanged.
-- No physical cable routing or tray model was introduced.
-
-Verification boundary:
-- Static fetch-back only; no tests, imports, persistence round trips, runtime,
-  CI, GUI or startup experiments were run.
-- PR #231 remains draft/open and neither repository main branch was modified.
-======================================================================
-
-
-
-======================================================================
-GridForge V2 — Reconcile physical measurement source channel boundary
-Date: 2026-11-30
-Repository: madhuri196mishra-cpu/GridForge
-Branch: sync/root-main-preserve-fork-work-2026-11-30
-Pull request: #231
-
-Correction applied:
-- Restored explicit candidate ProjectInstrumentationCollection injection into
-  MeasurementChannelService.activate; the service validates project identity
-  and physical installation targets before provisioning channel definitions.
-- Corrected bootstrap to pass measurement_clock_domain (the configured domain
-  identifier, not the clock callable) into MeasurementChannelService. Physical
-  channels now require a non-empty trusted domain and an exact match.
-- Physical source channels resolve MeasurementSourceReference against the
-  candidate project collection and require one matching installation/interface.
-  A physical installation cannot be assigned to multiple channels in one
-  activation.
-- Preserved the distinct MeasurementSourceReference identity model. Physical
-  channels reject simultaneous source_terminal/EndpointReference values;
-  electrical channels continue to resolve and serialize canonical terminal
-  EndpointReference values unchanged.
-- Restored Core MeasurementChannel source_reference, source_installation_id
-  and physical interface bounds. Physical source bounds are checked for samples
-  on update, reset and value assignment; physical configuration is immutable
-  after Application activation.
-- Restored MeasurementProvisioning.provision_physical_source_channel with
-  source-family/interface/unit validation. It does not create or infer an
-  electrical Terminal for a physical sensor.
-- Kept root CT/PT/CVT channel validation, trusted producer binding, sample
-  authority, voltage and temperature-instrument paths. Physical temperature
-  interfaces bypass the electrical/temperature-instrument terminal validator
-  and retain their physical-source contract.
-- Bootstrap supplies the same initial collection to the channel service and
-  Application facade, passes the candidate collection during project switch,
-  and persists the Application-owned collection.
-
-Verification boundary:
-- Static source fetch-back only. No test execution, imports, runtime, CI, GUI,
-  startup or persistence round-trip was run.
-- Both repository main branches remain unchanged. PR #231 remains draft/open;
-  no merge or close action was taken.
-======================================================================
-
-
-======================================================================
-GridForge V2 — Guard physical-source measurement channel command boundary
-Date: 2026-11-30
-Repository: madhuri196mishra-cpu/GridForge
-Branch: sync/root-main-preserve-fork-work-2026-11-30
-Pull request: #231
-
-Audit findings and correction:
-- Confirmed measurement.create_channel, measurement.update_channel and
-  measurement.delete_channel are registered through the single Application
-  CommandManager and MeasurementChannelCommandHandlers. All three command
-  types remain in the protection-runtime recomposition set.
-- Physical-source channels have no electrical EndpointReference by design.
-  The update path previously proceeded to the electrical CT/PT/CVT builder
-  after serialization, which cannot reconstruct a physical source channel.
-  It now rejects physical-source edits explicitly and directs replacement to
-  the project-instrumentation activation workflow; it does not partially mutate
-  the channel registry or change physical source identity.
-- Physical-source channel deletion remains transactional and usage-validated.
-  Its result metadata now reports terminal_role as null when the channel has
-  no electrical source_terminal, instead of dereferencing a missing terminal.
-- The electrical CT/PT/CVT create/update/delete paths retain their canonical
-  terminal-role metadata and existing validation.
-- Protection runtime composition consumes the channel registry through the
-  canonical ProtectionInputContract (signal type, phase, unit and sample
-  representation); the audited runtime composition path does not dereference
-  source_terminal. Residual-current direct-terminal construction remains
-  separately guarded by its explicit EndpointReference contract.
-
-Verification boundary:
-- Static fetch-back review of command handlers, Application command registry,
-  recomposition sets, MeasurementChannelService, ProtectionRuntime and input
-  contracts. Existing test sources were inspected but not executed; they do not
-  yet cover physical-source command deletion/update or project-activation
-  rollback for this boundary.
-- No tests, imports, runtime, CI, GUI, startup or persistence round-trip were
-  run. PR #231 remains draft/open; neither main branch was modified.
-======================================================================
+- GitHub source edits and fetch-back only. No tests, imports, CI, hardware,
+  runtime, GUI or project save/reopen checks were executed.

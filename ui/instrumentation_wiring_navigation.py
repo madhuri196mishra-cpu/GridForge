@@ -85,6 +85,78 @@ class InstrumentationWiringNavigator:
         )
 
 
+    def endpoint_reconciliation_targets(self) -> tuple[dict[str, Any], ...]:
+        """Expose every persisted logical consumer, including unresolved physical routes.
+
+        This is a read-only reconciliation projection. It deliberately remains
+        separate from provenance_targets(), which is restricted to resolved
+        physical paths suitable for SLD highlighting and navigation.
+        """
+        identity = self._active_project_identity()
+        if identity is None:
+            return ()
+        resolver = getattr(self._application, "resolve_instrumentation_signal_endpoints", None)
+        if not callable(resolver):
+            return ()
+        try:
+            resolutions = tuple(resolver())
+        except Exception:
+            return ()
+        if self._active_project_identity() != identity:
+            return ()
+
+        project_id, generation = identity
+        targets: list[dict[str, Any]] = []
+        for item in resolutions:
+            if (
+                str(getattr(item, "project_id", "")) != project_id
+                or getattr(item, "activation_generation", None) != generation
+            ):
+                continue
+            endpoint_kind = str(getattr(item, "endpoint_kind", "")).upper()
+            if endpoint_kind == "CONTROL_INPUT":
+                consumer_kind = "Control"
+                consumer_identity = str(getattr(item, "endpoint_id", "") or "").strip()
+            elif endpoint_kind == "PROTECTION_INPUT":
+                consumer_kind = "Protection"
+                consumer_identity = str(getattr(item, "owner_id", "") or "").strip()
+            else:
+                continue
+            signal_id = str(getattr(item, "signal_id", "") or "").strip()
+            binding_id = str(getattr(item, "binding_id", "") or "").strip()
+            owner_id = str(getattr(item, "owner_id", "") or "").strip()
+            endpoint_id = str(getattr(item, "endpoint_id", "") or "").strip()
+            port = str(getattr(item, "port", "") or "").strip()
+            if not all((signal_id, binding_id, owner_id, endpoint_id, port, consumer_identity)):
+                continue
+            status = str(getattr(item, "status", "UNRESOLVED")).upper()
+            diagnostics = tuple(
+                str(value).strip()
+                for value in tuple(getattr(item, "diagnostics", ()) or ())
+                if str(value).strip()
+            )
+            targets.append({
+                "project_id": project_id,
+                "activation_generation": generation,
+                "signal_id": signal_id,
+                "binding_id": binding_id,
+                "endpoint_kind": endpoint_kind,
+                "endpoint_id": endpoint_id,
+                "owner_id": owner_id,
+                "port": port,
+                "consumer_kind": consumer_kind,
+                "consumer_identity": consumer_identity,
+                "route_status": status,
+                "diagnostics": diagnostics,
+            })
+        return tuple(sorted(
+            targets,
+            key=lambda item: (
+                item["consumer_kind"], item["owner_id"], item["port"],
+                item["signal_id"], item["binding_id"],
+            ),
+        ))
+
     def provenance_targets(self) -> dict[str, tuple[dict[str, Any], ...]]:
         """Return current, resolved consumers grouped by canonical signal identity."""
         identity = self._active_project_identity()

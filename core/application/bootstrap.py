@@ -40,7 +40,6 @@ from core.persistence.project_package import normalize_package_path
 from core.protection.project_configuration import ProtectionProjectConfiguration
 from core.control.configuration import ControlConfiguration
 from core.application.control_signal_mapping import ControlSignalMapping
-from core.application.instrumentation import ProjectInstrumentationCollection
 from core.protection.runtime import ProtectionRuntime
 from core.solver.dynamics import DAESolver, EventManager, Integrator, MultiMachineSystem, TransientStabilitySolver
 from core.solver.power_flow.result import PowerFlowResult
@@ -110,16 +109,13 @@ def create_application(
     # Application-scoped configuration checks. Study execution never uses this
     # provider; studies capture an explicit detached ProjectSnapshot.
     lifecycle = None
-    initial_instrumentation = ProjectInstrumentationCollection(initial_context.project_id)
     measurement_channel_service = MeasurementChannelService(
         source_verifier=measurement_source_verifier,
         clock=measurement_clock,
         clock_domain=measurement_clock_domain,
         max_source_clock_skew_seconds=max_measurement_source_clock_skew_seconds,
     )
-    measurement_channel_service.activate(
-        initial_context, network, (), generation=1, instrumentation=initial_instrumentation
-    )
+    measurement_channel_service.activate(initial_context, network, (), generation=1)
     protection_configuration_service = ProtectionConfigurationService(
         ProtectionProjectConfiguration(initial_context.project_id),
         network_provider=lambda: lifecycle.network if lifecycle is not None else network,
@@ -153,7 +149,7 @@ def create_application(
     application: Application | None = None
     synchronism_guard: Any = None
 
-    def validate_instrumentation_receivers(candidate_inventory: Any) -> None:
+    def validate_instrumentation_receivers(candidate_inventory: Any) -> tuple[Any, ...]:
         """Validate candidate wiring against the active project's receiver authorities."""
         project_id = instrumentation_wiring_service.project_id or "closed-project"
         mapping = (
@@ -180,6 +176,7 @@ def create_application(
                 "Instrumentation receiver reconciliation failed; candidate inventory was rejected: "
                 + details
             )
+        return outcomes
 
     instrumentation_wiring_service.bind_receiver_validator(
         validate_instrumentation_receivers
@@ -771,7 +768,6 @@ def create_application(
         instrumentation_wiring_service=instrumentation_wiring_service,
         temperature_instrument_service=temperature_instrument_service,
     )
-    application.instrumentation_collection = initial_instrumentation
     measurement_channel_service.bind_execution_lock(application._execution_lock)
 
     def measurement_channel_is_referenced(channel_id: str) -> bool:
@@ -904,7 +900,6 @@ def create_application(
         previous_draft_collection = application.draft_network_collection
         previous_draft = application.draft_network
         previous_study_cases = dict(application._study_cases)
-        previous_instrumentation_collection = application.instrumentation_collection
 
         def restore_control_runtime() -> None:
             if not previous_control_active:
@@ -933,18 +928,10 @@ def create_application(
             if previous_draft_collection is None:
                 application.set_draft_network(previous_draft)
             application._study_cases = dict(previous_study_cases)
-            application.instrumentation_collection = previous_instrumentation_collection
             dynamic_models.replace(previous_dynamic_models)
             restore_control_runtime()
 
         try:
-            candidate_instrumentation = (
-                loaded.instrumentation
-                if context is not None and loaded is not None and loaded.instrumentation is not None
-                else ProjectInstrumentationCollection(context.project_id)
-                if context is not None
-                else None
-            )
             # Rebuild the candidate project's measurement registry before
             # validating protection bindings or composing ProtectionRuntime.
             # The loaded definitions are configuration only; activation binds
@@ -966,7 +953,6 @@ def create_application(
                 network,
                 loaded.measurement_definitions if context is not None and loaded is not None else (),
                 generation=generation,
-                instrumentation=candidate_instrumentation,
             )
             temperature_instrument_service.validate_measurement_channels()
             if context is None:
@@ -980,9 +966,7 @@ def create_application(
                 dynamic_models.replace(())
                 application.set_draft_network(DraftNetwork.empty(context.project_id if context is not None else "closed-project", generation))
                 application._study_cases = {}
-                application.instrumentation_collection = None
             else:
-                application.instrumentation_collection = candidate_instrumentation
                 configuration = (
                     loaded.protection_configuration
                     if loaded is not None and loaded.protection_configuration is not None
@@ -1126,11 +1110,6 @@ def create_application(
                         f"Dynamic model association {association.machine_id!r} has invalid persisted "
                         "activation provenance."
                     )
-            instrumentation = loaded.instrumentation
-            if instrumentation is not None:
-                if instrumentation.project_id != context.project_id:
-                    raise ValueError("Instrumentation collection project_id does not match the candidate project.")
-                validate_instrumentation_targets(instrumentation, candidate_network)
             configuration = loaded.protection_configuration
             if configuration is not None and configuration.project_id != context.project_id:
                 raise ValueError("Protection configuration project_id does not match the candidate project.")
@@ -1216,7 +1195,6 @@ def create_application(
             draft_network_collection=application.draft_network_collection,
             presentation_collection=presentation_collection,
             study_cases=application.study_cases,
-            instrumentation=application.instrumentation_collection,
             instrumentation_wiring=instrumentation_wiring_service.inventory,
             temperature_instruments=temperature_instrument_service.inventory,
             configuration_reviews=application.configuration_reviews,
