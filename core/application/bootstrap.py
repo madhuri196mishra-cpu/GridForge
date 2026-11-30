@@ -114,7 +114,7 @@ def create_application(
     measurement_channel_service = MeasurementChannelService(
         source_verifier=measurement_source_verifier,
         clock=measurement_clock,
-        clock_domain=measurement_clock,
+        clock_domain=measurement_clock_domain,
         max_source_clock_skew_seconds=max_measurement_source_clock_skew_seconds,
     )
     measurement_channel_service.activate(
