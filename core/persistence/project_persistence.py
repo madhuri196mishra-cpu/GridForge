@@ -77,10 +77,10 @@ class LoadedProject:
     protection_presentation: Mapping[str, Any] | None = None
     control_signal_mapping: ControlSignalMapping | None = None
     study_cases: tuple[StudyCaseDefinition, ...] = ()
-    instrumentation: ProjectInstrumentationCollection | None = None
     instrumentation_wiring: InstrumentationWiringInventory = InstrumentationWiringInventory()
     temperature_instruments: TemperatureInstrumentInventory = TemperatureInstrumentInventory()
     configuration_reviews: tuple[ConfigurationReviewRecord, ...] = ()
+    instrumentation: ProjectInstrumentationCollection | None = None
 
 
 class ProjectPersistenceError(RuntimeError):
