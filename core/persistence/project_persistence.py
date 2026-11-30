@@ -20,6 +20,7 @@ from typing import Any, Mapping, Sequence
 
 from core.analysis.dynamic_model_association import DynamicMachineModelAssociation
 from core.application.project import ProjectContext
+from core.application.instrumentation import ProjectInstrumentationCollection, validate_instrumentation_targets
 from core.application.configuration_review import ConfigurationReviewRecord
 from core.application.revision import ProjectRevision
 from core.application.study import StudyCaseDefinition
@@ -76,6 +77,7 @@ class LoadedProject:
     protection_presentation: Mapping[str, Any] | None = None
     control_signal_mapping: ControlSignalMapping | None = None
     study_cases: tuple[StudyCaseDefinition, ...] = ()
+    instrumentation: ProjectInstrumentationCollection | None = None
     instrumentation_wiring: InstrumentationWiringInventory = InstrumentationWiringInventory()
     temperature_instruments: TemperatureInstrumentInventory = TemperatureInstrumentInventory()
     configuration_reviews: tuple[ConfigurationReviewRecord, ...] = ()
@@ -145,6 +147,15 @@ class ProjectPersistenceService:
             raise ProjectPersistenceError(f"Invalid dynamic machine model association: {exc}") from exc
 
         measurement_definitions = project["measurement"]["channels"]
+        instrumentation_data = project.get("instrumentation")
+        try:
+            instrumentation = (
+                ProjectInstrumentationCollection.from_mapping(instrumentation_data, project_id=project_id)
+                if instrumentation_data is not None
+                else ProjectInstrumentationCollection(project_id=project_id)
+            )
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid project instrumentation collection: {exc}") from exc
         document_ids = tuple(
             str(item.get("document_id", "")).strip()
             for item in presentation_collection.get("documents", ())
@@ -239,7 +250,7 @@ class ProjectPersistenceService:
         self._validate_project_state(
             context, network, presentation, presentation_collection,
             dynamic_models, protection_configuration, control_configuration,
-            measurement_definitions,
+            measurement_definitions, instrumentation,
         )
         return LoadedProject(
             context=context,
@@ -255,6 +266,7 @@ class ProjectPersistenceService:
             draft_network_collection=draft_network_collection,
             protection_presentation=protection_presentation,
             study_cases=study_cases,
+            instrumentation=instrumentation,
             instrumentation_wiring=instrumentation_wiring,
             temperature_instruments=temperature_instruments,
             configuration_reviews=configuration_reviews,
@@ -273,6 +285,7 @@ class ProjectPersistenceService:
              protection_presentation: Mapping[str, Any] | None = None,
              presentation_collection: Mapping[str, Any] | None = None,
              study_cases: Sequence[StudyCaseDefinition] = (),
+             instrumentation: ProjectInstrumentationCollection | None = None,
              instrumentation_wiring: InstrumentationWiringInventory | None = None,
              temperature_instruments: TemperatureInstrumentInventory | None = None,
              configuration_reviews: Sequence[ConfigurationReviewRecord] = ()) -> None:
@@ -345,6 +358,12 @@ class ProjectPersistenceService:
             control_configuration.validate()
         if control_signal_mapping is not None and not isinstance(control_signal_mapping, ControlSignalMapping):
             raise TypeError("control_signal_mapping must be ControlSignalMapping or None.")
+        if instrumentation is None:
+            instrumentation = ProjectInstrumentationCollection(project_id=context.project_id)
+        if not isinstance(instrumentation, ProjectInstrumentationCollection):
+            raise TypeError("instrumentation must be a ProjectInstrumentationCollection or None.")
+        if instrumentation.project_id != context.project_id:
+            raise ProjectPersistenceError("Instrumentation collection project_id does not match the project.")
         if instrumentation_wiring is not None and not isinstance(instrumentation_wiring, InstrumentationWiringInventory):
             raise TypeError("instrumentation_wiring must be an InstrumentationWiringInventory or None.")
         if instrumentation_wiring is None:
@@ -405,7 +424,7 @@ class ProjectPersistenceService:
         self._validate_project_state(
             context, network, active_presentation, canonical_collection,
             tuple(dynamic_models), protection_configuration, control_configuration,
-            measurement_definitions,
+            measurement_definitions, instrumentation,
         )
         document_ids = tuple(item["document_id"] for item in documents)
         if not document_ids:
@@ -438,6 +457,7 @@ class ProjectPersistenceService:
             "dynamic_models": [item.to_dict() for item in dynamic_models],
             "measurement": {"channels": [dict(item) for item in measurement_definitions]},
             "study_cases": [self._serialize_study_case(item) for item in study_cases],
+            "instrumentation": instrumentation.to_mapping(),
             "instrumentation_wiring": serialize_instrumentation_wiring(instrumentation_wiring),
             "temperature_instruments": serialize_temperature_instruments(temperature_instruments),
             "configuration_reviews": [item.to_dict() for item in configuration_reviews],
@@ -785,7 +805,7 @@ class ProjectPersistenceService:
         allowed = {
             "schema", "project", "network", "presentations", "dynamic_models",
             "measurement", "control", "control_signal_mapping", "protection", "protection_presentation",
-            "draft_network", "draft_networks", "study_cases", "instrumentation_wiring", "temperature_instruments",
+            "draft_network", "draft_networks", "study_cases", "instrumentation", "instrumentation_wiring", "temperature_instruments",
             "configuration_reviews",
         }
         unknown = sorted(set(project) - allowed)
@@ -854,6 +874,9 @@ class ProjectPersistenceService:
                 raise ProjectPersistenceError(f"Canonical {key} payload must be an object.")
         if "draft_network" in project and "draft_networks" in project:
             raise ProjectPersistenceError("Canonical project cannot contain both draft_network and draft_networks.")
+        instrumentation = project.get("instrumentation")
+        if instrumentation is not None and not isinstance(instrumentation, Mapping):
+            raise ProjectPersistenceError("Canonical instrumentation payload must be an object.")
         wiring = project.get("instrumentation_wiring")
         if not isinstance(wiring, Mapping):
             raise ProjectPersistenceError("Canonical instrumentation_wiring payload must be an object.")
@@ -890,7 +913,7 @@ class ProjectPersistenceService:
                 )
 
     @staticmethod
-    def _validate_project_state(context: ProjectContext, network: Network, presentation: Mapping[str, Any] | None, presentation_collection: Mapping[str, Any] | None, dynamic_models: Sequence[DynamicMachineModelAssociation], protection_configuration: ProtectionProjectConfiguration | None, control_configuration: ControlConfiguration | None = None, measurement_definitions: Sequence[Mapping[str, Any]] = ()) -> None:
+    def _validate_project_state(context: ProjectContext, network: Network, presentation: Mapping[str, Any] | None, presentation_collection: Mapping[str, Any] | None, dynamic_models: Sequence[DynamicMachineModelAssociation], protection_configuration: ProtectionProjectConfiguration | None, control_configuration: ControlConfiguration | None = None, measurement_definitions: Sequence[Mapping[str, Any]] = (), instrumentation: ProjectInstrumentationCollection | None = None) -> None:
         """Validate cross-domain project invariants at load/save boundaries."""
         channel_ids: set[str] = set()
         for definition in measurement_definitions:
@@ -924,6 +947,15 @@ class ProjectPersistenceService:
                         )
         if not isinstance(context, ProjectContext) or not isinstance(network, Network):
             raise ProjectPersistenceError("Project context or Network is invalid.")
+        if instrumentation is not None:
+            if not isinstance(instrumentation, ProjectInstrumentationCollection):
+                raise ProjectPersistenceError("Project instrumentation collection is invalid.")
+            if instrumentation.project_id != context.project_id:
+                raise ProjectPersistenceError("Instrumentation collection project_id does not match the project.")
+            try:
+                validate_instrumentation_targets(instrumentation, network)
+            except (TypeError, ValueError) as exc:
+                raise ProjectPersistenceError(f"Invalid project instrumentation target: {exc}") from exc
         if presentation_collection is not None:
             normalized_collection = ProjectPersistenceService._normalize_presentation_collection(
                 presentation_collection,
