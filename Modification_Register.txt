@@ -8505,3 +8505,43 @@ Verification boundary:
 - Both repository main branches remain unchanged. PR #231 remains draft/open;
   no merge or close action was taken.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Guard physical-source measurement channel command boundary
+Date: 2026-11-30
+Repository: madhuri196mishra-cpu/GridForge
+Branch: sync/root-main-preserve-fork-work-2026-11-30
+Pull request: #231
+
+Audit findings and correction:
+- Confirmed measurement.create_channel, measurement.update_channel and
+  measurement.delete_channel are registered through the single Application
+  CommandManager and MeasurementChannelCommandHandlers. All three command
+  types remain in the protection-runtime recomposition set.
+- Physical-source channels have no electrical EndpointReference by design.
+  The update path previously proceeded to the electrical CT/PT/CVT builder
+  after serialization, which cannot reconstruct a physical source channel.
+  It now rejects physical-source edits explicitly and directs replacement to
+  the project-instrumentation activation workflow; it does not partially mutate
+  the channel registry or change physical source identity.
+- Physical-source channel deletion remains transactional and usage-validated.
+  Its result metadata now reports terminal_role as null when the channel has
+  no electrical source_terminal, instead of dereferencing a missing terminal.
+- The electrical CT/PT/CVT create/update/delete paths retain their canonical
+  terminal-role metadata and existing validation.
+- Protection runtime composition consumes the channel registry through the
+  canonical ProtectionInputContract (signal type, phase, unit and sample
+  representation); the audited runtime composition path does not dereference
+  source_terminal. Residual-current direct-terminal construction remains
+  separately guarded by its explicit EndpointReference contract.
+
+Verification boundary:
+- Static fetch-back review of command handlers, Application command registry,
+  recomposition sets, MeasurementChannelService, ProtectionRuntime and input
+  contracts. Existing test sources were inspected but not executed; they do not
+  yet cover physical-source command deletion/update or project-activation
+  rollback for this boundary.
+- No tests, imports, runtime, CI, GUI, startup or persistence round-trip were
+  run. PR #231 remains draft/open; neither main branch was modified.
+======================================================================
