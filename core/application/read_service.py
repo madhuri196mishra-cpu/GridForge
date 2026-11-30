@@ -14,7 +14,7 @@ from enum import Enum
 import json
 import math
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 from uuid import UUID
 
 from .revision import ProjectRevision
@@ -34,6 +34,7 @@ from core.model.cvt import CVTPolarity
 from .read_models import (
     ElementReadModel,
     MeasurementChannelReadModel,
+    MeasurementChannelConfigurationReadModel,
     EngineeringParameterReadModel,
     NetworkReadModel,
     ProtectionReadModel,
@@ -504,16 +505,44 @@ class NetworkReadService(ReadService):
 
     @staticmethod
     def _connectivity(model: Any) -> tuple[tuple[str, ...], tuple[tuple[str, str | None], ...]]:
-        refs: list[str] = []; terminal_connectivity: list[tuple[str, str | None]] = []; terminals = getattr(model, "terminals", None)
+        refs: list[str] = []
+        terminal_connectivity: list[tuple[str, str | None]] = []
+        terminals = getattr(model, "terminals", None)
         if terminals is not None:
             for terminal in terminals:
-                role = getattr(terminal, "role", None); terminal_id = getattr(terminal, "id", None); endpoint = getattr(terminal, "endpoint", None); endpoint_id = getattr(endpoint, "id", None)
-                if terminal_id is not None: refs.append(str(terminal_id))
-                if role is not None: terminal_connectivity.append((str(role), None if endpoint_id is None else str(endpoint_id)))
-            return tuple(dict.fromkeys(refs)), tuple(terminal_connectivity)
+                role = getattr(terminal, "role", None)
+                terminal_id = getattr(terminal, "id", None)
+                endpoint = getattr(terminal, "endpoint", None)
+                endpoint_id = getattr(endpoint, "id", None)
+                if terminal_id is not None:
+                    refs.append(str(terminal_id))
+                if role is not None:
+                    terminal_connectivity.append(
+                        (str(role), None if endpoint_id is None else str(endpoint_id))
+                    )
+            # Collection order is not electrical identity. Canonicalize both
+            # projections so equivalent multi-terminal equipment yields the
+            # same read model and structural fingerprint regardless of the
+            # Core terminal container's iteration order. Keep duplicate
+            # role/endpoint records: multiplicity can itself be meaningful.
+            canonical_refs = tuple(sorted(set(refs)))
+            canonical_terminal_connectivity = tuple(
+                sorted(
+                    terminal_connectivity,
+                    key=lambda item: (
+                        item[0],
+                        item[1] is not None,
+                        item[1] or "",
+                    ),
+                )
+            )
+            return canonical_refs, canonical_terminal_connectivity
         for attribute in ("from_terminal", "to_terminal", "terminal"):
-            value = getattr(model, attribute, None); value_id = getattr(value, "id", None) if value is not None else None
-            if value_id is not None: refs.append(str(value_id))
+            value = getattr(model, attribute, None)
+            value_id = getattr(value, "id", None) if value is not None else None
+            if value_id is not None:
+                refs.append(str(value_id))
+        # Branch endpoint order is semantic (from -> to), so retain it.
         return tuple(dict.fromkeys(refs)), ()
     @staticmethod
     def _branch_endpoint_ids(model: Any) -> tuple[str | None, str | None]:
@@ -595,6 +624,9 @@ class ArchivedStudyResultReadModel:
     message: str
     metadata: Any
     value: Any
+    draft_document_id: str | None = None
+    draft_snapshot_id: str | None = None
+    draft_revision: int | None = None
 
     @property
     def transformer_delta_loop_currents(self) -> Any:
@@ -834,13 +866,22 @@ class StudyReadService:
     generation. Archived values remain detached snapshots.
     """
 
-    def __init__(self, studies: Any, archive: Any | None = None) -> None:
+    def __init__(
+        self,
+        studies: Any,
+        archive: Any | None = None,
+        *,
+        draft_version_provider: Callable[[str], tuple[str, int] | None] | None = None,
+    ) -> None:
         if studies is None or not callable(getattr(studies, "get_result", None)):
             raise TypeError("studies must provide get_result().")
         if not callable(getattr(studies, "results", None)):
             raise TypeError("studies must provide results().")
+        if draft_version_provider is not None and not callable(draft_version_provider):
+            raise TypeError("draft_version_provider must be callable or None.")
         self._studies = studies
         self._archive = None
+        self._draft_version_provider = draft_version_provider
         self.configure_archive(archive)
 
     def configure_archive(self, archive: Any | None) -> None:
@@ -857,6 +898,7 @@ class StudyReadService:
         current_project_id: str | None = None,
         current_activation_generation: int | None = None,
         current_revision: ProjectRevision | None = None,
+        current_draft_version: tuple[str, int] | None = None,
     ) -> StudyResultReadModel | None:
         if result is None:
             return None
@@ -869,6 +911,11 @@ class StudyReadService:
             and result.activation_generation == current_activation_generation
             and source_revision.matches_study_state(current_revision)
         )
+        if result.draft_snapshot_id is not None:
+            current = current and current_draft_version == (
+                result.draft_snapshot_id,
+                result.draft_revision,
+            )
         return StudyResultReadModel(
             study_id=result.study_id,
             project_id=result.project_id,
@@ -880,6 +927,9 @@ class StudyReadService:
             message=result.message,
             metadata=result.metadata,
             current=current,
+            draft_document_id=result.draft_document_id,
+            draft_snapshot_id=result.draft_snapshot_id,
+            draft_revision=result.draft_revision,
         )
 
     @staticmethod
@@ -897,6 +947,9 @@ class StudyReadService:
             message=result.message,
             metadata=result.metadata,
             value=result.value,
+            draft_document_id=result.draft_document_id,
+            draft_snapshot_id=result.draft_snapshot_id,
+            draft_revision=result.draft_revision,
         )
 
     @staticmethod
@@ -1325,11 +1378,19 @@ class StudyReadService:
             project_id=project_id,
             activation_generation=activation_generation,
         )
+        draft_version = (
+            self._draft_version_provider(result.draft_document_id)
+            if result is not None
+            and result.draft_document_id is not None
+            and self._draft_version_provider is not None
+            else None
+        )
         return self._to_read_model(
             result,
             current_project_id=project_id,
             current_activation_generation=activation_generation,
             current_revision=current_revision,
+            current_draft_version=draft_version,
         )
 
     def results(
@@ -1339,18 +1400,25 @@ class StudyReadService:
         activation_generation: int,
         current_revision: ProjectRevision | None = None,
     ) -> tuple[StudyResultReadModel, ...]:
-        return tuple(
-            self._to_read_model(
+        rows = []
+        for result in self._studies.results(
+            project_id=project_id,
+            activation_generation=activation_generation,
+        ):
+            draft_version = (
+                self._draft_version_provider(result.draft_document_id)
+                if result.draft_document_id is not None
+                and self._draft_version_provider is not None
+                else None
+            )
+            rows.append(self._to_read_model(
                 result,
                 current_project_id=project_id,
                 current_activation_generation=activation_generation,
                 current_revision=current_revision,
-            )
-            for result in self._studies.results(
-                project_id=project_id,
-                activation_generation=activation_generation,
-            )
-        )
+                current_draft_version=draft_version,
+            ))
+        return tuple(row for row in rows if row is not None)
 
     def archived_results(
         self,
@@ -2016,13 +2084,43 @@ class MeasurementChannelReadService:
             stale_after=channel.stale_after,
             producer_id=getattr(channel, "producer_id", None),
             validity=validity.value,
-            source_id=str(channel.source_id),
-            source_terminal_role=getattr(channel.source_terminal, "terminal_role", None),
+        )
+
+    def configuration(self, channel_id: str) -> MeasurementChannelConfigurationReadModel:
+        normalized = str(channel_id).strip()
+        if not normalized:
+            raise ValueError("channel_id must be non-empty.")
+        channel = self._measurement_service.get(normalized)
+        if channel is None:
+            raise KeyError(f"MeasurementChannel '{normalized}' is not available.")
+        reference = channel.source_terminal
+        reference_mapping = (
+            reference.to_mapping()
+            if reference is not None and callable(getattr(reference, "to_mapping", None))
+            else None
+        )
+        return MeasurementChannelConfigurationReadModel(
+            channel_id=str(channel.id),
             name=str(channel.name),
+            source_id=str(channel.source_id) if channel.source_id is not None else None,
+            source_equipment_type=(
+                str(reference.equipment_type.value) if reference_mapping is not None else None
+            ),
+            source_terminal_reference=reference_mapping,
+            signal_type=channel.signal_type.value,
+            phase=channel.phase.value,
+            unit=str(channel.unit),
             nominal_value=float(channel.nominal_value),
             scale=float(channel.scale),
             polarity=float(channel.polarity),
+            timestamp_domain=channel.timestamp_domain,
+            stale_after=channel.stale_after,
+            producer_id=getattr(channel, "producer_id", None),
         )
+
+    def configurations(self) -> tuple[MeasurementChannelConfigurationReadModel, ...]:
+        registry = getattr(self._measurement_service, "channels", {})
+        return tuple(self.configuration(channel_id) for channel_id in sorted(registry))
 
     def channels(self) -> tuple[MeasurementChannelReadModel, ...]:
         registry = getattr(self._measurement_service, "channels", {})

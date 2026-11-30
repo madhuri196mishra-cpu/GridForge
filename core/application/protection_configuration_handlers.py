@@ -5,11 +5,7 @@ from __future__ import annotations
 
 from typing import Mapping
 
-from .commands.measurement_commands import (
-    CREATE_MEASUREMENT_CHANNEL,
-    UPDATE_MEASUREMENT_CHANNEL,
-    DELETE_MEASUREMENT_CHANNEL,
-)
+from .commands.measurement_commands import CREATE_MEASUREMENT_CHANNEL, UPDATE_MEASUREMENT_CHANNEL, DELETE_MEASUREMENT_CHANNEL
 
 from .commands.protection_configuration_commands import (
     CREATE_PROTECTION_CONFIGURATION,
@@ -103,7 +99,6 @@ class ProtectionConfigurationHandlers:
 
     def delete_differential_scheme(self, command, context, transaction):
         return self._service.delete_differential_scheme(transaction=transaction, **command.payload)
-
 
 class MeasurementChannelCommandHandlers:
     """Route logical CT secondary-channel commands to the canonical Application service."""

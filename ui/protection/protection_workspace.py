@@ -7,12 +7,14 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from core.protection import get_protection_function
 from core.application.events import (
     ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
-    ProtectionChanged, TopologyChanged, NetworkCommitted, ProjectClosed, ProjectLoaded,
+    ProtectionChanged, MeasurementChannelChanged, InstrumentationWiringChanged,
+    TopologyChanged, NetworkCommitted, ProjectClosed, ProjectLoaded,
     StudyStarted, StudyCompleted, StudyFailed, StudyCancelled,
 )
 from ui.canvas.canvas_framework import CanvasStateMachine
@@ -20,9 +22,10 @@ from ui.canvas.engineering_canvas_contract import CanvasFeedback, CanvasInteract
 from ui.core.qt import (
     QAction, QGraphicsLineItem, QGraphicsRectItem, QGraphicsScene, QGraphicsTextItem,
     QGraphicsView, QGroupBox, QLabel, QListWidget, QPen, QSplitter, QTabWidget, QToolBar,
-    QVBoxLayout, QWidget, QComboBox, QLineEdit, QPushButton, QFormLayout, QCheckBox,
+    QVBoxLayout, QWidget, QComboBox, QLineEdit, QPushButton, QFormLayout, QCheckBox, QDoubleValidator,
 )
 from ui.core.selection_manager import SelectionManager
+from ui.instrumentation_wiring_provenance import instrumentation_wiring_provenance_lines
 from .protection_presentation import ProtectionPresentationDocument
 from .protection_tools import ProtectionInteractionController
 from .protection_engineering_panels import (
@@ -31,6 +34,7 @@ from .protection_engineering_panels import (
     ProtectionTCCPanel,
     ProtectionCoordinationStudyPanel,
 )
+from .protection_measurement_binding_editor import ProtectionMeasurementBindingEditor
 
 
 class ProtectionGraphicsNode(QGraphicsRectItem):
@@ -290,7 +294,65 @@ class ProtectionGraphicsSurface(QGraphicsView):
             self.fitInView(items.adjusted(-30, -30, 30, 30))
 
     def show_diagnostics(self) -> None:
-        self._adapter.feedback(CanvasFeedback.NONE, "Protection diagnostics are read-side only.")
+        """Project the latest durable per-element cycle outcomes without mutation."""
+        try:
+            lifecycle = self._application.project_lifecycle
+            project = lifecycle.context
+            if project is None or not lifecycle.has_project:
+                self._adapter.feedback(CanvasFeedback.NONE, "Protection diagnostics unavailable: no active project.")
+                return
+            recent = self._application.read_protection_execution_audit(
+                project_id=str(project.project_id), limit=500
+            )
+            if not recent:
+                self._adapter.feedback(CanvasFeedback.NONE, "No durable Protection execution cycle has been recorded for this project.")
+                return
+            latest_cycle_id = recent[0].cycle_id
+            cycle_records = self._application.read_protection_execution_audit_cycle(
+                project_id=str(project.project_id), cycle_id=latest_cycle_id
+            )
+            element_records = tuple(
+                record for record in cycle_records
+                if record.record_type == "ELEMENT_CYCLE_OUTCOME"
+            )
+            if not element_records:
+                self._adapter.feedback(
+                    CanvasFeedback.NONE,
+                    f"Latest Protection cycle {latest_cycle_id}: no per-element outcome records are available.",
+                )
+                return
+            first_record = element_records[0]
+            generation = getattr(first_record, "activation_generation", None)
+            lines = []
+            for record in element_records:
+                payload = record.payload or {}
+                element_id = record.element_id or record.record_key
+                function_code = payload.get("function_code") or record.function_code or "unknown"
+                status = record.status or "unknown"
+                category = payload.get("failure_category", "none")
+                details = tuple(payload.get("diagnostics", ()))
+                if not details:
+                    abort_reason = payload.get("cycle_abort_reason")
+                    if abort_reason and abort_reason != "not_applicable":
+                        details = (str(abort_reason),)
+                detail_text = "; ".join(str(item) for item in details if item)[:500]
+                line = f"{element_id} / ANSI {function_code}: {status} [{category}]"
+                if detail_text:
+                    line += f" — {detail_text}"
+                lines.append(line)
+            provenance = f"project {project.project_id}"
+            if generation is not None:
+                provenance += f", activation {generation}"
+            self._adapter.feedback(
+                CanvasFeedback.NONE,
+                f"Protection cycle {latest_cycle_id} — {provenance}; per-element outcomes (read-only): "
+                + " | ".join(lines),
+            )
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            self._adapter.feedback(
+                CanvasFeedback.NONE,
+                f"Protection diagnostics unavailable: {type(exc).__name__}: {exc}",
+            )
 
     def mousePressEvent(self, event: Any) -> None:
         item = self.itemAt(event.position().toPoint())
@@ -395,25 +457,65 @@ class ProtectionInspector(QGroupBox):
         self._editor_form = QFormLayout(self._editor_host)
         self._apply_button = QPushButton("Apply Function Settings", self)
         self._apply_button.setEnabled(False)
+        self._discard_button = QPushButton("Discard Changes", self)
+        self._discard_button.setEnabled(False)
         self._editor_status = QLabel("", self)
         self._setting_controls: dict[str, Any] = {}
         self._active_element_id: str | None = None
         self._active_relay_id: str | None = None
         self._active_setting_snapshot: tuple[Any, ...] = ()
         self._relay_setting_snapshot: dict[str, Any] = {}
+        self._instrumentation_navigator: Any | None = None
+        self._visible_element_ids: tuple[str, ...] = ()
+        self._locate_wiring_button = QPushButton("Locate physical wiring in SLD", self)
+        self._locate_wiring_button.setEnabled(False)
+        self._locate_wiring_status = QLabel("", self)
         layout = QVBoxLayout(self)
         layout.addWidget(self._label)
+        layout.addWidget(self._locate_wiring_button)
+        layout.addWidget(self._locate_wiring_status)
         layout.addWidget(self._editor_host)
         layout.addWidget(self._apply_button)
+        layout.addWidget(self._discard_button)
         layout.addWidget(self._editor_status)
         self._apply_button.clicked.connect(self._apply_settings)
+        self._discard_button.clicked.connect(self._discard_changes)
+        self._locate_wiring_button.clicked.connect(
+            lambda _checked=False: self._locate_selected_wiring()
+        )
         selection_manager.selection_changed.connect(self._on_selection_changed)
         self.refresh()
 
     def _on_selection_changed(self, _ids: Any) -> None:
         self.refresh()
 
+    def bind_instrumentation_navigator(self, navigator: Any | None) -> None:
+        """Bind the composition-root-owned cross-canvas navigation service."""
+        if navigator is not None and not callable(
+            getattr(navigator, "locate_protection_elements", None)
+        ):
+            raise TypeError("navigator must expose locate_protection_elements().")
+        self._instrumentation_navigator = navigator
+        self._update_locate_wiring_state()
+
+    def _update_locate_wiring_state(self) -> None:
+        self._locate_wiring_button.setEnabled(
+            self._instrumentation_navigator is not None and bool(self._visible_element_ids)
+        )
+        if not self._visible_element_ids:
+            self._locate_wiring_status.setText("")
+
+    def _locate_selected_wiring(self) -> None:
+        navigator = self._instrumentation_navigator
+        if navigator is None or not self._visible_element_ids:
+            return
+        result = navigator.locate_protection_elements(self._visible_element_ids)
+        self._locate_wiring_status.setText(str(getattr(result, "message", result)))
+
     def dispose(self) -> None:
+        self._instrumentation_navigator = None
+        self._visible_element_ids = ()
+        self._update_locate_wiring_state()
         try:
             self._selection_manager.selection_changed.disconnect(self._on_selection_changed)
         except (RuntimeError, TypeError):
@@ -431,7 +533,13 @@ class ProtectionInspector(QGroupBox):
         self._active_setting_snapshot = ()
         self._relay_setting_snapshot = {}
         self._apply_button.setEnabled(False)
+        self._discard_button.setEnabled(False)
         self._editor_status.setText("")
+
+    def _discard_changes(self) -> None:
+        """Abandon staged edits and reload the latest Application read model."""
+        self.refresh()
+        self._editor_status.setText("Staged changes discarded; latest Protection configuration reloaded.")
 
     def _build_settings_editor(self, configuration: Any) -> None:
         self._clear_editor()
@@ -459,7 +567,11 @@ class ProtectionInspector(QGroupBox):
                     "" if setting.value is None else str(setting.value),
                     self._editor_host,
                 )
-                control.setPlaceholderText("Enter engineering value")
+                if setting.datatype == "number":
+                    control.setValidator(QDoubleValidator(self._editor_host))
+                    control.setPlaceholderText("Enter a finite numeric value")
+                else:
+                    control.setPlaceholderText("Enter text")
                 self._setting_controls[setting.key] = control
             self._editor_form.addRow(label, control)
 
@@ -495,6 +607,7 @@ class ProtectionInspector(QGroupBox):
 
         self._apply_button.setText("Apply Function Settings")
         self._apply_button.setEnabled(bool(self._setting_controls))
+        self._discard_button.setEnabled(bool(self._setting_controls))
 
     def _build_physical_relay_editor(self, configuration: Any) -> None:
         self._clear_editor()
@@ -515,6 +628,7 @@ class ProtectionInspector(QGroupBox):
             self._editor_form.addRow(label, control)
         self._apply_button.setText("Apply Physical Relay Configuration")
         self._apply_button.setEnabled(True)
+        self._discard_button.setEnabled(True)
         self._editor_status.setText(
             "Only Relay identity and lifecycle flags are editable here. "
             "Plugin-specific settings remain read-only without a typed plugin schema."
@@ -574,7 +688,18 @@ class ProtectionInspector(QGroupBox):
                     )
                     return
                 continue
-            updates[setting.key] = value
+            if setting.datatype == "number" and not setting.choices and not setting.choices_by_value:
+                try:
+                    numeric_value = float(value)
+                except (TypeError, ValueError):
+                    self._editor_status.setText(f"{setting.label} must be a valid number.")
+                    return
+                if not math.isfinite(numeric_value):
+                    self._editor_status.setText(f"{setting.label} must be finite.")
+                    return
+                updates[setting.key] = numeric_value
+            else:
+                updates[setting.key] = value
 
         try:
             result = self._application.update_protection_function_settings(
@@ -596,9 +721,13 @@ class ProtectionInspector(QGroupBox):
 
     def refresh(self) -> None:
         self._clear_editor()
+        self._locate_wiring_status.setText("")
+        self._visible_element_ids = ()
+        self._update_locate_wiring_state()
         selected = self._selection_manager.selected_ids
         if not selected:
             self._label.setText("Select a relay or a specific Protection function element.")
+            self._update_locate_wiring_state()
             return
         object_id = str(selected[0])
         try:
@@ -606,11 +735,13 @@ class ProtectionInspector(QGroupBox):
             configurations = self._application.read_protection_function_configurations()
         except RuntimeError:
             self._label.setText("Protection read boundary unavailable.")
+            self._update_locate_wiring_state()
             return
         relay_id = object_id.split(":", 1)[0]
         relay = next((item for item in protection.relays if str(item.object_id) == relay_id), None)
         if relay is None:
             self._label.setText(f"Protection presentation object: {object_id}")
+            self._update_locate_wiring_state()
             return
 
         relay_configurations = tuple(
@@ -631,6 +762,10 @@ class ProtectionInspector(QGroupBox):
             if selected_configuration is not None
             else relay_configurations
         )
+        self._visible_element_ids = tuple(
+            str(configuration.element_id) for configuration in visible_configurations
+        )
+        self._update_locate_wiring_state()
         decision_by_element = {
             str(item.element_id): item
             for item in getattr(relay, "element_decisions", ())
@@ -655,7 +790,9 @@ class ProtectionInspector(QGroupBox):
         try:
             physical_configuration = self._application.read_physical_relay_configuration(relay_id)
         except (RuntimeError, KeyError):
+            self._visible_element_ids = ()
             self._label.setText("Physical Relay configuration is no longer available; refresh the selection.")
+            self._update_locate_wiring_state()
             return
         lines = [
             "Identity", f"  {relay.object_id}",
@@ -717,6 +854,22 @@ class ProtectionInspector(QGroupBox):
                 "  NOT COMMISSIONED — no ProtectionFunctionConfiguration is associated with this Relay.",
                 "  Protection evaluation is not implied by the physical Relay function label or its settings.",
             ])
+
+        lines.append("Physical Wiring Provenance")
+        provenance_owner_ids = tuple(
+            str(configuration.element_id) for configuration in visible_configurations
+        )
+        if provenance_owner_ids:
+            lines.extend(
+                f"  {line}"
+                for line in instrumentation_wiring_provenance_lines(
+                    self._application,
+                    endpoint_kind="PROTECTION_INPUT",
+                    owner_ids=provenance_owner_ids,
+                )
+            )
+        else:
+            lines.append("  No configured Protection input endpoints for this Relay.")
         self._label.setText("\n".join(lines))
         if selected_configuration is not None:
             self._build_settings_editor(selected_configuration)
@@ -784,7 +937,7 @@ class ProtectionWorkspace(QWidget):
     workspace_id = "protection"
     _EVENT_TYPES = (
         ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
-        ProtectionChanged, TopologyChanged, NetworkCommitted,
+        ProtectionChanged, MeasurementChannelChanged, InstrumentationWiringChanged, TopologyChanged, NetworkCommitted,
         ProjectLoaded, ProjectClosed,
         StudyStarted, StudyCompleted, StudyFailed, StudyCancelled,
     )
@@ -832,6 +985,10 @@ class ProtectionWorkspace(QWidget):
 
         self._inspector_tabs = QTabWidget(self)
         self._inspector_tabs.addTab(self._inspector, "Relay Details")
+        self._binding_editor = ProtectionMeasurementBindingEditor(
+            application=application, parent=self
+        )
+        self._inspector_tabs.addTab(self._binding_editor, "Measurement Bindings")
         self._tcc_panel = ProtectionTCCPanel(
             application=application, selection_manager=selection_manager, parent=self
         )
@@ -891,6 +1048,10 @@ class ProtectionWorkspace(QWidget):
     def editor_inspector(self) -> QWidget:
         return self._inspector_tabs
 
+    def bind_instrumentation_navigator(self, navigator: Any | None) -> None:
+        """Bind the shared Application-backed SLD wiring navigator."""
+        self._inspector.bind_instrumentation_navigator(navigator)
+
     @property
     def canvas_state(self):
         return self._state_machine.state
@@ -903,6 +1064,7 @@ class ProtectionWorkspace(QWidget):
         self._explorer.refresh()
         self._canvas.refresh()
         self._inspector.refresh()
+        self._binding_editor.refresh()
         self._function_catalog.refresh()
         self._tcc_panel.refresh()
         self._analysis_coverage.refresh()
@@ -938,6 +1100,7 @@ class ProtectionWorkspace(QWidget):
                 self._application.protection_presentation = self._presentation
         self.refresh()
     def dispose(self) -> None:
+        self.bind_instrumentation_navigator(None)
         for event_type, handler in tuple(self._subscriptions):
             self._application.event_bus.unsubscribe(event_type, handler)
         self._subscriptions.clear()

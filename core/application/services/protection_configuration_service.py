@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -50,39 +49,36 @@ class ProtectionConfigurationService:
     def activate(self, configuration: ProtectionProjectConfiguration) -> None:
         if not isinstance(configuration, ProtectionProjectConfiguration): raise TypeError("configuration must be ProtectionProjectConfiguration.")
         self._configuration = configuration
+    def references_measurement_channel(self, channel_id: str) -> bool:
+        """Return whether Protection input or ANSI 25 policy still consumes a channel."""
+        if not isinstance(channel_id, str) or not channel_id.strip():
+            raise ValueError("channel_id must be a non-empty string.")
+        active = self._configuration
+        if active is None:
+            return False
+        target = channel_id.strip()
+        for element in active.elements:
+            configured = getattr(element, "input_channel_ids", {})
+            if target in configured.values():
+                return True
+        synchronism = getattr(active, "synchronism_check_configuration", None)
+        if isinstance(synchronism, Mapping):
+            breakers = synchronism.get("breakers", {})
+        else:
+            breakers = getattr(synchronism, "breakers", {}) if synchronism is not None else {}
+        for policy in getattr(breakers, "values", lambda: ())():
+            if isinstance(policy, Mapping):
+                channel_ids = policy.get("measurement_channel_ids", {})
+            else:
+                channel_ids = getattr(policy, "measurement_channel_ids", {})
+            if target in getattr(channel_ids, "values", lambda: ())():
+                return True
+        return False
+
     def deactivate(self) -> None: self._configuration = None
     def _require_configuration(self) -> ProtectionProjectConfiguration:
         if self._configuration is None: raise RuntimeError("No active project protection configuration.")
         return self._configuration
-
-    def references_measurement_channel(self, channel_id: str) -> bool:
-        """Return whether an active Protection consumer still owns this channel identity."""
-        if not isinstance(channel_id, str) or not channel_id.strip():
-            raise ValueError("channel_id must be a non-empty string.")
-        normalized = channel_id.strip()
-        active = self._configuration
-        if active is None:
-            return False
-        for element in active.elements:
-            if normalized in getattr(element, "input_channel_ids", {}).values():
-                return True
-        for binding in getattr(active, "measurement_bindings", ()):
-            if getattr(binding, "channel_id", None) == normalized:
-                return True
-
-        # ANSI 25 policies retain channel identities in their typed
-        # project-configuration payload. Walk only that configuration tree;
-        # a conservative match prevents deleting a channel still in use.
-        def contains_identity(value: Any) -> bool:
-            if value == normalized:
-                return True
-            if isinstance(value, Mapping):
-                return any(contains_identity(item) for item in value.values())
-            if isinstance(value, (tuple, list, set, frozenset)):
-                return any(contains_identity(item) for item in value)
-            return False
-
-        return contains_identity(getattr(active, "synchronism_check_configuration", None))
 
     @staticmethod
     def _ct_primary_component_fingerprint(component) -> str:
@@ -907,6 +903,19 @@ class ProtectionConfigurationService:
                     "channel_id": binding.channel_id,
                     "channel_signal_type": channel_signal,
                     "measurement_type": measurement_type,
+                },
+            )
+        channel_phase = str(getattr(getattr(channel, "phase", None), "value", "")).strip().upper()
+        binding_phase = binding.phase_or_sequence.strip().upper()
+        if not channel_phase or binding_phase != channel_phase:
+            raise DomainError(
+                code="PROTECTION_MEASUREMENT_CHANNEL_PHASE_MISMATCH",
+                message="Protection measurement binding phase/sequence must exactly match the physical secondary MeasurementChannel phase/sequence.",
+                details={
+                    "binding_id": binding.binding_id,
+                    "channel_id": binding.channel_id,
+                    "binding_phase_or_sequence": binding_phase,
+                    "channel_phase_or_sequence": channel_phase or None,
                 },
             )
         relay = network.get_by_id("relay", element.relay_id)

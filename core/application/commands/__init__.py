@@ -3,6 +3,10 @@
 Author: Subhendu Mishra
 """
 
+from .instrumentation_wiring_commands import (
+    SET_INSTRUMENTATION_WIRING_INVENTORY,
+    SetInstrumentationWiringInventoryCommand,
+)
 from .battery_commands import (
     CREATE_BATTERY, UPDATE_BATTERY, DELETE_BATTERY,
     PUT_BATTERY_IN_SERVICE, TAKE_BATTERY_OUT_OF_SERVICE,
@@ -23,6 +27,8 @@ from .capacitor_commands import (
     PutCapacitorInServiceCommand, TakeCapacitorOutOfServiceCommand,
 )
 from .measurement_commands import (
+    CREATE_MEASUREMENT_CHANNEL, UPDATE_MEASUREMENT_CHANNEL, DELETE_MEASUREMENT_CHANNEL,
+    CreateMeasurementChannelCommand, UpdateMeasurementChannelCommand, DeleteMeasurementChannelCommand,
     CREATE_CURRENT_TRANSFORMER, UPDATE_CURRENT_TRANSFORMER, DELETE_CURRENT_TRANSFORMER,
     PUT_CURRENT_TRANSFORMER_IN_SERVICE, TAKE_CURRENT_TRANSFORMER_OUT_OF_SERVICE,
     CREATE_CAPACITIVE_VOLTAGE_TRANSFORMER, UPDATE_CAPACITIVE_VOLTAGE_TRANSFORMER,
@@ -34,8 +40,6 @@ from .measurement_commands import (
     UpdateCapacitiveVoltageTransformerCommand, DeleteCapacitiveVoltageTransformerCommand,
     PutCapacitiveVoltageTransformerInServiceCommand,
     TakeCapacitiveVoltageTransformerOutOfServiceCommand,
-    CREATE_MEASUREMENT_CHANNEL, UPDATE_MEASUREMENT_CHANNEL, DELETE_MEASUREMENT_CHANNEL,
-    CreateMeasurementChannelCommand, UpdateMeasurementChannelCommand, DeleteMeasurementChannelCommand,
 )
 from .pt_commands import (
     CREATE_PT, UPDATE_PT, DELETE_PT, PUT_PT_IN_SERVICE, TAKE_PT_OUT_OF_SERVICE,
@@ -98,7 +102,11 @@ from .protection_configuration_commands import (
 from .model_commands import *
 from .control_commands import *
 
-from .selection_commands import DELETE_SELECTION_BATCH, DeleteSelectionBatchCommand
+from .selection_commands import (
+    DELETE_SELECTION_BATCH, DeleteSelectionBatchCommand,
+    MOVE_SELECTION_BATCH, MoveSelectionBatchCommand,
+    ENGINEERING_UPDATE_BATCH, EngineeringUpdateBatchCommand,
+)
 
 from .draft_commands import (
     UPDATE_DRAFT_CONNECTION_ROUTE,

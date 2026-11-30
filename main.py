@@ -27,6 +27,7 @@ from ui.events.control_update_coordinator import ControlUpdateCoordinator
 from ui.control.control_surface_host import ControlSurfaceHost
 from ui.control.control_workspace import ControlWorkspace
 from ui.protection.protection_workspace import ProtectionWorkspace
+from ui.instrumentation_wiring_navigation import InstrumentationWiringNavigator
 from ui.canvas.grid_scene import GridScene
 from ui.canvas.sld_canvas_projection import SLDCanvasProjection
 from ui.canvas.sld_canvas_render_system import SLDCanvasRenderSystem
@@ -309,6 +310,7 @@ def _build_application_impl(
         tool_manager.get_tool_ids(),
         editor_type="sld",
     )
+    tool_manager.configure_tool_settings(sld_tool_definitions)
     control_tool_definitions = control_workspace.tool_definitions
     protection_tool_definitions = ProtectionInteractionController.TOOL_DEFINITIONS
     study_tool_runtime = StudyToolRuntime(application=gridforge_application)
@@ -348,6 +350,9 @@ def _build_application_impl(
             "protection": lambda: protection_workspace.active_tool_id,
             "study": lambda: study_tool_runtime.active_tool_id,
         },
+        tool_settings_provider=lambda editor_type, tool_id: (
+            tool_manager.get_existing_tool_settings(tool_id) if editor_type == "sld" else None
+        ),
         icon_provider=_tool_icon,
         study_runtime=study_tool_runtime,
         parent=None,
@@ -414,7 +419,8 @@ def _build_application_impl(
                     mode = ToolMode(definition.default_mode)
                 except ValueError:
                     mode = ToolMode.IDLE
-            settings = ToolSettings(definition.tool_id, values=definition.settings)
+            retained = tool_manager.get_existing_tool_settings(definition.tool_id) if editor_type == "sld" else None
+            settings = retained if retained is not None else ToolSettings(definition.tool_id, definitions=definition.settings)
         from ui.workspace.engineering_context import EditorContext
         region = next((item for item in getattr(editor, "regions", ()) if item.region_id == region_id), None)
         return EditorContext(
@@ -433,6 +439,7 @@ def _build_application_impl(
             tool_settings=settings,
             interaction_state={},
             view_state={},
+            presentation_state={"apply_tool_settings": controller.apply_active_tool_settings},
         )
 
     workspace_realizer = WorkspaceRealizer(
@@ -1170,6 +1177,44 @@ def _build_application_impl(
             selected_ids=(),
         )
 
+    # Cross-canvas navigation is a UI composition service. The same
+    # Application endpoint identities drive Control/Protection -> SLD route
+    # highlighting and SLD -> exact consumer navigation; no canvas owns wiring.
+    def _activate_instrumentation_consumer(editor_id: str) -> None:
+        if editor_id == "control":
+            _activate_workspace(CONTROL_WORKSPACE_ID, "control")
+        elif editor_id == "protection":
+            _activate_workspace(PROTECTION_WORKSPACE_ID, "protection")
+        else:
+            raise ValueError(f"Unsupported instrumentation consumer editor: {editor_id!r}")
+
+    def _refresh_instrumentation_consumer(editor_id: str) -> None:
+        if editor_id == "control":
+            control_workspace.refresh()
+        elif editor_id == "protection":
+            protection_workspace.refresh()
+        else:
+            raise ValueError(f"Unsupported instrumentation consumer editor: {editor_id!r}")
+
+    instrumentation_wiring_navigator = InstrumentationWiringNavigator(
+        application=gridforge_application,
+        activate_sld=lambda: _activate_workspace(SLD_WORKSPACE_ID, "sld"),
+        refresh_sld=canvas_composition.refresh_active_document,
+        surface=canvas_composition.surface,
+        activate_editor=_activate_instrumentation_consumer,
+        refresh_editor=_refresh_instrumentation_consumer,
+        select_object=canvas_composition.selection_manager.select_single,
+    )
+    canvas_composition.sld_canvas_render_system.set_signal_provenance_provider(
+        instrumentation_wiring_navigator.provenance_targets
+    )
+    canvas_composition.sld_canvas_render_system.set_provenance_navigation_callback(
+        instrumentation_wiring_navigator.navigate_to_consumer
+    )
+    control_workspace.bind_instrumentation_navigator(instrumentation_wiring_navigator)
+    protection_workspace.bind_instrumentation_navigator(instrumentation_wiring_navigator)
+    resources["instrumentation_wiring_navigator"] = instrumentation_wiring_navigator
+
     def _active_workspace_area_id() -> str | None:
         layout = workspace_controller.realized_layout
         if layout is None:
@@ -1213,6 +1258,10 @@ def _build_application_impl(
         maximized = workspace_surface_host.editor_host.maximized_area_id == area_id
         workspace_surface_host.editor_host.set_area_maximized(area_id, not maximized)
 
+    def _rotate_sld_selection(rotation_degrees: float) -> bool:
+        """Rotate only a complete, preflighted active SLD selection."""
+        return bool(canvas_composition.view.apply_selection_rotation(rotation_degrees))
+
     action_router.register_many({
         "project.new": _new_project,
         "project.open": _open_project,
@@ -1225,8 +1274,10 @@ def _build_application_impl(
         "edit.box_select": _activate_select_for_editing,
         "edit.move": _activate_select_for_editing,
         "edit.drag_move": _activate_select_for_editing,
-        "edit.rotate": lambda: canvas_composition.view.apply_selection_rotation(90.0),
-        "edit.rotate_ccw": lambda: canvas_composition.view.apply_selection_rotation(-90.0),
+        "edit.rotate": lambda: _rotate_sld_selection(90.0),
+        "edit.rotate_ccw": lambda: _rotate_sld_selection(-90.0),
+        "sld.rotate_symbol_cw": lambda: canvas_composition.view.apply_selection_rotation(90.0, single_symbol_only=True),
+        "sld.rotate_symbol_ccw": lambda: canvas_composition.view.apply_selection_rotation(-90.0, single_symbol_only=True),
         "edit.mirror_horizontal": lambda: _transform_selected_symbols(mirror="horizontal"),
         "edit.mirror_vertical": lambda: _transform_selected_symbols(mirror="vertical"),
         "network.commit_draft": _commit_network,
@@ -1374,7 +1425,8 @@ def _build_application_impl(
             "select", "move", "pan", "zoom_in", "zoom_out", "fit_view",
             "copy", "paste", "delete", "sld_select", "sld_move", "sld_wire",
             "edit.select_all", "edit.cut", "edit.box_select", "edit.move",
-            "edit.drag_move", "edit.rotate", "edit.rotate_ccw", "edit.mirror_horizontal",
+            "edit.drag_move", "edit.rotate", "edit.rotate_ccw",
+            "sld.rotate_symbol_cw", "sld.rotate_symbol_ccw", "edit.mirror_horizontal",
             "edit.mirror_vertical",
         }
         if action_id in sld_only_actions and (not project_active or discipline != "sld"):
@@ -1448,6 +1500,11 @@ def _build_application_impl(
                 project_active and discipline == "sld"
                 and canvas_composition.view.can_rotate_selection()
             )
+        if action_id in {"sld.rotate_symbol_cw", "sld.rotate_symbol_ccw"}:
+            return (
+                project_active and discipline == "sld"
+                and canvas_composition.view.can_rotate_single_selection()
+            )
         if action_id in {"edit.mirror_horizontal", "edit.mirror_vertical"}:
             return project_active and discipline == "sld" and bool(_selected_sld_nodes())
         if action_id in {"paste", "edit.paste"}:
@@ -1480,8 +1537,11 @@ def _build_application_impl(
             return False
         return bool(visible)
 
-    action_router.set_enabled_provider(_action_enabled)
     action_router.set_checked_provider(_action_checked)
+    action_router.set_enabled_provider(_action_enabled)
+    # Install editor-owned shortcuts only after the complete canonical action
+    # catalogue and its enabled-state provider are available.
+    canvas_composition.view.bind_action_router(action_router)
 
     # The lifecycle service starts with an internal bootstrap context, but the
     # composition root must not materialize a presentation for that transient
@@ -1792,6 +1852,7 @@ def _build_application_impl(
     )
     study_tool_runtime.bind_study_case_controller(study_case_controller)
     study_cases_panel.set_run_handler(study_case_controller.run_study)
+    study_cases_panel.set_run_draft_handler(study_case_controller.run_draft_study)
     study_cases_panel.set_cancel_handler(study_case_controller.cancel_study)
     study_cases_panel.set_run_error_handler(study_case_controller.handle_async_error)
     study_cases_panel.set_create_handler(study_case_controller.create_study_case)
