@@ -8442,10 +8442,10 @@ Correction applied:
   typed property and setter, plus its Application-layer import.
 - The setter validates the collection type and remains the composition/lifecycle
   boundary used by project activation and rollback; no Core or UI ownership was added.
-- Reconciled against the current authoritative root-main bootstrap and
-  ProjectPersistenceService, which already contain the matching collection
-  activation, candidate-target validation, rollback snapshot, load and save paths.
-  Those root implementations were retained unchanged.
+- Retained root-main ProjectPersistenceService load/save and cross-domain
+  target validation, which already support the collection. Added the missing
+  bootstrap activation, candidate-target validation, rollback snapshot and save
+  forwarding while preserving the newer wiring/temperature lifecycle logic.
 - Preserved the separate physical MeasurementSourceReference identity domain;
   electrical MeasurementChannel EndpointReference semantics remain unchanged.
 - No physical cable routing or tray model was introduced.
