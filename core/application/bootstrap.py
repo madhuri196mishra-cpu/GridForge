@@ -40,6 +40,7 @@ from core.persistence.project_package import normalize_package_path
 from core.protection.project_configuration import ProtectionProjectConfiguration
 from core.control.configuration import ControlConfiguration
 from core.application.control_signal_mapping import ControlSignalMapping
+from core.application.instrumentation import ProjectInstrumentationCollection
 from core.protection.runtime import ProtectionRuntime
 from core.solver.dynamics import DAESolver, EventManager, Integrator, MultiMachineSystem, TransientStabilitySolver
 from core.solver.power_flow.result import PowerFlowResult
@@ -109,13 +110,16 @@ def create_application(
     # Application-scoped configuration checks. Study execution never uses this
     # provider; studies capture an explicit detached ProjectSnapshot.
     lifecycle = None
+    initial_instrumentation = ProjectInstrumentationCollection(initial_context.project_id)
     measurement_channel_service = MeasurementChannelService(
         source_verifier=measurement_source_verifier,
         clock=measurement_clock,
-        clock_domain=measurement_clock_domain,
+        clock_domain=measurement_clock,
         max_source_clock_skew_seconds=max_measurement_source_clock_skew_seconds,
     )
-    measurement_channel_service.activate(initial_context, network, (), generation=1)
+    measurement_channel_service.activate(
+        initial_context, network, (), generation=1, instrumentation=initial_instrumentation
+    )
     protection_configuration_service = ProtectionConfigurationService(
         ProtectionProjectConfiguration(initial_context.project_id),
         network_provider=lambda: lifecycle.network if lifecycle is not None else network,
@@ -767,7 +771,7 @@ def create_application(
         instrumentation_wiring_service=instrumentation_wiring_service,
         temperature_instrument_service=temperature_instrument_service,
     )
-    application.instrumentation_collection = ProjectInstrumentationCollection(initial_context.project_id)
+    application.instrumentation_collection = initial_instrumentation
     measurement_channel_service.bind_execution_lock(application._execution_lock)
 
     def measurement_channel_is_referenced(channel_id: str) -> bool:
@@ -962,6 +966,7 @@ def create_application(
                 network,
                 loaded.measurement_definitions if context is not None and loaded is not None else (),
                 generation=generation,
+                instrumentation=candidate_instrumentation,
             )
             temperature_instrument_service.validate_measurement_channels()
             if context is None:
