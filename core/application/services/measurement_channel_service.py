@@ -278,7 +278,10 @@ class MeasurementChannelService:
                         0.0, quality=MeasurementQuality.UNKNOWN, available=False,
                         timestamp=None, sample_sequence=None,
                     )
-                elif channel.signal_type is MeasurementSignalType.TEMPERATURE:
+                elif (
+                    channel.signal_type is MeasurementSignalType.TEMPERATURE
+                    and not isinstance(channel.source_reference, MeasurementSourceReference)
+                ):
                     self._validate_temperature_channel_definition(definition, channel)
                     channel.reset(
                         0.0, quality=MeasurementQuality.UNKNOWN, available=False,
