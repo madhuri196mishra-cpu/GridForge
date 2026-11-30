@@ -454,6 +454,11 @@ class MeasurementChannelService:
         with self._execution_lock:
             previous_channel = self.require(normalized_id)
             self._ensure_channel_unbound(normalized_id)
+            if isinstance(getattr(previous_channel, "source_reference", None), MeasurementSourceReference):
+                raise ValueError(
+                    "Physical-source channel definitions are project-instrumentation-owned; "
+                    "replace the source installation through the project activation workflow."
+                )
             if not isinstance(definition, Mapping):
                 raise TypeError("Measurement channel definition must be a mapping.")
             supplied_id = definition.get("channel_id", definition.get("id", normalized_id))
@@ -509,7 +514,9 @@ class MeasurementChannelService:
                 metadata={
                     "channel_id": normalized_id,
                     "source_id": channel.source_id,
-                    "terminal_role": channel.source_terminal.terminal_role,
+                    "terminal_role": getattr(
+                        getattr(channel, "source_terminal", None), "terminal_role", None
+                    ),
                 },
             )
 
