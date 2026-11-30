@@ -767,6 +767,7 @@ def create_application(
         instrumentation_wiring_service=instrumentation_wiring_service,
         temperature_instrument_service=temperature_instrument_service,
     )
+    application.instrumentation_collection = ProjectInstrumentationCollection(initial_context.project_id)
     measurement_channel_service.bind_execution_lock(application._execution_lock)
 
     def measurement_channel_is_referenced(channel_id: str) -> bool:
@@ -899,6 +900,7 @@ def create_application(
         previous_draft_collection = application.draft_network_collection
         previous_draft = application.draft_network
         previous_study_cases = dict(application._study_cases)
+        previous_instrumentation_collection = application.instrumentation_collection
 
         def restore_control_runtime() -> None:
             if not previous_control_active:
@@ -927,10 +929,18 @@ def create_application(
             if previous_draft_collection is None:
                 application.set_draft_network(previous_draft)
             application._study_cases = dict(previous_study_cases)
+            application.instrumentation_collection = previous_instrumentation_collection
             dynamic_models.replace(previous_dynamic_models)
             restore_control_runtime()
 
         try:
+            candidate_instrumentation = (
+                loaded.instrumentation
+                if context is not None and loaded is not None and loaded.instrumentation is not None
+                else ProjectInstrumentationCollection(context.project_id)
+                if context is not None
+                else None
+            )
             # Rebuild the candidate project's measurement registry before
             # validating protection bindings or composing ProtectionRuntime.
             # The loaded definitions are configuration only; activation binds
@@ -965,7 +975,9 @@ def create_application(
                 dynamic_models.replace(())
                 application.set_draft_network(DraftNetwork.empty(context.project_id if context is not None else "closed-project", generation))
                 application._study_cases = {}
+                application.instrumentation_collection = None
             else:
+                application.instrumentation_collection = candidate_instrumentation
                 configuration = (
                     loaded.protection_configuration
                     if loaded is not None and loaded.protection_configuration is not None
@@ -1109,6 +1121,11 @@ def create_application(
                         f"Dynamic model association {association.machine_id!r} has invalid persisted "
                         "activation provenance."
                     )
+            instrumentation = loaded.instrumentation
+            if instrumentation is not None:
+                if instrumentation.project_id != context.project_id:
+                    raise ValueError("Instrumentation collection project_id does not match the candidate project.")
+                validate_instrumentation_targets(instrumentation, candidate_network)
             configuration = loaded.protection_configuration
             if configuration is not None and configuration.project_id != context.project_id:
                 raise ValueError("Protection configuration project_id does not match the candidate project.")
@@ -1194,6 +1211,7 @@ def create_application(
             draft_network_collection=application.draft_network_collection,
             presentation_collection=presentation_collection,
             study_cases=application.study_cases,
+            instrumentation=application.instrumentation_collection,
             instrumentation_wiring=instrumentation_wiring_service.inventory,
             temperature_instruments=temperature_instrument_service.inventory,
             configuration_reviews=application.configuration_reviews,
