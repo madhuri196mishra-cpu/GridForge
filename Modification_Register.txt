@@ -8459,3 +8459,46 @@ Verification boundary:
   CI, GUI or startup experiments were run.
 - PR #231 remains draft/open and neither repository main branch was modified.
 ======================================================================
+
+
+
+======================================================================
+GridForge V2 — Reconcile physical measurement source channel boundary
+Date: 2026-11-30
+Repository: madhuri196mishra-cpu/GridForge
+Branch: sync/root-main-preserve-fork-work-2026-11-30
+Pull request: #231
+
+Correction applied:
+- Restored explicit candidate ProjectInstrumentationCollection injection into
+  MeasurementChannelService.activate; the service validates project identity
+  and physical installation targets before provisioning channel definitions.
+- Physical source channels resolve MeasurementSourceReference against the
+  candidate project collection and require one matching installation/interface.
+  A physical installation cannot be assigned to multiple channels in one
+  activation.
+- Preserved the distinct MeasurementSourceReference identity model. Physical
+  channels reject simultaneous source_terminal/EndpointReference values;
+  electrical channels continue to resolve and serialize canonical terminal
+  EndpointReference values unchanged.
+- Restored Core MeasurementChannel source_reference, source_installation_id
+  and physical interface bounds. Physical source bounds are checked for samples
+  on update, reset and value assignment; physical configuration is immutable
+  after Application activation.
+- Restored MeasurementProvisioning.provision_physical_source_channel with
+  source-family/interface/unit validation. It does not create or infer an
+  electrical Terminal for a physical sensor.
+- Kept root CT/PT/CVT channel validation, trusted producer binding, sample
+  authority, voltage and temperature-instrument paths. Physical temperature
+  interfaces bypass the electrical/temperature-instrument terminal validator
+  and retain their physical-source contract.
+- Bootstrap supplies the same initial collection to the channel service and
+  Application facade, passes the candidate collection during project switch,
+  and persists the Application-owned collection.
+
+Verification boundary:
+- Static source fetch-back only. No test execution, imports, runtime, CI, GUI,
+  startup or persistence round-trip was run.
+- Both repository main branches remain unchanged. PR #231 remains draft/open;
+  no merge or close action was taken.
+======================================================================
