@@ -70,6 +70,44 @@ class ProtectionScenarioMeasurementAdapter:
         if not isinstance(self._generation, MeasurementGeneration):
             raise TypeError("generation must be a MeasurementGeneration.")
 
+    @staticmethod
+    def _validate_phase_channel(
+        binding: ProtectionMeasurementBinding,
+        channel: MeasurementChannel,
+    ) -> None:
+        """Reject a detached CT sample routed through a different phase channel.
+
+        CBCT member conversions intentionally reuse the residual logical
+        channel while reading individual physical conductors; their aggregate
+        phase contract is validated by the CBCT construction instead.
+        """
+        if str(binding.metadata.get("residual_source_mode", "")).strip().upper() == "CBCT":
+            return
+        declared = binding.phase_or_sequence.strip().upper()
+        aliases = {
+            "IA": "A",
+            "IB": "B",
+            "IC": "C",
+            "I1": "POSITIVE_SEQUENCE",
+            "I2": "NEGATIVE_SEQUENCE",
+            "I0": "ZERO_SEQUENCE",
+        }
+        expected_phase = aliases.get(declared, declared)
+        channel_phase = getattr(channel.phase, "value", channel.phase)
+        if expected_phase not in {
+            "A", "B", "C", "N",
+            "POSITIVE_SEQUENCE", "NEGATIVE_SEQUENCE", "ZERO_SEQUENCE",
+        }:
+            raise ValueError(
+                f"Protection CT binding phase {binding.phase_or_sequence!r} "
+                "has no canonical MeasurementChannel phase mapping."
+            )
+        if channel_phase != expected_phase:
+            raise ValueError(
+                f"Protection CT binding phase {binding.phase_or_sequence!r} "
+                f"does not match MeasurementChannel phase {channel_phase!r}."
+            )
+
     def convert_physical_conductor_ct_sample(
         self,
         *,
@@ -124,6 +162,7 @@ class ProtectionScenarioMeasurementAdapter:
             raise ValueError("Binding instrument identity does not match the supplied CT.")
         if binding.channel_id != channel.id:
             raise ValueError("Binding channel identity does not match the supplied MeasurementChannel.")
+        self._validate_phase_channel(binding, channel)
         endpoint = binding.source_endpoint_reference
         if not isinstance(endpoint, EndpointReference) or not endpoint.is_terminal:
             raise ValueError("Physical conductor CT requires an explicit equipment-terminal endpoint.")
@@ -339,6 +378,7 @@ class ProtectionScenarioMeasurementAdapter:
             raise ValueError("Binding instrument identity does not match the supplied CT.")
         if binding.channel_id != channel.id:
             raise ValueError("Binding channel identity does not match the supplied MeasurementChannel.")
+        self._validate_phase_channel(binding, channel)
         endpoint = binding.source_endpoint_reference
         if not isinstance(endpoint, EndpointReference) or not endpoint.is_terminal:
             raise ValueError("This adapter requires an explicit equipment-terminal endpoint; Bus attachments are not terminal-current records.")
@@ -442,6 +482,7 @@ class ProtectionScenarioMeasurementAdapter:
             raise ValueError("Binding instrument identity does not match the supplied CT.")
         if binding.channel_id != channel.id:
             raise ValueError("Binding channel identity does not match the supplied MeasurementChannel.")
+        self._validate_phase_channel(binding, channel)
         if binding.source_equipment_id not in result.branch_currents:
             raise ValueError("Current adapter requires an explicit Branch contribution identity.")
         endpoint = binding.source_endpoint_reference
