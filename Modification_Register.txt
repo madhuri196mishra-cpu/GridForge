@@ -1,3 +1,43 @@
+GridForge V2 — Protection scenario CT phase/channel isolation
+Date: 2026-12-01
+Repository: madhuri196mishra-cpu/GridForge
+Issue: #123 (authoritative root audit: SubhenduMishra29/GridForge#839)
+Branch: fix/issue-123-phase-isolated-channel-binding
+
+Finding:
+- Detached CT scenario conversion validated the configured CT, terminal,
+  channel identity and phase-labelled result member, but did not require the
+  logical MeasurementChannel phase to match the protection binding.
+- A valid complex result for one phase could therefore be associated with a
+  differently labelled logical channel without this adapter rejecting the
+  mismatch.
+
+Correction:
+- Added one fail-closed phase/channel validation boundary to the detached CT
+  scenario adapter.
+- Normalize canonical phase and sequence aliases (Ia/Ib/Ic and I1/I2/I0) and
+  require an exact match with MeasurementChannel.phase.
+- Apply the check to physical-conductor, terminal-current and branch-current
+  conversion paths.
+- Preserve the explicit CBCT member exception: individual enclosed conductor
+  samples are converted through the residual channel and their membership/
+  aggregate phase remains validated by the CBCT construction contract.
+- No scalar-magnitude substitution, live channel mutation, topology change,
+  or inferred phase mapping was introduced.
+
+Remaining:
+- The PT/CVT detached voltage-phasor producer, primary-terminal/topology
+  association, voltage ratio/polarity/vector-basis conversion and ANSI 67
+  current/voltage pairing remain unimplemented. Issue #123/#839 stays open.
+- Runtime acceptance and focused regression tests remain outstanding.
+
+Verification:
+- Source-level inspection and patch readback only.
+- No tests, imports, CI, Qt GUI, numerical scenario execution or hardware
+  checks were run.
+
+======================================================================
+
 GridForge V2 — Group transform API and fail-closed commit correction
 Date: 2026-11-11
 Repository: SubhenduMishra29/GridForge
