@@ -322,6 +322,7 @@ class ProtectionScenarioMeasurementAdapter:
                 binding,
                 phase_or_sequence=item.phase_or_sequence,
                 result_quantity=f"conductor_currents.{item.conductor_id}",
+                metadata={**dict(binding.metadata), "residual_source_mode": "CBCT"},
             )
             samples.append(self.convert_physical_conductor_ct_sample(
                 scenario_id=scenario_id, binding=member_binding, result=result,
