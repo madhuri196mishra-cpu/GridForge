@@ -3301,10 +3301,24 @@ Tracking: PR #19 — Add optional DWG export plugin foundation
   duplicate revision identifiers before export.
 - Added Application operation tests for create, append, missing-project
   rejection, and save-in-progress rejection.
-- Important remaining work: these register operations are not yet represented
-  by CommandManager commands and therefore do not yet participate in the
-  canonical undo/redo history. Export-to-register update is a sequential
-  workflow, not one atomic transaction with the CAD backend. Revision save
-  remains governed by the normal project SAVE operation.
-- Verification: source fetch-back only. Tests authored but not executed.
-  No pytest, GUI, startup, CAD conversion, or CI validation is claimed.
+- Replaced direct snapshot mutation with immutable
+  `application.drawing_register.create` and
+  `application.drawing_register.append_revision` commands executed through
+  Application.execute() and CommandManager.
+- Registered both handlers through the durable Application extension-factory
+  mechanism so candidate project runtimes receive the same Application-owned
+  register handlers without binding them to a retired runtime.
+- Each handler records the previous immutable register snapshot in the
+  transaction undo journal before installing the new snapshot. CommandManager
+  rollback restores it on pre-commit failure; user undo restores it, and redo
+  re-executes the same immutable command with the same drawing/revision IDs.
+- Existing Application revision tracking now sees these application.* commands
+  through its established command classification and undo/redo transitions.
+- Added regression coverage for create undo/redo, append-revision undo/redo,
+  and rollback after an injected pre-commit failure. Tests are authored but
+  have not been executed.
+- Export-to-register update is still a sequential workflow, not one atomic
+  transaction spanning CAD file publication and project persistence. Project
+  SAVE remains the persistence boundary.
+- Verification: source fetch-back only. No pytest, GUI, startup, CAD
+  conversion, or CI validation is claimed.
