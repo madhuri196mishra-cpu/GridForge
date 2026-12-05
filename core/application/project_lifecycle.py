@@ -19,6 +19,7 @@ from core.persistence.project_persistence import LoadedProject
 from core.protection.project_configuration import ProtectionProjectConfigurationSnapshot
 
 from .project import ProjectContext
+from .drawing_register import DrawingRegisterSnapshot
 from .project_presentation import ProjectPresentationCollection
 
 ProjectLoader = Callable[[Path], LoadedProject]
@@ -80,6 +81,7 @@ class ProjectLifecycleService:
         presentation_collection_activator: PresentationCollectionActivator | None = None,
         presentation_collection_snapshot_provider: PresentationCollectionSnapshotProvider | None = None,
         protection_snapshot_provider: ProtectionSnapshotProvider | None = None,
+        drawing_register_snapshot_provider: Callable[[str, int], DrawingRegisterSnapshot] | None = None,
     ) -> None:
         if network is None:
             raise ValueError("network is required.")
@@ -116,6 +118,8 @@ class ProjectLifecycleService:
         self._presentation_collection_snapshot_provider = presentation_collection_snapshot_provider
         self._protection_snapshot_provider = protection_snapshot_provider
         self._protection_saved_snapshot: ProtectionProjectConfigurationSnapshot | None = None
+        self._drawing_register_snapshot_provider = drawing_register_snapshot_provider
+        self._drawing_register_saved_snapshot: DrawingRegisterSnapshot | None = None
         self._post_network_activator: Callable[[ProjectContext | None, LoadedProject | None, Any, int], Callable[[], None] | None] | None = None
         self._post_network_activation_mode = POST_NETWORK_ACTIVATION_READ_ONLY_AUDIT
         self._activation_generation = 1 if context is not None else 0
@@ -374,6 +378,26 @@ class ProjectLifecycleService:
         presentation, collection = self._presentation_for_loaded(loaded)
         return self._activate_candidate(loaded.context, loaded, loaded.network, presentation, presentation_collection=collection)
 
+    def configure_drawing_register_snapshot_provider(
+        self, provider: Callable[[str, int], DrawingRegisterSnapshot] | None
+    ) -> None:
+        if provider is not None and not callable(provider):
+            raise TypeError("drawing register snapshot provider must be callable or None.")
+        self._drawing_register_snapshot_provider = provider
+        self._drawing_register_saved_snapshot = None
+
+    @property
+    def drawing_register_dirty(self) -> bool:
+        if self._drawing_register_snapshot_provider is None or self._context is None:
+            return False
+        try:
+            current = self._drawing_register_snapshot_provider(
+                self._context.project_id, self._activation_generation
+            )
+        except Exception:
+            return True
+        return current != self._drawing_register_saved_snapshot
+
     def save_project(self, path: str | Path | None = None) -> ProjectContext:
         context = self._require_context()
         starting_generation = self._activation_generation
@@ -411,6 +435,16 @@ class ProjectLifecycleService:
             # mutable values and the live presentation document.
             presentation_data = deepcopy(dict(presentation_data))
 
+        drawing_register_snapshot = None
+        if self._drawing_register_snapshot_provider is not None:
+            drawing_register_snapshot = self._drawing_register_snapshot_provider(
+                context.project_id, starting_generation
+            )
+            if not isinstance(drawing_register_snapshot, DrawingRegisterSnapshot):
+                raise TypeError("Drawing Register snapshot provider must return DrawingRegisterSnapshot.")
+            if drawing_register_snapshot.project_id != context.project_id:
+                raise ValueError("Drawing Register snapshot belongs to a different project.")
+
         protection_snapshot = None
         if self._protection_snapshot_provider is not None:
             protection_snapshot = self._protection_snapshot_provider(context.project_id, starting_generation)
@@ -426,8 +460,12 @@ class ProjectLifecycleService:
             target,
             deepcopy(collection_data),
         )
-        if self._protection_snapshot_provider is not None:
+        if self._protection_snapshot_provider is not None and self._drawing_register_snapshot_provider is not None:
+            self._saver(*saver_arguments, protection_snapshot, drawing_register_snapshot)
+        elif self._protection_snapshot_provider is not None:
             self._saver(*saver_arguments, protection_snapshot)
+        elif self._drawing_register_snapshot_provider is not None:
+            self._saver(*saver_arguments, None, drawing_register_snapshot)
         else:
             self._saver(*saver_arguments)
         # A saver/serializer may call back into Application and activate another
@@ -459,6 +497,16 @@ class ProjectLifecycleService:
             # activation that were written are still current after I/O.
             if comparison_succeeded and current_protection_snapshot == protection_snapshot:
                 self._protection_saved_snapshot = protection_snapshot
+        if self._drawing_register_snapshot_provider is not None:
+            try:
+                current_drawing_register = self._drawing_register_snapshot_provider(
+                    context.project_id, starting_generation
+                )
+            except Exception:
+                current_drawing_register = None
+            if current_drawing_register == drawing_register_snapshot:
+                self._drawing_register_saved_snapshot = drawing_register_snapshot
+
         if collection is not None:
             # A save only establishes a clean baseline for the exact collection
             # snapshot that was serialized. A document may have changed while
@@ -569,6 +617,7 @@ class ProjectLifecycleService:
         old_state = self._state
         old_rollback_error = self._rollback_error
         old_protection_saved_snapshot = self._protection_saved_snapshot
+        old_drawing_register_saved_snapshot = self._drawing_register_saved_snapshot
         next_generation = old_generation + 1
 
         rollback_stack: list[Callable[[], None]] = []
@@ -623,6 +672,10 @@ class ProjectLifecycleService:
             self._context = context
             self._activation_generation = next_generation
             self._protection_saved_snapshot = candidate_protection_snapshot
+            candidate_drawing_register = (
+                getattr(loaded, "drawing_register", None) if loaded is not None else None
+            )
+            self._drawing_register_saved_snapshot = candidate_drawing_register
             self._state = "ACTIVE" if context is not None else "NO_PROJECT"
             self._rollback_error = None
             return context if context is not None else previous_context
@@ -644,6 +697,7 @@ class ProjectLifecycleService:
             self._context = old_context
             self._activation_generation = old_generation
             self._protection_saved_snapshot = old_protection_saved_snapshot
+            self._drawing_register_saved_snapshot = old_drawing_register_saved_snapshot
 
             if rollback_errors:
                 self._state = "ROLLBACK_FAILED"
