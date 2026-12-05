@@ -6,7 +6,7 @@ from core.application.drawing_register import DrawingRegisterSnapshot, DrawingRe
 from core.application.project import ProjectContext
 from core.network import Network
 from core.persistence.project_package import project_path
-from core.persistence.project_persistence import ProjectPersistenceService
+from core.persistence.project_persistence import ProjectPersistenceError, ProjectPersistenceService
 
 
 def _register(project_id="project-1"):
@@ -58,7 +58,7 @@ def test_persistence_rejects_drawing_register_for_another_project(tmp_path):
     context = ProjectContext(project_id="project-1", name="Test Project", path=None)
 
     import pytest
-    with pytest.raises(Exception, match="Drawing Register project_id"):
+    with pytest.raises(ProjectPersistenceError, match="Drawing Register project_id"):
         service.save(
             context,
             Network(),
