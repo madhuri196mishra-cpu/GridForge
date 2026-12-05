@@ -251,7 +251,7 @@ class ODAFileConverterBackend:
                 "layer": layer_name, "height": text_height,
             }).set_placement((vertical + 2.0, cell_y - 3.2))
             cell_y -= 10.0
-        layout.page_setup(size=(width, height), margins=(0, 0, 0, 0), units="mm")
+        layout.page_setup(size=(width, height), margins=(0, 0, 0, 0))
 
     @staticmethod
     def _utf8_xdata_chunks(
