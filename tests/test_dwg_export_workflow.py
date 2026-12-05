@@ -135,3 +135,42 @@ def test_workflow_attaches_document_metadata_to_each_immutable_plan(tmp_path) ->
     assert len(captured) == 1
     assert captured[0].schema_version == 2
     assert captured[0].document_metadata == metadata
+
+
+
+def test_workflow_compensates_published_files_when_register_commit_fails(tmp_path) -> None:
+    workflow = DWGExportWorkflow(lambda kind, _profile: _plan(kind), _export)
+
+    def fail_register_commit(results) -> None:
+        assert len(results) == 1
+        assert results[0].destination.is_file()
+        raise RuntimeError("Drawing Register command rejected")
+
+    with pytest.raises(RuntimeError, match="Drawing Register command rejected"):
+        workflow.execute(
+            drawing_types=("sld",),
+            symbol_profile="ansi_ieee",
+            output_directory=tmp_path,
+            file_stem="plant_A",
+            on_published=fail_register_commit,
+        )
+
+    assert not (tmp_path / "plant_A_SLD.dwg").exists()
+    assert not list(tmp_path.glob(".gridforge-dwg-*"))
+
+
+def test_workflow_commits_register_callback_only_after_all_files_publish(tmp_path) -> None:
+    workflow = DWGExportWorkflow(lambda kind, _profile: _plan(kind), _export)
+    committed = []
+
+    results = workflow.execute(
+        drawing_types=("sld", "control"),
+        symbol_profile="ansi_ieee",
+        output_directory=tmp_path,
+        file_stem="plant_A",
+        on_published=lambda published: committed.extend(published),
+    )
+
+    assert len(committed) == 2
+    assert all(item.destination.is_file() for item in committed)
+    assert tuple(committed) == results
