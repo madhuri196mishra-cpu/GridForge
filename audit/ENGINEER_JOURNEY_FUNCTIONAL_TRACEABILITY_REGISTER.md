@@ -2,7 +2,9 @@
 
 **Tracking issue:** [#254 — End-to-end industrial electrical project workflow and functional traceability audit](https://github.com/madhuri196mishra-cpu/GridForge/issues/254)  
 **Umbrella audit:** [#79 — Architectural & Practical Gaps](https://github.com/madhuri196mishra-cpu/GridForge/issues/79)  
-**Repository / branch:** `madhuri196mishra-cpu/GridForge` / `main`  
+**Authoritative source repository / branch:** `SubhenduMishra29/GridForge` / `main`  
+**Working register repository / branch:** `madhuri196mishra-cpu/GridForge` / `main` (subordinate implementation workspace; not an authority over master)  
+**Master baseline checked:** `fb20972924b0584bd4894892d9d3f56c7372ef3b` (2026-12-05)  
 **Register opened:** 2026-12-05  
 **Audit mode:** Static source inspection and cross-boundary tracing first  
 **Production changes:** None authorised  
@@ -252,3 +254,13 @@ These are known candidate links from the current issue register and recent audit
 - Runtime, numerical, GUI, performance and launch readiness remain **UNVERIFIED** until separately authorised and evidenced.
 
 The complete engineer journey can be declared source-audited only after EJ-01 through EJ-15 and all cross-stage handoffs have been traced, existing issues reconciled, and an explicit gap/readiness summary has been recorded.
+
+## 9. Repository authority and synchronization boundary — 2026-12-05
+
+- The authoritative source of truth is `SubhenduMishra29/GridForge:main`.
+- This file and tracking issue #254 remain a subordinate working audit artifact in `madhuri196mishra-cpu/GridForge`; findings must be checked against the current master before they are accepted as current.
+- Master governance/acceptance anchors include [root #1427](https://github.com/SubhenduMishra29/GridForge/issues/1427) (GridForge vs ETAP vs Extended Scope), [root #1498](https://github.com/SubhenduMishra29/GridForge/issues/1498) (GUI operator workflow acceptance), and [root #1496](https://github.com/SubhenduMishra29/GridForge/issues/1496) (launch readiness gate).
+- Current checked heads: master `fb20972924b0584bd4894892d9d3f56c7372ef3b`; implementation fork `bb5f0e6283bcae2d862267a772b5687bb32491d3`; existing synchronization PR #231 head `03d742cbfcf559713cf0e73cd856b42699b76e6f`.
+- The current master and fork histories are diverged. The master contains 150 commits beyond the root baseline recorded in PR #231; the direct fork-main-to-master compare is 596 commits ahead / 516 behind and reports 263 changed files. PR #231 itself is 470 commits ahead / 3 behind the current fork main.
+- These changes overlap high-risk Core, Application, persistence, analysis, protection, SLD and UI paths. No fast-forward, force update, wholesale copy or broad merge is approved. Keep PR #231 OPEN and DRAFT until a path-by-path semantic reconciliation preserves fork-only dynamics, instrumentation, measurement-source, transformer telemetry and plugin work.
+- The connected GitHub access is read-only on master and write-enabled on the implementation fork. No direct write to master is claimed. Until permissions/workflow allow a reviewed integration, continue source audits against master and keep this file clearly subordinate.
