@@ -11,6 +11,8 @@ from typing import Any
 
 from ui.core.action_definition import ActionDefinition
 from ui.core.action_router import UIActionRouter
+from ui.core.qt import QWidget
+from ui.plugins.dwg_export_dialog import DWGExportDialog, DWGExportRequest
 
 
 DWG_EXPORT_ACTION_ID = "tool.dwg_export.open"
@@ -49,4 +51,24 @@ def register_dwg_export_action(
     return DWG_EXPORT_ACTION_ID
 
 
-__all__ = ["DWG_EXPORT_ACTION_ID", "register_dwg_export_action"]
+def create_dwg_export_dialog_handler(
+    on_export: Callable[[DWGExportRequest], Any],
+    *,
+    parent: QWidget | None = None,
+) -> Callable[[], Any]:
+    """Create the menu callback around a composition-injected export workflow."""
+    if not callable(on_export):
+        raise TypeError("on_export must be callable")
+
+    def open_dialog() -> Any:
+        dialog = DWGExportDialog(on_export, parent=parent)
+        return dialog.exec()
+
+    return open_dialog
+
+
+__all__ = [
+    "DWG_EXPORT_ACTION_ID",
+    "create_dwg_export_dialog_handler",
+    "register_dwg_export_action",
+]
