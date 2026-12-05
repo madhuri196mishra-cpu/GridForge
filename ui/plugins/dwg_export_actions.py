@@ -96,10 +96,22 @@ def create_dwg_export_workflow_handler(
     return create_dwg_export_dialog_handler(on_export, parent=parent)
 
 
+def register_dwg_export_workflow_action(
+    router: UIActionRouter,
+    workflow: Any,
+    *,
+    parent: QWidget | None = None,
+) -> str:
+    """Register the menu action and bind it to the configured export workflow."""
+    handler = create_dwg_export_workflow_handler(workflow, parent=parent)
+    return register_dwg_export_action(router, handler)
+
+
 __all__ = [
     "DWG_EXPORT_ACTION_ID",
     "create_dwg_export_dialog_handler",
     "create_dwg_export_workflow_handler",
     "execute_dwg_export_request",
     "register_dwg_export_action",
+    "register_dwg_export_workflow_action",
 ]
