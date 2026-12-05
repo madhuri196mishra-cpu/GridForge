@@ -13,6 +13,7 @@ from .drawing_plan import (
 )
 from .service import DWGExportService, ExportResult
 from .source_snapshot import ApplicationDrawingSnapshot, DrawingPlanFactory
+from .application_adapter import ApplicationDrawingSnapshotAdapter
 from .validation import DrawingPlanValidationError, validate_drawing_plan
 from .coordinate_transform import SLDCoordinateTransform
 from .control_coordinate_transform import ControlCoordinateTransform
@@ -27,6 +28,7 @@ __all__ = [
     "DWGExportService",
     "ExportResult",
     "ApplicationDrawingSnapshot",
+    "ApplicationDrawingSnapshotAdapter",
     "DrawingPlanFactory",
     "DrawingPlanValidationError",
     "validate_drawing_plan",
