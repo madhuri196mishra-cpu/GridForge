@@ -1,6 +1,6 @@
 """Optional GridForge engineering plugin for backend-neutral DWG export."""
 from .drawing_plan import (
-    DrawingEntity, DrawingPlan, SymbolProfile,
+    DrawingDocumentMetadata, DrawingEntity, DrawingPlan, SymbolProfile,
     drawing_plan_to_dict, serialize_drawing_plan,
 )
 from .service import DWGExportService, ExportResult
