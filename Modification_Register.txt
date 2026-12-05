@@ -12374,3 +12374,56 @@ Verification boundary:
   was performed in this pass.
 - No CI workflow was changed or run.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — DWG Export Upstream Alignment Foundation
+Date: 2026-12-05
+Repository: madhuri196mishra-cpu/GridForge
+Branch: feature/dwg-export-upstream-aligned
+Upstream baseline: SubhenduMishra29/GridForge main @ 949968cd6e0b9d8e9812a0123abc198872de324b
+Related preserved work: PR #19 / feature/dwg-export-foundation
+
+Changes:
+- Created a separate integration branch from the exact authoritative
+  upstream main commit above. The existing DWG PR #19 branch and its
+  history were not rebased, reset, retargeted, or modified.
+- Ported backend-neutral immutable DrawingPlan / DrawingEntity /
+  DrawingDocumentMetadata DTOs, deterministic serialization, reviewed
+  SLD and Control coordinate transforms, plan validation, export service
+  contracts, detached source snapshot DTOs, and the plan factory.
+- Added an Application read-model snapshot adapter that consumes
+  Application.read_network() and emits detached DrawingEntity snapshots
+  through a caller-supplied builder. It checks project identity, project
+  activation generation, and Application revision around capture.
+- Kept UI, Qt, Core mutation, project lifecycle persistence, and Drawing
+  Register integration out of the plugin package foundation.
+- Kept the package exports limited to the portable domain and adapter
+  primitives. No duplicate plugin host or Application authority was added.
+
+Upstream contract findings:
+- The authoritative Application currently exposes read_network() and
+  read_control(), project_lifecycle, and revision. The Application read
+  facade is the intended source boundary for electrical data.
+- The root repository does not currently contain the fork's
+  core/application/drawing_register.py, nor the fork's
+  core/application/sld_export_snapshot.py or
+  ui/canvas/sld_export_snapshot_adapter.py.
+- The authoritative SLDDocument and SLDModel are UI/document presentation
+  state. A production SLD export adapter must therefore be composed at
+  the UI/presentation boundary and must not make that document the
+  electrical engineering authority.
+- Control export still requires a reviewed, immutable layout projection;
+  read_control() alone does not prove drawing geometry or placement.
+
+Verification boundary:
+- The integration branch was compared against its upstream baseline:
+  9 commits ahead, 0 behind at this checkpoint.
+- Source files were committed through the GitHub contents API and are
+  present on the integration branch. No local import, syntax, test, CI,
+  CAD/ODA, AutoCAD, Qt, or GUI execution was performed.
+- The adapter's use of root Application contracts was source-inspected;
+  runtime acceptance remains outstanding.
+- PR #19 remains OPEN and DRAFT. No PR was created against root and no
+  changes were made to authoritative root main.
+======================================================================
