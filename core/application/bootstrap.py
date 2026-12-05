@@ -961,6 +961,9 @@ def create_application(
         if loaded is not None:
             if loaded.context.project_id != context.project_id:
                 raise ValueError("Loaded ProjectContext does not match the candidate project.")
+            drawing_register = getattr(loaded, "drawing_register", None)
+            if drawing_register is not None and drawing_register.project_id != context.project_id:
+                raise ValueError("Drawing Register project_id does not match the candidate project.")
             for association in loaded.dynamic_models:
                 if association.project_id != context.project_id:
                     raise ValueError(
