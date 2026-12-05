@@ -33,3 +33,40 @@ def test_dwg_export_action_rejects_invalid_dependencies() -> None:
         register_dwg_export_action(object(), lambda: None)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         register_dwg_export_action(router, None)  # type: ignore[arg-type]
+
+
+def test_dwg_export_request_validates_separate_outputs(tmp_path) -> None:
+    from ui.plugins.dwg_export_dialog import DWGExportRequest
+
+    request = DWGExportRequest(
+        drawing_types=("control", "sld"),
+        symbol_profile="ansi_ieee",
+        output_directory=tmp_path,
+        file_stem="plant_A",
+    )
+    assert request.drawing_types == ("sld", "control")
+    assert request.output_directory == tmp_path
+
+
+def test_dwg_export_request_rejects_unsupported_protection_output(tmp_path) -> None:
+    from ui.plugins.dwg_export_dialog import DWGExportRequest
+
+    with pytest.raises(ValueError, match="Select SLD, Control"):
+        DWGExportRequest(
+            drawing_types=("protection",),
+            symbol_profile="ansi_ieee",
+            output_directory=tmp_path,
+            file_stem="plant_A",
+        )
+
+
+def test_dwg_export_request_rejects_invalid_directory(tmp_path) -> None:
+    from ui.plugins.dwg_export_dialog import DWGExportRequest
+
+    with pytest.raises(ValueError, match="output directory"):
+        DWGExportRequest(
+            drawing_types=("sld",),
+            symbol_profile="ansi_ieee",
+            output_directory=tmp_path / "missing",
+            file_stem="plant_A",
+        )
