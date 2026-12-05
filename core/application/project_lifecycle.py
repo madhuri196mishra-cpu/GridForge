@@ -675,6 +675,8 @@ class ProjectLifecycleService:
             candidate_drawing_register = (
                 getattr(loaded, "drawing_register", None) if loaded is not None else None
             )
+            if candidate_drawing_register is None and context is not None:
+                candidate_drawing_register = DrawingRegisterSnapshot(project_id=context.project_id)
             self._drawing_register_saved_snapshot = candidate_drawing_register
             self._state = "ACTIVE" if context is not None else "NO_PROJECT"
             self._rollback_error = None
