@@ -54,13 +54,14 @@ def create_dwg_export_dialog_handler(
     on_export: Callable[[DWGExportRequest], Any],
     *,
     parent: QWidget | None = None,
+    application: object | None = None,
 ) -> Callable[[], Any]:
-    """Create the menu callback around a composition-injected export workflow."""
+    """Create the menu callback around the Application-backed Drawing Manager."""
     if not callable(on_export):
         raise TypeError("on_export must be callable")
 
     def open_dialog() -> Any:
-        dialog = DWGExportDialog(on_export, parent=parent)
+        dialog = DWGExportDialog(on_export, application=application, parent=parent)
         return dialog.exec()
 
     return open_dialog
@@ -78,6 +79,7 @@ def execute_dwg_export_request(workflow: Any, request: DWGExportRequest) -> Any:
         symbol_profile=request.symbol_profile,
         output_directory=request.output_directory,
         file_stem=request.file_stem,
+        document_metadata=request.document_metadata,
     )
 
 
@@ -85,15 +87,16 @@ def create_dwg_export_workflow_handler(
     workflow: Any,
     *,
     parent: QWidget | None = None,
+    application: object | None = None,
 ) -> Callable[[], Any]:
-    """Bind the plugin workflow to the request dialog for UI composition."""
+    """Bind the plugin workflow and active Application to the Drawing Manager."""
     if not callable(getattr(workflow, "execute", None)):
         raise TypeError("workflow must expose execute()")
 
     def on_export(request: DWGExportRequest) -> Any:
         return execute_dwg_export_request(workflow, request)
 
-    return create_dwg_export_dialog_handler(on_export, parent=parent)
+    return create_dwg_export_dialog_handler(on_export, parent=parent, application=application)
 
 
 def register_dwg_export_workflow_action(
@@ -101,9 +104,10 @@ def register_dwg_export_workflow_action(
     workflow: Any,
     *,
     parent: QWidget | None = None,
+    application: object | None = None,
 ) -> str:
-    """Register the menu action and bind it to the configured export workflow."""
-    handler = create_dwg_export_workflow_handler(workflow, parent=parent)
+    """Register the menu action and bind it to the active Application project."""
+    handler = create_dwg_export_workflow_handler(workflow, parent=parent, application=application)
     return register_dwg_export_action(router, handler)
 
 
