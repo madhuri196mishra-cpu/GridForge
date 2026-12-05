@@ -46,6 +46,33 @@ def _plain_json(value: Any) -> Any:
 
 
 @dataclass(frozen=True, slots=True)
+class DrawingDocumentMetadata:
+    """Immutable document identity and title-block inputs captured for one drawing."""
+
+    project_name: str
+    project_id: str
+    drawing_number: str
+    title: str
+    discipline: str = "Electrical"
+    revision: str = "A"
+    status: str = "Preliminary"
+    sheet_size: str = "A3"
+    scale: str = "NTS"
+
+    def __post_init__(self) -> None:
+        for name in ("project_name", "project_id", "drawing_number", "title",
+                     "discipline", "revision", "status", "sheet_size", "scale"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+            object.__setattr__(self, name, value.strip())
+        if self.status not in {"Preliminary", "For Review", "Approved", "As Built"}:
+            raise ValueError("Unsupported drawing issue status")
+        if self.sheet_size not in {"A0", "A1", "A2", "A3", "A4"}:
+            raise ValueError("Unsupported drawing sheet size")
+
+
+@dataclass(frozen=True, slots=True)
 class DrawingEntity:
     """One CAD-neutral primitive with a stable GridForge identity."""
     entity_id: str
@@ -82,6 +109,7 @@ class DrawingPlan:
     source_kind: str | None = None
     source_id: str | None = None
     source_document_id: str | None = None
+    document_metadata: DrawingDocumentMetadata | None = None
 
     def __post_init__(self) -> None:
         for name in ("project_id", "export_id", "source_revision", "units", "coordinate_system"):
@@ -105,8 +133,15 @@ class DrawingPlan:
                 raise ValueError("Control export plans require source_id as the program identity")
             if self.source_document_id is not None:
                 raise ValueError("Control export plans must not carry an SLD document identity")
-        if isinstance(self.schema_version, bool) or not isinstance(self.schema_version, int) or self.schema_version != 1:
-            raise ValueError("schema_version must be the supported integer 1")
+        if isinstance(self.schema_version, bool) or not isinstance(self.schema_version, int) or self.schema_version not in {1, 2}:
+            raise ValueError("schema_version must be 1 or 2")
+        if self.document_metadata is not None:
+            if not isinstance(self.document_metadata, DrawingDocumentMetadata):
+                raise TypeError("document_metadata must be DrawingDocumentMetadata")
+            if self.document_metadata.project_id != self.project_id:
+                raise ValueError("drawing metadata project_id must match the drawing plan")
+            if self.schema_version < 2:
+                raise ValueError("document metadata requires drawing plan schema_version 2")
         if not isinstance(self.symbol_profile, SymbolProfile):
             try:
                 object.__setattr__(self, "symbol_profile", SymbolProfile(self.symbol_profile))
@@ -147,6 +182,19 @@ def drawing_plan_to_dict(plan: DrawingPlan) -> dict[str, Any]:
         "source_kind": plan.source_kind,
         "source_id": plan.source_id,
         "source_document_id": plan.source_document_id,
+        "document_metadata": (
+            {
+                "project_name": plan.document_metadata.project_name,
+                "project_id": plan.document_metadata.project_id,
+                "drawing_number": plan.document_metadata.drawing_number,
+                "title": plan.document_metadata.title,
+                "discipline": plan.document_metadata.discipline,
+                "revision": plan.document_metadata.revision,
+                "status": plan.document_metadata.status,
+                "sheet_size": plan.document_metadata.sheet_size,
+                "scale": plan.document_metadata.scale,
+            } if plan.document_metadata is not None else None
+        ),
         "symbol_profile": plan.symbol_profile.value,
         "drawing_types": list(plan.drawing_types),
         "coordinate_system": plan.coordinate_system,
@@ -176,6 +224,6 @@ def serialize_drawing_plan(plan: DrawingPlan) -> str:
 
 
 __all__ = [
-    "DrawingEntity", "DrawingPlan", "SymbolProfile",
+    "DrawingDocumentMetadata", "DrawingEntity", "DrawingPlan", "SymbolProfile",
     "drawing_plan_to_dict", "serialize_drawing_plan",
 ]
