@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from plugins.dwg_export.drawing_plan import DrawingPlan, SymbolProfile
+from plugins.dwg_export.service import ExportResult
+from plugins.dwg_export.workflow import DWGExportWorkflow
+
+
+def _plan(kind: str, revision: str = "r7") -> DrawingPlan:
+    return DrawingPlan(
+        project_id="plant-project",
+        export_id=f"export-{kind}",
+        source_revision=revision,
+        symbol_profile=SymbolProfile.ANSI_IEEE,
+        drawing_types=(kind,),
+        entities=(),
+    )
+
+
+def _export(plan: DrawingPlan, destination: Path) -> ExportResult:
+    destination.write_bytes(b"ACAD-DWG-placeholder")
+    return ExportResult(
+        destination=destination,
+        format="dwg",
+        entity_count=len(plan.entities),
+        backend_id="test-backend",
+        project_id=plan.project_id,
+        source_revision=plan.source_revision,
+        source_kind=plan.source_kind,
+        source_id=plan.source_id,
+        source_document_id=plan.source_document_id,
+    )
+
+
+def test_workflow_publishes_separate_drawings_after_both_are_staged(tmp_path) -> None:
+    workflow = DWGExportWorkflow(lambda kind, _profile: _plan(kind), _export)
+
+    results = workflow.execute(
+        drawing_types=("control", "sld"),
+        symbol_profile="ansi_ieee",
+        output_directory=tmp_path,
+        file_stem="plant_A",
+    )
+
+    assert [item.destination.name for item in results] == [
+        "plant_A_SLD.dwg", "plant_A_CONTROL.dwg"
+    ]
+    assert all(item.destination.is_file() for item in results)
+    assert not list(tmp_path.glob(".gridforge-dwg-*"))
+
+
+def test_workflow_refuses_mixed_project_revisions(tmp_path) -> None:
+    workflow = DWGExportWorkflow(
+        lambda kind, _profile: _plan(kind, "r7" if kind == "sld" else "r8"),
+        _export,
+    )
+
+    with pytest.raises(RuntimeError, match="one project and revision"):
+        workflow.execute(
+            drawing_types=("sld", "control"),
+            symbol_profile="ansi_ieee",
+            output_directory=tmp_path,
+            file_stem="plant_A",
+        )
+    assert not list(tmp_path.glob("*.dwg"))
+
+
+def test_workflow_does_not_overwrite_existing_output(tmp_path) -> None:
+    existing = tmp_path / "plant_A_SLD.dwg"
+    existing.write_bytes(b"keep")
+    workflow = DWGExportWorkflow(lambda kind, _profile: _plan(kind), _export)
+
+    with pytest.raises(FileExistsError):
+        workflow.execute(
+            drawing_types=("sld",),
+            symbol_profile="ansi_ieee",
+            output_directory=tmp_path,
+            file_stem="plant_A",
+        )
+    assert existing.read_bytes() == b"keep"
+
+
+def test_workflow_rolls_back_if_later_staged_export_fails(tmp_path) -> None:
+    calls = 0
+
+    def exporter(plan: DrawingPlan, destination: Path) -> ExportResult:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("backend failure")
+        return _export(plan, destination)
+
+    workflow = DWGExportWorkflow(lambda kind, _profile: _plan(kind), exporter)
+    with pytest.raises(RuntimeError, match="backend failure"):
+        workflow.execute(
+            drawing_types=("sld", "control"),
+            symbol_profile="ansi_ieee",
+            output_directory=tmp_path,
+            file_stem="plant_A",
+        )
+    assert not list(tmp_path.glob("*.dwg"))
+    assert not list(tmp_path.glob(".gridforge-dwg-*"))
