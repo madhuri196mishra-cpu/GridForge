@@ -214,11 +214,18 @@ class DWGExportDialog(QDialog):
                 sheet_size=metadata.sheet_size,
                 scale=metadata.scale,
             )
-            if existing is not None and existing.drawing_type != drawing_type:
-                raise ValueError(
-                    f"Drawing number {metadata.drawing_number!r} is already assigned "
-                    f"to {existing.drawing_type}; drawing numbers are project-unique."
-                )
+            if existing is not None:
+                if existing.drawing_type != drawing_type:
+                    raise ValueError(
+                        f"Drawing number {metadata.drawing_number!r} is already assigned "
+                        f"to {existing.drawing_type}; drawing numbers are project-unique."
+                    )
+                if metadata.revision.casefold() in {
+                    item.revision.casefold() for item in existing.revisions
+                }:
+                    raise ValueError(
+                        f"Revision {metadata.revision!r} already exists for this drawing."
+                    )
             request = DWGExportRequest(
                 drawing_types=selected_types,
                 symbol_profile=str(self._profile.currentData()),
