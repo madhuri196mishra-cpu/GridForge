@@ -67,8 +67,93 @@ def create_dwg_export_dialog_handler(
     return open_dialog
 
 
-def execute_dwg_export_request(workflow: Any, request: DWGExportRequest) -> Any:
-    """Translate the presentation request into the plugin workflow contract."""
+def _drawing_register_commit(application: object, request: DWGExportRequest) -> Callable[[tuple[Any, ...]], None]:
+    """Prepare a guarded Application mutation to run inside file publication."""
+    from core.application.drawing_register import DrawingRevision
+
+    metadata = request.document_metadata
+    if metadata is None:
+        raise ValueError("Project-linked Drawing Manager metadata is required.")
+    register = getattr(application, "drawing_register", None)
+    if register is None or register.project_id != metadata.project_id:
+        raise RuntimeError("The active project's Drawing Register is unavailable or out of scope.")
+
+    drawing_type = "SLD" if request.drawing_types[0] == "sld" else "CONTROL"
+    normalized_number = " ".join(metadata.drawing_number.split()).casefold()
+    existing = next(
+        (item for item in register.records
+         if " ".join(item.drawing_number.split()).casefold() == normalized_number),
+        None,
+    )
+    register_status = {
+        "Preliminary": "DRAFT",
+        "For Review": "FOR_REVIEW",
+        "Approved": "ISSUED",
+        "As Built": "ISSUED",
+    }[metadata.status]
+    revision = DrawingRevision(
+        revision=metadata.revision,
+        title=metadata.title,
+        discipline=metadata.discipline,
+        status=register_status,
+        sheet_size=metadata.sheet_size,
+        scale=metadata.scale,
+    )
+
+    def commit(_published_results: tuple[Any, ...]) -> None:
+        # Re-read immediately before the command to catch a concurrent edit
+        # made while the CAD backend was staging and publishing the files.
+        current = getattr(application, "drawing_register", None)
+        if current is None or current.project_id != metadata.project_id:
+            raise RuntimeError("The active project's Drawing Register changed during export.")
+        current_existing = next(
+            (item for item in current.records
+             if " ".join(item.drawing_number.split()).casefold() == normalized_number),
+            None,
+        )
+        if current_existing is not None:
+            if current_existing.drawing_type != drawing_type:
+                raise ValueError(
+                    f"Drawing number {metadata.drawing_number!r} is already assigned "
+                    f"to {current_existing.drawing_type}; drawing numbers are project-unique."
+                )
+            if metadata.revision.casefold() in {
+                item.revision.casefold() for item in current_existing.revisions
+            }:
+                raise ValueError(
+                    f"Revision {metadata.revision!r} already exists for this drawing."
+                )
+            application.append_drawing_revision(current_existing.drawing_id, revision)
+        else:
+            application.create_drawing_record(
+                drawing_id=str(__import__("uuid").uuid4()),
+                drawing_type=drawing_type,
+                drawing_number=metadata.drawing_number,
+                initial_revision=revision,
+            )
+
+    # Fail before expensive CAD staging for known conflicts. The callback
+    # repeats the check after publication to close the staging-time race.
+    if existing is not None:
+        if existing.drawing_type != drawing_type:
+            raise ValueError(
+                f"Drawing number {metadata.drawing_number!r} is already assigned "
+                f"to {existing.drawing_type}; drawing numbers are project-unique."
+            )
+        if metadata.revision.casefold() in {
+            item.revision.casefold() for item in existing.revisions
+        }:
+            raise ValueError(f"Revision {metadata.revision!r} already exists for this drawing.")
+    return commit
+
+
+def execute_dwg_export_request(
+    workflow: Any,
+    request: DWGExportRequest,
+    *,
+    application: object | None = None,
+) -> Any:
+    """Export files and commit their Drawing Register record as one compensated operation."""
     if not isinstance(request, DWGExportRequest):
         raise TypeError("request must be a DWGExportRequest")
     execute = getattr(workflow, "execute", None)
@@ -82,6 +167,10 @@ def execute_dwg_export_request(workflow: Any, request: DWGExportRequest) -> Any:
     }
     if request.document_metadata is not None:
         arguments["document_metadata"] = request.document_metadata
+    if request.document_metadata is not None:
+        if application is None:
+            raise RuntimeError("The active Application is required to commit the Drawing Register.")
+        arguments["on_published"] = _drawing_register_commit(application, request)
     return execute(**arguments)
 
 
@@ -96,7 +185,7 @@ def create_dwg_export_workflow_handler(
         raise TypeError("workflow must expose execute()")
 
     def on_export(request: DWGExportRequest) -> Any:
-        return execute_dwg_export_request(workflow, request)
+        return execute_dwg_export_request(workflow, request, application=application)
 
     return create_dwg_export_dialog_handler(on_export, parent=parent, application=application)
 
