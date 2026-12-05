@@ -3372,3 +3372,32 @@ Tracking: PR #19 — Add optional DWG export plugin foundation
   Drawing Register command; UI remains a presentation/action boundary.
 - Verification: source fetch-back only. Tests, GUI, startup, ODA conversion,
   AutoCAD interoperability and CI have not been executed.
+
+
+======================================================================
+GRIDFORGE V2 — DURABLE DWG EXPORT RECOVERY JOURNAL
+Date: 5 December 2026
+Tracking: PR #19 — Add optional DWG export plugin foundation
+
+- Added a versioned, per-export JSON journal beside the output directory.
+  It records project/export identity, source revision, staging location,
+  expected output names, sizes, SHA-256 digests and publication progress.
+- Journal updates use temporary-file replacement, file flush/fsync and
+  POSIX directory fsync where supported before the workflow advances.
+- Journal states cover PREPARED, FILES_PUBLISHED, REGISTER_COMMITTED,
+  COMPLETE and RECOVERY_REQUIRED. The workflow records progress after
+  each published drawing and after the Application callback.
+- A later export refuses to proceed when an incomplete, corrupt or
+  unsupported journal is present; it never guesses whether a drawing is
+  safe to delete or overwrite.
+- Failed register commit still compensates its reserved outputs. If
+  compensation is incomplete, a RECOVERY_REQUIRED journal is retained
+  with the paths and errors for explicit reconciliation.
+- Added tests for completed journal contents, pending-journal blocking,
+  and corrupt-journal fail-closed behavior.
+- Limitation: restart-time reconciliation/resume against the active
+  Application Drawing Register and automatic startup discovery are not
+  yet implemented. This journal provides durable evidence and prevents
+  blind subsequent exports; it is not claimed as full automatic recovery.
+- Verification: GitHub source fetch-back only. Tests have not been run;
+  no runtime, GUI, startup, ODA, AutoCAD or CI validation is claimed.
