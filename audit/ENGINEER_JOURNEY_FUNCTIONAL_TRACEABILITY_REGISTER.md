@@ -1,0 +1,173 @@
+# GridForge Engineer Journey — Functional Traceability Register
+
+**Tracking issue:** [#254 — End-to-end industrial electrical project workflow and functional traceability audit](https://github.com/madhuri196mishra-cpu/GridForge/issues/254)  
+**Umbrella audit:** [#79 — Architectural & Practical Gaps](https://github.com/madhuri196mishra-cpu/GridForge/issues/79)  
+**Repository / branch:** `madhuri196mishra-cpu/GridForge` / `main`  
+**Register opened:** 2026-12-05  
+**Audit mode:** Static source inspection and cross-boundary tracing first  
+**Production changes:** None authorised  
+**Runtime / GUI / tests / simulations / CI:** Not performed as part of this audit  
+**Overall status:** BASELINE FORMALISED — JOURNEY SOURCE AUDIT PENDING
+
+---
+
+## 1. Purpose
+
+This register defines the complete workflow an electrical engineer should be able to perform in GridForge, from creating a project through electrical network construction, SLD authoring, equipment configuration, protection and control engineering, studies, persistence and deliverables.
+
+It is a journey-level functional traceability register. It must not be treated as proof that the listed capabilities are implemented or operational. Each stage will be traced from the user-visible entry point to the authoritative Application/Core behavior and back to the corresponding projection or result.
+
+The register complements, rather than replaces, `audit/MASTER_AUDIT_REGISTER.md`, existing issue records and the historical audit reports.
+
+## 2. Representative industrial electrical project
+
+Use one fictional, representative industrial distribution system consistently across the audit:
+
+- Utility supply / incoming incomer and metering.
+- Main medium-voltage switchgear, bus sections and bus coupler.
+- Power transformers supplying low-voltage switchboards.
+- LV feeders, cables, motors, static loads and reactive compensation.
+- Optional standby generator / alternate source and operating scenarios.
+- CTs, PTs/VTs, protective relays, breakers, fuses and protection zones.
+- Measurement channels, control signals, permissives, interlocks and trip relationships.
+- One or more SLD documents, study cases, reports and project revisions.
+
+This is a software audit fixture, not a specification for a particular plant. Do not introduce environmental/process engineering, fire detection or suppression, fire pumps, emergency shutdown, or general plant/facility management. Keep the scope electrical: power-system modelling, equipment, SLD, measurement, protection, control, supported studies and engineering deliverables.
+
+## 3. Status vocabulary
+
+| Status | Meaning |
+|---|---|
+| NOT AUDITED | No current-source trace has yet been completed for this journey stage. |
+| IMPLEMENTED — STATIC | The inspected source establishes the relevant path/contracts; runtime behavior remains unproven. |
+| PARTIAL | Some path exists, but a required user operation, handoff, validation or lifecycle behavior is incomplete. |
+| MISSING | No implementation path was found after a sufficiently scoped source search. |
+| ARCHITECTURE GAP | An implementation crosses or duplicates an ownership boundary or violates a frozen invariant. |
+| UNVERIFIED | Source suggests a capability, but the required caller-to-consumer or lifecycle proof is incomplete. |
+| RUNTIME VERIFIED | Reserved for separately authorised execution evidence; not available from static inspection. |
+
+Never use IMPLEMENTED as a synonym for launch-ready. Record source evidence and runtime evidence separately.
+
+## 4. End-to-end journey matrix
+
+All rows begin as **NOT AUDITED**. Existing issue references are candidate reconciliation links, not declarations that the linked issue fully covers or resolves the row.
+
+| ID | Engineer journey / intent | Required user experience and functional outcome | Trace boundary and evidence required | Candidate existing issues | Status |
+|---|---|---|---|---|---|
+| EJ-01 | Create a new project | Clear New/Open/Recent project entry; name, description, units, frequency, standards, base conventions and template; useful initial workspace; recoverable validation | MainWindow/menu/action → project command/service → Application project lifecycle → project identity/configuration → workspace and initial SLD projection | #79; project lifecycle and workspace issues to reconcile | NOT AUDITED |
+| EJ-02 | Save, close, reopen and revise project | Explicit save/dirty state; Save/Discard/Cancel; reopen without lost or duplicated engineering state; revision-aware changes | UI lifecycle → Application persistence/lifecycle → canonical package/schema/migration → rehydrated Core/Application state → rebuilt projections | #750 (fork #174); #245; #96; #79 | NOT AUDITED |
+| EJ-03 | Define system structure | Create voltage levels, buses, sources, bus sections, network areas and operating configurations; distinguish project organization from electrical topology | UI editor → immutable command → Application handler/service → Core network/topology and equipment identities → read models | #32; #237; #78 | NOT AUDITED |
+| EJ-04 | Find and place equipment | Searchable categorized library; drag/drop, search-insert and contextual insertion; stable equipment identity; useful preview and creation draft | Equipment Browser/ToolManager/CreationContext → CreationDefinition/Draft → Application prepare/execute → Core equipment/terminals → semantic event/projection | #252; #32; #156; #234 | NOT AUDITED |
+| EJ-05 | Configure equipment engineering data | Equipment-specific parameter sets, units, ranges, required fields, coupled constraints, validation, Apply/Revert, multi-selection behavior and clear impact feedback | Properties/engineering editors → parameter intent/command → Application validation/transaction → Core configuration → read model/inspector refresh | #249; #248; #32 | NOT AUDITED |
+| EJ-06 | Connect equipment and construct topology | Terminal-aware FROM/TO acquisition; compatible snapping; occupancy/cardinality; visible valid/invalid/unknown preflight; no visual-only false connections | Wire/connection tool → EndpointReference/command → Application validation and transaction → Core terminal relationship/topology → connection projection | #237; #104; #106; #156; #236 | NOT AUDITED |
+| EJ-07 | Generate and refine the SLD | Initial auto-layout; readable symbol/label placement; incremental layout that preserves existing layout; manual move/rotate/flip/align; obstacle-aware routing; multi-sheet support | Model/topology read model → SLD document/layout authoring → projection → renderer; presentation edits must not mutate electrical topology | #241; #235; #236; #234; #253; #247 | NOT AUDITED |
+| EJ-08 | Add instrumentation and measurements | Place CT/PT/VT/CVT and measurement points; preserve terminal roles and ratios/ratings; associate channels with explicit source identities; expose signal quality/provenance | Instrument editor → Application commands/services → Core instrument/measurement definitions → channel provisioning/registry → UI measurement projection | #32; #79; GF-PROT-042; #120 candidate | NOT AUDITED |
+| EJ-09 | Configure protection | Associate protected equipment, CT/PT channels, relays and breakers; set relay functions/settings; define zones, trip mappings and coordination; distinguish placed vs configured vs connected protection | Protection workspace/editor → Application protection services/commands → Core protection semantics/runtime composition → measurement/channel bindings → trip action/result projection | #79; #107; #111; #115; #123; GF-PROT-042 | NOT AUDITED |
+| EJ-10 | Build control and interlocking logic | Signal browser; graphical logic/function blocks; typed inputs/outputs; permissives, interlocks, trips and feedback; detect unresolved references and invalid cycles | Control editor → immutable intent/command → Application mapping/evaluation/dispatch lifecycle → Core control semantics → events/feedback/read models | #116; #122; #123; #79 | NOT AUDITED |
+| EJ-11 | Validate the engineering model | Persistent diagnostics with severity, source object, reason, navigation and correction path; distinguish blocking errors from warnings; readiness by domain and study | Validation entry point → Core/Application validation → aggregated diagnostic/read model → UI messages and object navigation | #237; #249; #32; #79 | NOT AUDITED |
+| EJ-12 | Prepare and run studies | Study case setup, scenario/scope selection, preflight, asynchronous execution where required, progress/cancel where supported, clear failure/retry and revision provenance | Study UI → Application StudyService/handler/preparation → detached authoritative inputs → solver → immutable result → result read model | #37; #46; #69; #47; #59; #243 | NOT AUDITED |
+| EJ-13 | Inspect, compare and interpret results | Result detail, engineering units, warnings, equipment cross-navigation, run comparison, export and stale-result/revision awareness | Result selection → Application read model/archive → result detail/comparison/export UI; preserve study execution identity and provenance | #239; #243; #244; #79 | NOT AUDITED |
+| EJ-14 | Produce engineering deliverables | SLD print/export; schedules and supported reports; consistent project/revision/study references; traceable output and clear export errors | Deliverable UI → Application report/export services → authoritative project/result snapshots → output generation and status | #243; #244; #79 | NOT AUDITED |
+| EJ-15 | Work efficiently across the application | Consistent navigation, contextual commands, command search, workspace persistence, keyboard/focus safety, progress/messages and plugin administration without breaking project context | MainWindow/navigation/Area→Editor→Region → workspace/action registry → Application capabilities → contextual UI projection | #247; #245; #246; #238; #240; #253 | NOT AUDITED |
+
+## 5. Mandatory trace template for each journey stage
+
+Each stage audit must fill the following evidence fields before assigning a final status:
+
+1. **Engineer intent:** exact operation the engineer is trying to complete.
+2. **Starting context:** project state, selected object(s), active workspace and prerequisites.
+3. **GUI entry point:** exact menu, toolbar, palette, contextual action, inspector or editor; discoverability and number of steps.
+4. **Interaction contract:** mouse/keyboard behavior, preview, snapping, selection, focus, disabled states and feedback.
+5. **Controller/tool path:** exact source files, classes and methods receiving the action.
+6. **Command/query contract:** immutable intent, command/query type and identity/payload semantics.
+7. **Application path:** handler/service, transaction, validation, lifecycle, undo/redo and failure behavior.
+8. **Core authority:** exact equipment/terminal/topology/measurement/protection/control/result owner; prove no duplicate authority.
+9. **Publication path:** semantic event, read model, projection, SLD document/layout or study-result consumer.
+10. **Persistence and revision:** save/load/migration, dirty state, revision and provenance effects.
+11. **Cross-stage handoff:** what subsequent journey step consumes the output and how identity is preserved.
+12. **Existing issue reconciliation:** link matching issue/PR; extend an existing issue rather than duplicate it.
+13. **Evidence boundary:** inspected files and methods; state explicitly whether only static evidence exists.
+14. **Disposition:** status vocabulary above, concrete gap and acceptance criteria.
+
+## 6. Cross-stage acceptance scenarios
+
+The audit must follow these scenarios across boundaries, not inspect each panel in isolation:
+
+### A. Project-to-SLD
+Create project → define voltage/system structure → place equipment → configure required data → connect terminals → complete/commit network → create SLD projection → save → close → reopen. Confirm stable IDs, topology, layout and engineering parameters remain consistent.
+
+### B. SLD-to-protection
+Select a feeder/transformer → add CT/PT and relay → associate measurement channels → configure protection functions/settings → define trip target/breaker relationship → validate protection zone → prepare and inspect a supported protection study. Confirm every handoff uses explicit canonical identities.
+
+### C. Protection/control-to-equipment behavior
+Create a control/interlock logic graph → bind typed signals from measurements and equipment states → validate references → evaluate/dispatch through Application-owned lifecycle → inspect resulting command/feedback semantics. Do not infer physical action or feedback from a diagram connection alone.
+
+### D. Model-to-study-to-report
+Complete a network → validate study readiness → prepare detached study inputs → execute a supported study → inspect warnings/results → compare runs where supported → generate a report → verify project/revision/study provenance.
+
+### E. Change, undo and recovery
+Modify equipment data/topology/layout → observe affected diagnostics and study validity → undo/redo supported engineering changes → save/reopen → confirm no stale projection, orphaned identity, lost layout or mixed revision.
+
+## 7. Smoothness and usability acceptance
+
+A journey is not smooth merely because an operation is technically possible. For each scenario assess:
+
+- Discoverability: can an engineer find the action without knowing internal class/module names?
+- Context: does the selected project/equipment remain clear when moving between workspaces?
+- Efficiency: avoid unnecessary screen changes, duplicate data entry and excessive clicks.
+- Feedback: show preview, validation, progress, success and actionable failure at the point of work.
+- Consistency: same action has consistent behavior from menu, toolbar, context menu and command search.
+- Recovery: undo/redo, cancel, Save/Discard/Cancel and failed-operation rollback behave coherently.
+- Responsiveness: identify likely blocking or refresh risks statically; runtime performance requires separately authorised execution.
+- Engineering integrity: visual appearance never substitutes for validated electrical state.
+- Accessibility: keyboard navigation, focus safety, shortcut discoverability and readable diagnostics.
+- Traceability: project, revision, study execution and exported report identities remain connected.
+
+## 8. Frozen architecture and product boundaries
+
+- **Core:** authoritative electrical truth — equipment, stable identity, terminals, topology, electrical quantities, measurements, protection/control semantics and engineering results. Core remains Qt-independent.
+- **Application:** project lifecycle, immutable commands, CommandManager, transactions, rollback, history, revisions, persistence coordination, validation orchestration, study/control/protection orchestration, semantic events and read models.
+- **UI:** project navigation, tools, editors, selection, SLD documents/layout, properties, diagnostics, study views and rendering. UI does not mutate Core directly.
+- **Plugins:** extend through declared public contracts and Application-owned composition; no competing topology/equipment authority.
+- **SLD:** authoring/presentation projection, not a second electrical database. Geometry, wire route and symbol location are not electrical connectivity.
+- **Required mutation path:** `UI → Controller/Tool → immutable Command → Application.execute() → CommandManager/transaction → Core → semantic event → read model/projection → UI`.
+
+Preserve Area → Editor → Region and `EngineeringEditorHost` / `SLDEditor`, as well as Save / Discard / Cancel semantics.
+
+## 9. Existing issue reconciliation index
+
+These are known candidate links from the current issue register and recent audits. Confirm current state and exact scope before relying on them:
+
+- Project creation/equipment contracts: [#32](https://github.com/madhuri196mishra-cpu/GridForge/issues/32)
+- Equipment browser/library: [#252](https://github.com/madhuri196mishra-cpu/GridForge/issues/252)
+- Equipment engineering parameter metadata/impact: [#249](https://github.com/madhuri196mishra-cpu/GridForge/issues/249)
+- Multi-selection inspector: [#248](https://github.com/madhuri196mishra-cpu/GridForge/issues/248)
+- Terminal compatibility preflight: [#237](https://github.com/madhuri196mishra-cpu/GridForge/issues/237)
+- Normal wire authoring/automatic routing: [#236](https://github.com/madhuri196mishra-cpu/GridForge/issues/236)
+- Route editing: [#235](https://github.com/madhuri196mishra-cpu/GridForge/issues/235)
+- Inline equipment replacement: [#156](https://github.com/madhuri196mishra-cpu/GridForge/issues/156)
+- SLD contextual actions: [#253](https://github.com/madhuri196mishra-cpu/GridForge/issues/253)
+- Unified navigation/action catalogue: [#247](https://github.com/madhuri196mishra-cpu/GridForge/issues/247)
+- Workspace persistence/realization: [#245](https://github.com/madhuri196mishra-cpu/GridForge/issues/245), [#246](https://github.com/madhuri196mishra-cpu/GridForge/issues/246)
+- Plugin Manager workspace: [#240](https://github.com/madhuri196mishra-cpu/GridForge/issues/240)
+- Study handler/cancel/asynchronous execution: [#37](https://github.com/madhuri196mishra-cpu/GridForge/issues/37), [#46](https://github.com/madhuri196mishra-cpu/GridForge/issues/46), [#69](https://github.com/madhuri196mishra-cpu/GridForge/issues/69)
+- Study result detail/report/comparison: [#243](https://github.com/madhuri196mishra-cpu/GridForge/issues/243), [#239](https://github.com/madhuri196mishra-cpu/GridForge/issues/239), [#244](https://github.com/madhuri196mishra-cpu/GridForge/issues/244)
+- Protection integration: umbrella [#79](https://github.com/madhuri196mishra-cpu/GridForge/issues/79) and historical GF-PROT-042; reconcile before creating a new issue.
+
+## 10. Audit execution log
+
+| Date | Journey IDs | Work performed | Findings / issue links | Status |
+|---|---|---|---|---|
+| 2026-12-05 | Register baseline | Formalised project fixture, journey stages, architecture invariants, status vocabulary and acceptance scenarios. Reviewed existing master register, prior SLD-to-study/control/protection lifecycle audit, creation workflow report and operator manual for overlap/provenance. | Tracking [#254](https://github.com/madhuri196mishra-cpu/GridForge/issues/254); umbrella [#79](https://github.com/madhuri196mishra-cpu/GridForge/issues/79). | REGISTER ESTABLISHED; source journey audit not yet started |
+
+## 11. Evidence discipline and completion rule
+
+- Static source presence does not establish a working user journey.
+- A GUI control does not establish that its Application command is reachable or that Core state changes correctly.
+- A Core service does not establish that the engineer can discover and invoke it.
+- A diagram or preview does not establish electrical connectivity.
+- A study class does not establish a complete prepare → execute → result → report workflow.
+- Historical audit claims must be reconciled against current `main`; retain provenance and do not silently treat old closures as current proof.
+- Runtime, numerical, GUI, performance and launch readiness remain **UNVERIFIED** until separately authorised and evidenced.
+
+The complete engineer journey can be declared source-audited only after EJ-01 through EJ-15 and all cross-stage handoffs have been traced, existing issues reconciled, and an explicit gap/readiness summary has been recorded.
