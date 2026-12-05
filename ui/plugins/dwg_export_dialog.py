@@ -8,9 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import uuid4
-
-from core.application.drawing_register import DrawingRevision
 from typing import Callable
 
 from ui.core.qt import (
@@ -200,20 +197,6 @@ class DWGExportDialog(QDialog):
                  if " ".join(item.drawing_number.split()).casefold() == normalized_number),
                 None,
             )
-            register_status = {
-                "Preliminary": "DRAFT",
-                "For Review": "FOR_REVIEW",
-                "Approved": "ISSUED",
-                "As Built": "ISSUED",
-            }[metadata.status]
-            revision = DrawingRevision(
-                revision=metadata.revision,
-                title=metadata.title,
-                discipline=metadata.discipline,
-                status=register_status,
-                sheet_size=metadata.sheet_size,
-                scale=metadata.scale,
-            )
             if existing is not None:
                 if existing.drawing_type != drawing_type:
                     raise ValueError(
@@ -233,16 +216,9 @@ class DWGExportDialog(QDialog):
                 file_stem=self._stem.text(),
                 document_metadata=metadata,
             )
+            # The workflow commits the Drawing Register inside its
+            # publication transaction and compensates the files if it fails.
             self._on_export(request)
-            if existing is not None:
-                self._application.append_drawing_revision(existing.drawing_id, revision)
-            else:
-                self._application.create_drawing_record(
-                    drawing_id=str(uuid4()),
-                    drawing_type=drawing_type,
-                    drawing_number=metadata.drawing_number,
-                    initial_revision=revision,
-                )
         except Exception as exc:
             QMessageBox.warning(self, "DWG export not started", str(exc))
             return
