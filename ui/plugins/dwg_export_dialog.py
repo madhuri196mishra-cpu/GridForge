@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
+
+from core.application.drawing_register import DrawingRevision
 from typing import Callable
 
 from ui.core.qt import (
@@ -61,6 +64,7 @@ class DWGExportDialog(QDialog):
         if not callable(on_export):
             raise TypeError("on_export must be callable")
         self._on_export = on_export
+        self._application = application
         self.setWindowTitle("Drawing Manager — CAD / DWG Export")
         self.setMinimumWidth(620)
 
@@ -168,6 +172,11 @@ class DWGExportDialog(QDialog):
             (("sld", self._sld), ("control", self._control)) if checkbox.isChecked()
         )
         try:
+            if len(selected_types) != 1:
+                raise ValueError(
+                    "Select one drawing type per export. SLD and Control drawings "
+                    "have separate drawing numbers and revision histories."
+                )
             metadata = DrawingDocumentMetadata(
                 project_name=self._project_name,
                 project_id=self._project_id,
@@ -179,6 +188,46 @@ class DWGExportDialog(QDialog):
                 sheet_size=str(self._sheet.currentData()),
                 scale=self._scale.text(),
             )
+            if self._application is None:
+                raise RuntimeError("Drawing Register requires the active Application service.")
+            register = getattr(self._application, "drawing_register", None)
+            if register is None or register.project_id != self._project_id:
+                raise RuntimeError("The active project's Drawing Register is unavailable.")
+            drawing_type = "SLD" if selected_types[0] == "sld" else "CONTROL"
+            normalized_number = " ".join(metadata.drawing_number.split()).casefold()
+            existing = next(
+                (item for item in register.records
+                 if " ".join(item.drawing_number.split()).casefold() == normalized_number),
+                None,
+            )
+            register_status = {
+                "Preliminary": "DRAFT",
+                "For Review": "FOR_REVIEW",
+                "Approved": "ISSUED",
+                "As Built": "ISSUED",
+            }[metadata.status]
+            revision = DrawingRevision(
+                revision=metadata.revision,
+                title=metadata.title,
+                discipline=metadata.discipline,
+                status=register_status,
+                sheet_size=metadata.sheet_size,
+                scale=metadata.scale,
+            )
+            if existing is not None:
+                if existing.drawing_type != drawing_type:
+                    raise ValueError(
+                        f"Drawing number {metadata.drawing_number!r} is already assigned "
+                        f"to {existing.drawing_type}; drawing numbers are project-unique."
+                    )
+                self._application.append_drawing_revision(existing.drawing_id, revision)
+            else:
+                self._application.create_drawing_record(
+                    drawing_id=str(uuid4()),
+                    drawing_type=drawing_type,
+                    drawing_number=metadata.drawing_number,
+                    initial_revision=revision,
+                )
             request = DWGExportRequest(
                 drawing_types=selected_types,
                 symbol_profile=str(self._profile.currentData()),
