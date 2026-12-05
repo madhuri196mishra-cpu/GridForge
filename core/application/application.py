@@ -204,6 +204,10 @@ class Application:
                 measurement_read_service=self._measurement_channel_read_service,
             )
         self._command_manager.set_pre_commit_hook(self._coordinate_pre_commit)
+        self.register_extension_handler_factory(
+            "application.drawing_register",
+            self._drawing_register_handler_factory,
+        )
         if self._sld_service is not None:
             self._register_sld_handlers(self._sld_service)
 
@@ -850,6 +854,88 @@ class Application:
             raise RuntimeError("Active project Drawing Register is not configured for this project.")
         return snapshot
 
+    @staticmethod
+    def _drawing_register_command_types() -> tuple[str, str]:
+        return (
+            "application.drawing_register.create",
+            "application.drawing_register.append_revision",
+        )
+
+    def _drawing_register_handler_factory(
+        self, command_manager: CommandManager
+    ) -> Mapping[str, Any]:
+        """Build Application-owned register handlers for each candidate runtime."""
+        del command_manager  # Register state belongs to this Application, not the runtime.
+        create_type, append_type = self._drawing_register_command_types()
+        return {
+            create_type: self._handle_create_drawing_record,
+            append_type: self._handle_append_drawing_revision,
+        }
+
+    def _active_drawing_register(self) -> DrawingRegisterSnapshot:
+        lifecycle = self.project_lifecycle
+        context = lifecycle.context
+        if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+            raise RuntimeError("An active project is required to modify the Drawing Register.")
+        snapshot = self._drawing_register_snapshot
+        if snapshot is None or snapshot.project_id != context.project_id:
+            raise RuntimeError("The active project Drawing Register is unavailable or out of scope.")
+        return snapshot
+
+    def _handle_create_drawing_record(
+        self, command: Command, context: Any, transaction: Any
+    ) -> ApplicationResult:
+        from .drawing_register import DrawingRevision
+
+        del context
+        self._reject_during_async_commit()
+        current = self._active_drawing_register()
+        revision = DrawingRevision.from_dict(command.payload["initial_revision"])
+        updated = current.create_drawing(
+            drawing_id=command.payload["drawing_id"],
+            drawing_type=command.payload["drawing_type"],
+            drawing_number=command.payload["drawing_number"],
+            initial_revision=revision,
+        )
+        transaction.record_undo(
+            lambda previous=current: setattr(self, "_drawing_register_snapshot", previous)
+        )
+        self._drawing_register_snapshot = updated
+        return ApplicationResult.success_result(
+            value=updated,
+            message="Drawing record created.",
+            metadata={
+                "project_id": current.project_id,
+                "drawing_id": command.payload["drawing_id"],
+                "drawing_type": command.payload["drawing_type"],
+                "drawing_number": command.payload["drawing_number"],
+            },
+        )
+
+    def _handle_append_drawing_revision(
+        self, command: Command, context: Any, transaction: Any
+    ) -> ApplicationResult:
+        from .drawing_register import DrawingRevision
+
+        del context
+        self._reject_during_async_commit()
+        current = self._active_drawing_register()
+        revision = DrawingRevision.from_dict(command.payload["revision"])
+        updated = current.append_revision(command.payload["drawing_id"], revision)
+        transaction.record_undo(
+            lambda previous=current: setattr(self, "_drawing_register_snapshot", previous)
+        )
+        self._drawing_register_snapshot = updated
+        return ApplicationResult.success_result(
+            value=updated,
+            message="Drawing revision appended.",
+            metadata={
+                "project_id": current.project_id,
+                "drawing_id": command.payload["drawing_id"],
+                "revision": revision.revision,
+            },
+        )
+
     def create_drawing_record(
         self,
         *,
@@ -858,49 +944,48 @@ class Application:
         drawing_number: str,
         initial_revision: Any,
     ) -> DrawingRegisterSnapshot:
-        """Create an SLD or Control drawing through the Application authority."""
+        """Create a drawing through the canonical Application command/history boundary."""
         from .drawing_register import DrawingRevision
 
         if not isinstance(initial_revision, DrawingRevision):
             raise TypeError("initial_revision must be a DrawingRevision.")
-        with self._execution_lock:
-            self._reject_during_async_commit()
-            lifecycle = self.project_lifecycle
-            context = lifecycle.context
-            if context is None:
-                raise RuntimeError("An active project is required to create a drawing.")
-            current = self._drawing_register_snapshot
-            if current is None or current.project_id != context.project_id:
-                raise RuntimeError("The active project Drawing Register is unavailable.")
-            updated = current.create_drawing(
-                drawing_id=drawing_id,
-                drawing_type=drawing_type,
-                drawing_number=drawing_number,
-                initial_revision=initial_revision,
-            )
-            self._drawing_register_snapshot = updated
-            return updated
+        command_type, _ = self._drawing_register_command_types()
+        command = Command(
+            command_type=command_type,
+            payload={
+                "drawing_id": drawing_id,
+                "drawing_type": drawing_type,
+                "drawing_number": drawing_number,
+                "initial_revision": initial_revision.to_dict(),
+            },
+            command_id=uuid4(),
+        )
+        result = self.execute(command)
+        if not result.success or not isinstance(result.value, DrawingRegisterSnapshot):
+            raise RuntimeError("Drawing Register create command did not return a valid snapshot.")
+        return result.value
 
     def append_drawing_revision(
         self, drawing_id: str, revision: Any
     ) -> DrawingRegisterSnapshot:
-        """Append an immutable drawing revision without altering prior revisions."""
+        """Append an immutable drawing revision through CommandManager history."""
         from .drawing_register import DrawingRevision
 
         if not isinstance(revision, DrawingRevision):
             raise TypeError("revision must be a DrawingRevision.")
-        with self._execution_lock:
-            self._reject_during_async_commit()
-            lifecycle = self.project_lifecycle
-            context = lifecycle.context
-            if context is None:
-                raise RuntimeError("An active project is required to revise a drawing.")
-            current = self._drawing_register_snapshot
-            if current is None or current.project_id != context.project_id:
-                raise RuntimeError("The active project Drawing Register is unavailable.")
-            updated = current.append_revision(drawing_id, revision)
-            self._drawing_register_snapshot = updated
-            return updated
+        _, command_type = self._drawing_register_command_types()
+        command = Command(
+            command_type=command_type,
+            payload={
+                "drawing_id": drawing_id,
+                "revision": revision.to_dict(),
+            },
+            command_id=uuid4(),
+        )
+        result = self.execute(command)
+        if not result.success or not isinstance(result.value, DrawingRegisterSnapshot):
+            raise RuntimeError("Drawing Register revision command did not return a valid snapshot.")
+        return result.value
 
     @property
     def revision_service(self) -> RevisionService: return self._revision_service
