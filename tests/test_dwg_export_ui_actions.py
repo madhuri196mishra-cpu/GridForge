@@ -70,3 +70,32 @@ def test_dwg_export_request_rejects_invalid_directory(tmp_path) -> None:
             output_directory=tmp_path / "missing",
             file_stem="plant_A",
         )
+
+
+def test_dwg_export_request_dispatches_to_workflow_with_separate_plan_options(tmp_path) -> None:
+    from ui.plugins.dwg_export_dialog import DWGExportRequest
+    from ui.plugins.dwg_export_actions import execute_dwg_export_request
+
+    class Workflow:
+        def __init__(self) -> None:
+            self.kwargs = None
+
+        def execute(self, **kwargs):
+            self.kwargs = kwargs
+            return "exported"
+
+    workflow = Workflow()
+    request = DWGExportRequest(
+        drawing_types=("sld", "control"),
+        symbol_profile="iec_60617",
+        output_directory=tmp_path,
+        file_stem="plant_A",
+    )
+
+    assert execute_dwg_export_request(workflow, request) == "exported"
+    assert workflow.kwargs == {
+        "drawing_types": ("sld", "control"),
+        "symbol_profile": "iec_60617",
+        "output_directory": tmp_path,
+        "file_stem": "plant_A",
+    }
