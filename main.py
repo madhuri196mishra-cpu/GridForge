@@ -1265,7 +1265,7 @@ def _build_application_impl(
                     "ODA backend, reviewed symbol registry and Application-backed "
                     "SLD/Control snapshot adapters before exporting."
                 )
-            execute_dwg_export_request(workflow, request)
+            execute_dwg_export_request(workflow, request, application=gridforge_application)
 
         open_manager = create_dwg_export_dialog_handler(
             _export_drawing,
