@@ -14,7 +14,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from .drawing_plan import DrawingPlan, SymbolProfile
+from .drawing_plan import DrawingDocumentMetadata, DrawingPlan, SymbolProfile
 from .service import ExportResult
 
 
@@ -40,6 +40,7 @@ class DWGExportWorkflow:
         symbol_profile: str | SymbolProfile,
         output_directory: str | Path,
         file_stem: str,
+        document_metadata: DrawingDocumentMetadata | None = None,
     ) -> tuple[ExportResult, ...]:
         requested = tuple(drawing_types)
         if not requested or len(set(requested)) != len(requested) or any(item not in self._DRAWING_ORDER for item in requested):
@@ -60,6 +61,9 @@ class DWGExportWorkflow:
         if collisions:
             raise FileExistsError("Refusing to overwrite existing DWG output: " + ", ".join(collisions))
 
+        if document_metadata is not None and not isinstance(document_metadata, DrawingDocumentMetadata):
+            raise TypeError("document_metadata must be DrawingDocumentMetadata")
+
         plans: dict[str, DrawingPlan] = {}
         for kind in ordered:
             plan = self._plan_builder(kind, profile)
@@ -69,6 +73,8 @@ class DWGExportWorkflow:
                 raise ValueError(f"{kind.upper()} export requires a separate {kind!r}-only DrawingPlan")
             if plan.symbol_profile is not profile:
                 raise ValueError(f"{kind.upper()} plan symbol profile does not match the export request")
+            if document_metadata is not None:
+                plan = replace(plan, schema_version=2, document_metadata=document_metadata)
             plans[kind] = plan
 
         provenance = {(plan.project_id, plan.source_revision) for plan in plans.values()}
