@@ -849,6 +849,59 @@ class Application:
         if snapshot is None or snapshot.project_id != project_id:
             raise RuntimeError("Active project Drawing Register is not configured for this project.")
         return snapshot
+
+    def create_drawing_record(
+        self,
+        *,
+        drawing_id: str,
+        drawing_type: str,
+        drawing_number: str,
+        initial_revision: Any,
+    ) -> DrawingRegisterSnapshot:
+        """Create an SLD or Control drawing through the Application authority."""
+        from .drawing_register import DrawingRevision
+
+        if not isinstance(initial_revision, DrawingRevision):
+            raise TypeError("initial_revision must be a DrawingRevision.")
+        with self._execution_lock:
+            self._reject_during_async_commit()
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None:
+                raise RuntimeError("An active project is required to create a drawing.")
+            current = self._drawing_register_snapshot
+            if current is None or current.project_id != context.project_id:
+                raise RuntimeError("The active project Drawing Register is unavailable.")
+            updated = current.create_drawing(
+                drawing_id=drawing_id,
+                drawing_type=drawing_type,
+                drawing_number=drawing_number,
+                initial_revision=initial_revision,
+            )
+            self._drawing_register_snapshot = updated
+            return updated
+
+    def append_drawing_revision(
+        self, drawing_id: str, revision: Any
+    ) -> DrawingRegisterSnapshot:
+        """Append an immutable drawing revision without altering prior revisions."""
+        from .drawing_register import DrawingRevision
+
+        if not isinstance(revision, DrawingRevision):
+            raise TypeError("revision must be a DrawingRevision.")
+        with self._execution_lock:
+            self._reject_during_async_commit()
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None:
+                raise RuntimeError("An active project is required to revise a drawing.")
+            current = self._drawing_register_snapshot
+            if current is None or current.project_id != context.project_id:
+                raise RuntimeError("The active project Drawing Register is unavailable.")
+            updated = current.append_revision(drawing_id, revision)
+            self._drawing_register_snapshot = updated
+            return updated
+
     @property
     def revision_service(self) -> RevisionService: return self._revision_service
     @property
