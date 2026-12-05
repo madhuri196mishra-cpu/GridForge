@@ -46,6 +46,11 @@ from ui.lifecycle.project_close_controller import ProjectCloseController
 from ui.main_window import MainWindow
 from ui.panels.panel_presentation_bridge import PanelPresentationBridge
 from ui.plugins.plugin_context import PluginContext
+from ui.plugins.dwg_export_actions import (
+    create_dwg_export_dialog_handler,
+    execute_dwg_export_request,
+    register_dwg_export_action,
+)
 from ui.styling.style_manager import StyleManager
 from ui.plugins.plugin_manager import PluginManager
 from ui.projection.element_list_projection import ElementListProjection
@@ -1249,6 +1254,27 @@ def _build_application_impl(
         "control.panel": lambda: _activate_workspace(CONTROL_WORKSPACE_ID, "control"),
         "help.about": lambda: QMessageBox.information(window, "About GridForge", "GridForge V2 — power-system engineering platform."),
     })
+
+    def _open_dwg_export_manager() -> None:
+        """Open the project-linked Drawing Manager through the canonical action route."""
+        def _export_drawing(request: object) -> None:
+            workflow = getattr(gridforge_application, "dwg_export_workflow", None)
+            if workflow is None:
+                raise RuntimeError(
+                    "The optional DWG export workflow is not activated. Configure the "
+                    "ODA backend, reviewed symbol registry and Application-backed "
+                    "SLD/Control snapshot adapters before exporting."
+                )
+            execute_dwg_export_request(workflow, request)
+
+        open_manager = create_dwg_export_dialog_handler(
+            _export_drawing,
+            parent=window,
+            application=gridforge_application,
+        )
+        open_manager()
+
+    register_dwg_export_action(action_router, _open_dwg_export_manager)
 
     # The action catalog is the sole source of canonical presentation metadata.
     # main.py only composes runtime handlers and compatibility aliases.
