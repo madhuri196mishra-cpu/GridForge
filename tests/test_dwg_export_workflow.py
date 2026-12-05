@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from plugins.dwg_export.drawing_plan import DrawingPlan, SymbolProfile
+from plugins.dwg_export.drawing_plan import DrawingDocumentMetadata, DrawingPlan, SymbolProfile
 from plugins.dwg_export.service import ExportResult
 from plugins.dwg_export.workflow import DWGExportWorkflow
 
@@ -103,3 +103,35 @@ def test_workflow_rolls_back_if_later_staged_export_fails(tmp_path) -> None:
         )
     assert not list(tmp_path.glob("*.dwg"))
     assert not list(tmp_path.glob(".gridforge-dwg-*"))
+
+
+
+def test_workflow_attaches_document_metadata_to_each_immutable_plan(tmp_path) -> None:
+    captured: list[DrawingPlan] = []
+
+    def builder(kind: str, _profile: SymbolProfile) -> DrawingPlan:
+        return _plan(kind)
+
+    def exporter(plan: DrawingPlan, destination: Path) -> ExportResult:
+        captured.append(plan)
+        return _export(plan, destination)
+
+    metadata = DrawingDocumentMetadata(
+        project_name="Nimbol Plant",
+        project_id="plant-project",
+        drawing_number="GF-EL-SLD-001",
+        title="Plant Single Line Diagram",
+    )
+    workflow = DWGExportWorkflow(builder, exporter)
+
+    workflow.execute(
+        drawing_types=("sld",),
+        symbol_profile="ansi_ieee",
+        output_directory=tmp_path,
+        file_stem="plant_A",
+        document_metadata=metadata,
+    )
+
+    assert len(captured) == 1
+    assert captured[0].schema_version == 2
+    assert captured[0].document_metadata == metadata
