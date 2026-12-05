@@ -20,6 +20,7 @@ from .service import ExportResult
 
 PlanBuilder = Callable[[str, SymbolProfile], DrawingPlan]
 PlanExporter = Callable[[DrawingPlan, Path], ExportResult]
+PublicationCommit = Callable[[tuple[ExportResult, ...]], Any]
 
 
 class DWGExportWorkflow:
@@ -41,6 +42,7 @@ class DWGExportWorkflow:
         output_directory: str | Path,
         file_stem: str,
         document_metadata: DrawingDocumentMetadata | None = None,
+        on_published: PublicationCommit | None = None,
     ) -> tuple[ExportResult, ...]:
         requested = tuple(drawing_types)
         if not requested or len(set(requested)) != len(requested) or any(item not in self._DRAWING_ORDER for item in requested):
@@ -63,6 +65,8 @@ class DWGExportWorkflow:
 
         if document_metadata is not None and not isinstance(document_metadata, DrawingDocumentMetadata):
             raise TypeError("document_metadata must be DrawingDocumentMetadata")
+        if on_published is not None and not callable(on_published):
+            raise TypeError("on_published must be callable when supplied")
 
         plans: dict[str, DrawingPlan] = {}
         for kind in ordered:
@@ -103,12 +107,32 @@ class DWGExportWorkflow:
                     reserved.append(final_path)
                     os.replace(staged_results[kind].destination, final_path)
                     published.append(final_path)
-            except Exception:
+
+                results = tuple(
+                    replace(staged_results[kind], destination=targets[kind])
+                    for kind in ordered
+                )
+                # The caller commits the project Drawing Register only after
+                # every requested file is published. A failed Application
+                # command compensates by removing every file this workflow
+                # reserved, keeping file publication and register state aligned.
+                if on_published is not None:
+                    on_published(results)
+            except Exception as publish_error:
+                rollback_errors: list[tuple[Path, OSError]] = []
                 for final_path in reversed(reserved):
                     try:
                         final_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                    except OSError as rollback_error:
+                        rollback_errors.append((final_path, rollback_error))
+                if rollback_errors:
+                    details = "; ".join(
+                        f"{path}: {error}" for path, error in rollback_errors
+                    )
+                    raise RuntimeError(
+                        "DWG publication failed and file compensation was incomplete: "
+                        + details
+                    ) from publish_error
                 raise
 
         return tuple(
