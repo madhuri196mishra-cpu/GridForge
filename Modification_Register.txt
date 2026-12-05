@@ -3175,3 +3175,32 @@ Upstream tracking: SubhenduMishra29/GridForge#1190
   anchors while authored route data remains unchanged.
 - Verification: static source inspection and GitHub fetch-back only. No tests,
   CI, GUI, startup or runtime experiments were run.
+
+
+======================================================================
+GRIDFORGE V2 — PROJECT-LINKED DWG DRAWING MANAGER
+Date: 5 December 2026
+Implementation: madhuri196mishra-cpu/GridForge
+Tracking: PR #19 — Add optional DWG export plugin foundation
+
+- Expanded the DWG export dialog into a project-linked Drawing Manager.
+  Project name and project ID are read from the active Application lifecycle
+  context; drawing-specific identity and sheet fields are explicitly entered.
+- Added immutable DrawingDocumentMetadata and version-2 drawing-plan
+  serialization/validation. Project identity must match the immutable plan.
+- DWG workflow attaches document metadata to each immutable plan, and the
+  ODA exchange manifest records the drawing document fields.
+- Registered CAD / DWG Export through the existing UIActionRouter and
+  canonical Tools menu from the application composition root. The manager
+  opens for an active project; submission fails closed when the optional
+  ODA backend, reviewed symbol registry, or source adapters are not configured.
+- Added regression tests for metadata serialization, project identity
+  validation and workflow propagation. These tests were authored but have
+  not been executed in this environment.
+- Verification: GitHub fetch-back confirmed the changed source files and
+  PR branch head. No pytest, startup, GUI, ODA conversion, AutoCAD, or
+  independent CAD interoperability test was run.
+- Not complete: graphical title-block rendering, Application-owned persistent
+  drawing register, unique per-drawing identity/revision transactions,
+  production ODA plugin activation and complete SLD/Control adapter
+  composition. PR remains OPEN and DRAFT.
