@@ -1067,6 +1067,11 @@ def create_application(
         return Network()
 
     application.dynamic_models = dynamic_models
+    if initial_context is not None:
+        from .drawing_register import DrawingRegisterSnapshot
+        application.configure_drawing_register(
+            DrawingRegisterSnapshot(project_id=initial_context.project_id)
+        )
 
     lifecycle = ProjectLifecycleService(
         network=network,
