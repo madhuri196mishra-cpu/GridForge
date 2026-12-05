@@ -214,19 +214,10 @@ class DWGExportDialog(QDialog):
                 sheet_size=metadata.sheet_size,
                 scale=metadata.scale,
             )
-            if existing is not None:
-                if existing.drawing_type != drawing_type:
-                    raise ValueError(
-                        f"Drawing number {metadata.drawing_number!r} is already assigned "
-                        f"to {existing.drawing_type}; drawing numbers are project-unique."
-                    )
-                self._application.append_drawing_revision(existing.drawing_id, revision)
-            else:
-                self._application.create_drawing_record(
-                    drawing_id=str(uuid4()),
-                    drawing_type=drawing_type,
-                    drawing_number=metadata.drawing_number,
-                    initial_revision=revision,
+            if existing is not None and existing.drawing_type != drawing_type:
+                raise ValueError(
+                    f"Drawing number {metadata.drawing_number!r} is already assigned "
+                    f"to {existing.drawing_type}; drawing numbers are project-unique."
                 )
             request = DWGExportRequest(
                 drawing_types=selected_types,
@@ -236,6 +227,15 @@ class DWGExportDialog(QDialog):
                 document_metadata=metadata,
             )
             self._on_export(request)
+            if existing is not None:
+                self._application.append_drawing_revision(existing.drawing_id, revision)
+            else:
+                self._application.create_drawing_record(
+                    drawing_id=str(uuid4()),
+                    drawing_type=drawing_type,
+                    drawing_number=metadata.drawing_number,
+                    initial_revision=revision,
+                )
         except Exception as exc:
             QMessageBox.warning(self, "DWG export not started", str(exc))
             return
