@@ -769,6 +769,7 @@ def create_application(
         previous_draft_collection = application.draft_network_collection
         previous_draft = application.draft_network
         previous_study_cases = dict(application._study_cases)
+        previous_drawing_register = application.drawing_register
 
         def restore_control_runtime() -> None:
             if not previous_control_active:
@@ -795,6 +796,7 @@ def create_application(
             if previous_draft_collection is None:
                 application.set_draft_network(previous_draft)
             application._study_cases = dict(previous_study_cases)
+            application.configure_drawing_register(previous_drawing_register)
             dynamic_models.replace(previous_dynamic_models)
             restore_control_runtime()
 
@@ -810,6 +812,7 @@ def create_application(
                 generation=generation,
             )
             if context is None:
+                application.configure_drawing_register(None)
                 application.set_draft_network_collection(None)
                 control_service.activate(ControlConfiguration.empty("closed-project"))
                 application.control_engine.deactivate()
@@ -821,6 +824,15 @@ def create_application(
                 application.set_draft_network(DraftNetwork.empty(context.project_id if context is not None else "closed-project", generation))
                 application._study_cases = {}
             else:
+                candidate_drawing_register = (
+                    getattr(loaded, "drawing_register", None) if loaded is not None else None
+                )
+                if candidate_drawing_register is None:
+                    from .drawing_register import DrawingRegisterSnapshot
+                    candidate_drawing_register = DrawingRegisterSnapshot(project_id=context.project_id)
+                if candidate_drawing_register.project_id != context.project_id:
+                    raise ValueError("Drawing Register project_id does not match the candidate project.")
+                application.configure_drawing_register(candidate_drawing_register)
                 configuration = (
                     loaded.protection_configuration
                     if loaded is not None and loaded.protection_configuration is not None
@@ -1031,7 +1043,7 @@ def create_application(
         # installed only by the successful activation transaction.
         return persistence.load(path)
 
-    def save_project(context, active_network, presentation, path, presentation_collection=None, protection_snapshot=None):
+    def save_project(context, active_network, presentation, path, presentation_collection=None, protection_snapshot=None, drawing_register_snapshot=None):
         persistence.save(
             context,
             active_network,
@@ -1045,6 +1057,7 @@ def create_application(
             draft_network_collection=application.draft_network_collection,
             presentation_collection=presentation_collection,
             study_cases=application.study_cases,
+            drawing_register=(drawing_register_snapshot or application.drawing_register),
             protection_presentation=(                application.protection_presentation.to_dict()
                 if callable(getattr(getattr(application, "protection_presentation", None), "to_dict", None))
                 else getattr(application, "protection_presentation", None)
@@ -1074,6 +1087,7 @@ def create_application(
         return configuration.create_snapshot(generation)
 
     lifecycle.configure_protection_snapshot_provider(protection_snapshot_for_project)
+    lifecycle.configure_drawing_register_snapshot_provider(application.drawing_register_snapshot_for_project)
     application.attach_project_lifecycle(lifecycle)
     application.revision_service.initialize_from_network(
         topology_revision=network.state.topology_revision,
