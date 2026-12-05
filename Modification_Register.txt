@@ -3252,3 +3252,32 @@ Tracking: PR #19 — Add optional DWG export plugin foundation
 - Verification: source was committed to the existing PR branch. Tests were
   authored but not executed; no pytest, CI, GUI, startup or runtime
   validation is claimed.
+
+
+======================================================================
+GRIDFORGE V2 — DRAWING REGISTER PROJECT PERSISTENCE AND ACTIVATION
+Date: 5 December 2026
+Implementation: madhuri196mishra-cpu/GridForge
+Tracking: PR #19 — Add optional DWG export plugin foundation
+
+- Added optional canonical project field `drawings`, validated as a
+  schema-versioned DrawingRegisterSnapshot and scoped to project_id.
+- ProjectPersistenceService now serializes and restores the register through
+  LoadedProject. Existing packages without the field load with an empty
+  project-owned register; newly saved packages write the canonical field.
+- ProjectLifecycleService captures detached register snapshots for save,
+  tracks a separate saved baseline, exposes drawing_register_dirty, and
+  preserves the previous baseline across failed project activation rollback.
+- Bootstrap composes register activation into the existing project-state
+  transaction. Candidate state is validated before installation, and the
+  prior immutable snapshot is restored by the existing compensation path.
+- Application exposes the active immutable register snapshot and includes
+  register-baseline differences in is_dirty. A save-time guard prevents a
+  changed register from being incorrectly marked persisted.
+- Added persistence regression tests for round-trip, legacy package loading,
+  and cross-project ownership rejection.
+- Remaining: engineer-facing register mutation commands, revision/undo
+  integration, Drawing Manager binding, and explicit end-to-end lifecycle
+  regression coverage.
+- Verification: GitHub source fetch-back only. Tests were authored but not
+  executed. No pytest, startup, GUI, CI, or runtime validation is claimed.
