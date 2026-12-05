@@ -178,22 +178,8 @@ class GraphicsView(QGraphicsView):
         strip_layout.addWidget(self._annotation_quadrant_button)
         self._contextual_strip.hide()
 
-        # Keep rotation shortcuts active when focus moves to a canvas child.
         self._symbol_rotation_actions = []
-        for shortcut, operation, description in (
-            ("E", "rotate_cw", "Rotate selected symbol 90 degrees clockwise"),
-            ("Q", "rotate_ccw", "Rotate selected symbol 90 degrees counter-clockwise"),
-        ):
-            action = QAction(description, self)
-            action.setShortcut(shortcut)
-            action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-            degrees = -90.0 if operation == "rotate_ccw" else 90.0
-            action.triggered.connect(
-                lambda _checked=False, value=degrees:
-                    self.apply_selection_rotation(value, single_symbol_only=True)
-            )
-            self.addAction(action)
-            self._symbol_rotation_actions.append(action)
+        self._routed_shortcut_actions = []
 
         if sld_controller is not None:
             self.bind_sld_controller(sld_controller)
@@ -201,6 +187,39 @@ class GraphicsView(QGraphicsView):
         self._scene.selectionChanged.connect(self._refresh_contextual_tool_strip)
         self.horizontalScrollBar().valueChanged.connect(self._refresh_contextual_tool_strip)
         self.verticalScrollBar().valueChanged.connect(self._refresh_contextual_tool_strip)
+
+    def bind_action_router(self, action_router: Any) -> None:
+        """Bind SLD-scoped shortcuts to the canonical UIActionRouter.
+
+        These actions belong to this editor and its child widgets only. They
+        cannot fire while focus belongs to Control, Protection, Study, or an
+        unrelated property editor. The router remains the sole dispatch path.
+        """
+        if action_router is None or not callable(getattr(action_router, "dispatch", None)):
+            raise TypeError("action_router must provide dispatch().")
+        for action in tuple(self._routed_shortcut_actions):
+            self.removeAction(action)
+            action.deleteLater()
+        self._routed_shortcut_actions.clear()
+
+        for definition in action_router.definitions.values():
+            action_id = str(getattr(definition, "action_id", ""))
+            shortcut = getattr(definition, "shortcut", None)
+            editor_type = getattr(definition, "metadata", {}).get("editor_type")
+            is_sld_tool = action_id.startswith("tool.sld.") and editor_type == "sld"
+            is_sld_action = getattr(definition, "scope", None) == "sld"
+            if not shortcut or not (is_sld_tool or is_sld_action):
+                continue
+            action = QAction(str(getattr(definition, "title", action_id)), self)
+            action.setObjectName(f"canvas.shortcut.{action_id}")
+            action.setShortcut(shortcut)
+            action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            action.triggered.connect(
+                lambda _checked=False, key=action_id, router=action_router:
+                    router.dispatch(key) if router.is_enabled(key) else None
+            )
+            self.addAction(action)
+            self._routed_shortcut_actions.append(action)
 
     def bind_sld_controller(self, sld_controller: Any) -> None:
         """Bind the canonical SLD document/command capability for contextual edits."""
@@ -307,12 +326,82 @@ class GraphicsView(QGraphicsView):
             return None, None
         return node, item
 
+    def _rotation_selection_mode(self) -> str | None:
+        """Return single/group only for a complete, active-document symbol selection."""
+        if self.sld_controller is None or self.tool_manager is None:
+            return None
+        document = getattr(self.sld_controller, "active_document", None)
+        application = getattr(self.controller, "application", None)
+        presentation = getattr(application, "presentation", None)
+        if document is None or getattr(document, "model", None) is not getattr(presentation, "model", None):
+            return None
+        selection_manager = getattr(self.tool_manager, "selection_manager", None)
+        if selection_manager is None:
+            return None
+        node_domain = getattr(selection_manager, "NODE", "node")
+        selected_ids = tuple(selection_manager.get_selected_ids(domain=node_domain))
+        if len(selected_ids) == 1:
+            node, item = self._selected_presentation_node()
+            return "single" if node is not None and item is not None else None
+        if len(selected_ids) < 2:
+            return None
+        select_tool = (
+            self.tool_manager.get_tool("select")
+            if callable(getattr(self.tool_manager, "get_tool", None))
+            else None
+        )
+        resolver = getattr(select_tool, "selected_transform_nodes", None)
+        if not callable(resolver):
+            return None
+        resolved = tuple(resolver())
+        # SelectTool preflights every selected node and symbol; a partial
+        # resolution is never advertised or transformed.
+        return "group" if len(resolved) == len(selected_ids) else None
+
+    def can_rotate_selection(self) -> bool:
+        """Whether the active SLD selection is fully resolvable for rotation."""
+        return self._rotation_selection_mode() is not None
+
+    def can_rotate_single_selection(self) -> bool:
+        """Whether Q/E may rotate exactly one active SLD symbol."""
+        return self._rotation_selection_mode() == "single"
+
+    def apply_selection_rotation(
+        self,
+        rotation_degrees: float,
+        *,
+        single_symbol_only: bool = False,
+    ) -> bool:
+        """Rotate one symbol or a fully resolved group through existing Application commands."""
+        if (
+            isinstance(rotation_degrees, bool)
+            or not isinstance(rotation_degrees, (int, float))
+            or not math.isfinite(float(rotation_degrees))
+            or not math.isclose(abs(float(rotation_degrees)), 90.0)
+        ):
+            raise ValueError("Selection rotation must be exactly +90 or -90 degrees.")
+        mode = self._rotation_selection_mode()
+        if mode == "single":
+            operation = "rotate_cw" if rotation_degrees > 0 else "rotate_ccw"
+            return bool(self._apply_contextual_symbol_action(operation))
+        if mode == "group" and not single_symbol_only:
+            return bool(self._apply_contextual_group_action(
+                rotation_degrees=float(rotation_degrees)
+            ))
+        if not single_symbol_only:
+            self.controller.show_status_message(
+                "Rotation rejected: select one symbol or a fully resolvable SLD symbol group."
+            )
+        return False
+
     def _refresh_contextual_tool_strip(self, *_args) -> None:
         """Anchor single- or multi-selection controls to visible SLD content."""
         document = getattr(self.sld_controller, "active_document", None)
         if document is None:
-            for action in self._symbol_rotation_actions:
-                action.setEnabled(False)
+            self._contextual_strip.hide()
+            return
+        rotation_mode = self._rotation_selection_mode()
+        if rotation_mode is None:
             self._contextual_strip.hide()
             return
         select_tool = (
@@ -321,15 +410,7 @@ class GraphicsView(QGraphicsView):
             and callable(getattr(self.tool_manager, "get_tool", None))
             else None
         )
-        rotation_mode = self._rotation_selection_mode()
-        if rotation_mode is None:
-            for action in self._symbol_rotation_actions:
-                action.setEnabled(False)
-            self._contextual_strip.hide()
-            return
         group_mode = rotation_mode == "group"
-        for action in self._symbol_rotation_actions:
-            action.setEnabled(rotation_mode == "single")
         for button in self._single_symbol_buttons:
             button.setVisible(not group_mode)
         for button in self._group_transform_buttons:
@@ -405,74 +486,6 @@ class GraphicsView(QGraphicsView):
         self._contextual_strip.move(x, y)
         self._contextual_strip.show()
         self._contextual_strip.raise_()
-
-    def _rotation_selection_mode(self) -> str | None:
-        """Return single/group only for a complete, active-document symbol selection."""
-        if self.sld_controller is None or self.tool_manager is None:
-            return None
-        document = getattr(self.sld_controller, "active_document", None)
-        application = getattr(self.controller, "application", None)
-        presentation = getattr(application, "presentation", None)
-        if document is None or getattr(document, "model", None) is not getattr(presentation, "model", None):
-            return None
-        selection_manager = getattr(self.tool_manager, "selection_manager", None)
-        if selection_manager is None:
-            return None
-        node_domain = getattr(selection_manager, "NODE", "node")
-        selected_ids = tuple(selection_manager.get_selected_ids(domain=node_domain))
-        if len(selected_ids) == 1:
-            node, item = self._selected_presentation_node()
-            return "single" if node is not None and item is not None else None
-        if len(selected_ids) < 2:
-            return None
-        select_tool = (
-            self.tool_manager.get_tool("select")
-            if callable(getattr(self.tool_manager, "get_tool", None))
-            else None
-        )
-        resolver = getattr(select_tool, "selected_transform_nodes", None)
-        if not callable(resolver):
-            return None
-        resolved = tuple(resolver())
-        # SelectTool preflights every selected node and symbol; a partial
-        # resolution is never advertised or transformed.
-        return "group" if len(resolved) == len(selected_ids) else None
-
-    def can_rotate_selection(self) -> bool:
-        """Whether the active SLD selection is fully resolvable for rotation."""
-        return self._rotation_selection_mode() is not None
-
-    def can_rotate_single_selection(self) -> bool:
-        """Whether Q/E may rotate exactly one active SLD symbol."""
-        return self._rotation_selection_mode() == "single"
-
-    def apply_selection_rotation(
-        self,
-        rotation_degrees: float,
-        *,
-        single_symbol_only: bool = False,
-    ) -> bool:
-        """Rotate one symbol or a fully resolved group through existing Application commands."""
-        if (
-            isinstance(rotation_degrees, bool)
-            or not isinstance(rotation_degrees, (int, float))
-            or not math.isfinite(float(rotation_degrees))
-            or not math.isclose(abs(float(rotation_degrees)), 90.0)
-        ):
-            raise ValueError("Selection rotation must be exactly +90 or -90 degrees.")
-        mode = self._rotation_selection_mode()
-        if mode == "single":
-            operation = "rotate_cw" if rotation_degrees > 0 else "rotate_ccw"
-            return self._apply_contextual_symbol_action(operation)
-        if mode == "group" and not single_symbol_only:
-            return self._apply_contextual_group_action(
-                rotation_degrees=float(rotation_degrees)
-            )
-        if not single_symbol_only:
-            self.controller.show_status_message(
-                "Rotation rejected: select one symbol or a fully resolvable SLD symbol group."
-            )
-        return False
 
     def _apply_contextual_group_action(
         self,
@@ -1008,6 +1021,10 @@ class GraphicsView(QGraphicsView):
         self._refresh_contextual_tool_strip()
 
     def dispose(self) -> None:
+        for action in tuple(self._routed_shortcut_actions):
+            self.removeAction(action)
+            action.deleteLater()
+        self._routed_shortcut_actions.clear()
         self.interaction_manager = None
         self.navigation_controller = None
         self._contextual_strip.hide()

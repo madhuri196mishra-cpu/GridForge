@@ -11,9 +11,11 @@ from core.model.instrument_wiring import (
     SignalEndpointBinding, SignalEndpointKind, SignalEndpointReference,
     WiringConductorRole, WiringTerminalReference, WiringTagSeries, WiringTagPolicy,
     TerminalAccessoryKind, TerminalAccessoryState, TerminalBlock, TerminalPoint, TerminalAccessory,
+    CTSecondaryCircuitState, CTSecondaryCircuit,
+    VoltageTransformerKind, VoltageTransformerSecondaryState, VoltageTransformerSecondaryCircuit,
 )
 
-WIRING_SCHEMA_VERSION = 6
+WIRING_SCHEMA_VERSION = 11
 
 
 class InstrumentationWiringSerializationError(ValueError):
@@ -83,6 +85,7 @@ def serialize_instrumentation_wiring(
                 "conductor_material": item.conductor_material,
                 "thermocouple_type": item.thermocouple_type,
                 "thermocouple_polarity": item.thermocouple_polarity,
+                "lifecycle_status": item.lifecycle_status,
             }
             for item in inventory.cores
         ],
@@ -96,6 +99,7 @@ def serialize_instrumentation_wiring(
                 "thermocouple_polarity": item.thermocouple_polarity,
                 "thermocouple_cable_designation": item.thermocouple_cable_designation,
                 "revision": item.revision,
+                "lifecycle_status": item.lifecycle_status,
             }
             for item in inventory.panel_wires
         ],
@@ -140,6 +144,7 @@ def serialize_instrumentation_wiring(
                 "function": item.function, "side": item.side,
                 "manufacturer_designation": item.manufacturer_designation,
                 "lifecycle_status": item.lifecycle_status,
+                "revision": item.revision,
             }
             for item in inventory.terminal_points
         ],
@@ -153,6 +158,48 @@ def serialize_instrumentation_wiring(
                 "manufacturer": item.manufacturer, "part_number": item.part_number,
             }
             for item in inventory.terminal_accessories
+        ],
+        "ct_secondary_circuits": [
+            {
+                "id": item.id, "ct_id": item.ct_id, "phase": item.phase,
+                "s1_terminal": _terminal_to_dict(item.s1_terminal),
+                "s2_terminal": _terminal_to_dict(item.s2_terminal),
+                "s1_carrier_ids": list(item.s1_carrier_ids),
+                "s2_carrier_ids": list(item.s2_carrier_ids),
+                "shorting_accessory_id": item.shorting_accessory_id,
+                "shorting_s1_terminal_point_id": item.shorting_s1_terminal_point_id,
+                "shorting_s2_terminal_point_id": item.shorting_s2_terminal_point_id,
+                "secondary_state": item.secondary_state.value,
+                "test_disconnect_accessory_id": item.test_disconnect_accessory_id,
+                "test_disconnect_ct_s1_terminal_point_id": item.test_disconnect_ct_s1_terminal_point_id,
+                "test_disconnect_ct_s2_terminal_point_id": item.test_disconnect_ct_s2_terminal_point_id,
+                "test_disconnect_burden_s1_terminal_point_id": item.test_disconnect_burden_s1_terminal_point_id,
+                "test_disconnect_burden_s2_terminal_point_id": item.test_disconnect_burden_s2_terminal_point_id,
+            }
+            for item in inventory.ct_secondary_circuits
+        ],
+        "voltage_transformer_secondary_circuits": [
+            {
+                "id": item.id,
+                "transformer_kind": item.transformer_kind.value,
+                "transformer_id": item.transformer_id,
+                "phase": item.phase,
+                "secondary_a_terminal": _terminal_to_dict(item.secondary_a_terminal),
+                "secondary_b_terminal": _terminal_to_dict(item.secondary_b_terminal),
+                "a_carrier_ids": list(item.a_carrier_ids),
+                "b_carrier_ids": list(item.b_carrier_ids),
+                "a_destination_terminal_point_id": item.a_destination_terminal_point_id,
+                "b_destination_terminal_point_id": item.b_destination_terminal_point_id,
+                "fused_leg": item.fused_leg,
+                "fuse_accessory_id": item.fuse_accessory_id,
+                "fuse_input_terminal_point_id": item.fuse_input_terminal_point_id,
+                "fuse_output_terminal_point_id": item.fuse_output_terminal_point_id,
+                "earth_accessory_id": item.earth_accessory_id,
+                "earth_secondary_terminal_point_id": item.earth_secondary_terminal_point_id,
+                "earth_pe_terminal_point_id": item.earth_pe_terminal_point_id,
+                "state": item.state.value,
+            }
+            for item in inventory.voltage_transformer_secondary_circuits
         ],
         "connection_hops": [
             {
@@ -192,7 +239,7 @@ def deserialize_instrumentation_wiring(data: Mapping[str, Any] | None) -> Instru
     if not isinstance(data, Mapping):
         raise InstrumentationWiringSerializationError("Instrumentation wiring payload must be an object.")
     schema = data.get("schema")
-    if isinstance(schema, bool) or schema not in {2, 3, 4, 5, WIRING_SCHEMA_VERSION}:
+    if isinstance(schema, bool) or schema not in {2, 3, 4, 5, 6, 7, 8, 9, 10, WIRING_SCHEMA_VERSION}:
         raise InstrumentationWiringSerializationError(
             f"Unsupported instrumentation wiring schema {schema!r}."
         )
@@ -203,6 +250,10 @@ def deserialize_instrumentation_wiring(data: Mapping[str, Any] | None) -> Instru
         expected.update({"terminal_blocks", "terminal_points", "terminal_accessories"})
     if schema >= 6:
         expected.add("endpoint_bindings")
+    if schema >= 8:
+        expected.add("ct_secondary_circuits")
+    if schema >= 11:
+        expected.add("voltage_transformer_secondary_circuits")
     if set(data) != expected:
         raise InstrumentationWiringSerializationError(
             "Instrumentation wiring payload fields are not canonical: "
@@ -215,33 +266,69 @@ def deserialize_instrumentation_wiring(data: Mapping[str, Any] | None) -> Instru
         collection_keys += ("terminal_blocks", "terminal_points", "terminal_accessories")
     if schema >= 6:
         collection_keys += ("endpoint_bindings",)
+    if schema >= 8:
+        collection_keys += ("ct_secondary_circuits",)
+    if schema >= 11:
+        collection_keys += ("voltage_transformer_secondary_circuits",)
     for key in collection_keys:
         if not isinstance(data.get(key), list) or any(not isinstance(item, Mapping) for item in data[key]):
             raise InstrumentationWiringSerializationError(f"Instrumentation wiring {key} must be an array of objects.")
 
     try:
+        terminal_point_optional_fields = {
+            "function", "side", "manufacturer_designation", "lifecycle_status",
+        }
+        if schema >= 7:
+            terminal_point_optional_fields.add("revision")
         _field_contracts = (
             ("cables", {"id", "tag", "service", "core_count"}, {"cable_type", "conductor_material", "cross_section_mm2", "rated_voltage_v", "length_m", "from_location", "to_location", "revision", "lifecycle_status"}, "Cable assembly"),
-            ("cores", {"id", "cable_id", "core_number", "role"}, {"terminal_path", "colour", "pair_id", "core_tag", "conductor_material", "thermocouple_type", "thermocouple_polarity", "revision"}, "Cable core"),
-            ("panel_wires", {"id", "tag", "role", "terminal_path"}, {"cross_section_mm2", "colour", "conductor_material", "thermocouple_type", "thermocouple_polarity", "thermocouple_cable_designation", "revision"}, "Panel wire"),
+            ("cores", {"id", "cable_id", "core_number", "role"}, {"terminal_path", "colour", "pair_id", "core_tag", "conductor_material", "thermocouple_type", "thermocouple_polarity", "revision", "lifecycle_status"}, "Cable core"),
+            ("panel_wires", {"id", "tag", "role", "terminal_path"}, {"cross_section_mm2", "colour", "conductor_material", "thermocouple_type", "thermocouple_polarity", "thermocouple_cable_designation", "revision", "lifecycle_status"}, "Panel wire"),
             ("signals", {"id", "tag", "description", "kind"}, {"unit", "phase", "measurement_channel_id"}, "Signal definition"),
             ("signal_bindings", {"id", "signal_id", "carrier_kind", "carrier_id"}, {"direction"}, "Signal carrier binding"),
             ("connection_hops", {"id", "from_terminal", "to_terminal", "carrier_kind", "carrier_id"}, {"revision", "lifecycle_status", "supersedes_hop_id"}, "Physical connection hop"),
 
             ("tag_policy", {"record_kind", "prefix"}, {"separator", "minimum_digits", "next_number"}, "Wiring tag series"),
         )
+        if schema >= 9:
+            _field_contracts = tuple(
+                (name, required | {"lifecycle_status"}, optional - {"lifecycle_status"}, label)
+                if name in {"cores", "panel_wires"}
+                else (name, required, optional, label)
+                for name, required, optional, label in _field_contracts
+            )
         if schema < 4:
             _field_contracts = tuple(item for item in _field_contracts if item[0] != "connection_hops")
         if schema >= 6:
             _field_contracts += ((
                 "endpoint_bindings", {"id", "signal_id", "endpoint"}, {"direction"}, "Signal endpoint binding",
             ),)
+        if schema >= 8:
+            _field_contracts += ((
+                "ct_secondary_circuits",
+                {"id", "ct_id", "phase", "s1_terminal", "s2_terminal", "s1_carrier_ids", "s2_carrier_ids", "shorting_accessory_id", "shorting_s1_terminal_point_id", "shorting_s2_terminal_point_id"},
+                {"secondary_state", "test_disconnect_accessory_id",
+                 "test_disconnect_ct_s1_terminal_point_id", "test_disconnect_ct_s2_terminal_point_id",
+                 "test_disconnect_burden_s1_terminal_point_id", "test_disconnect_burden_s2_terminal_point_id"},
+                "CT secondary circuit",
+            ),)
+
+        if schema >= 11:
+            _field_contracts += ((
+                "voltage_transformer_secondary_circuits",
+                {"id", "transformer_kind", "transformer_id", "phase",
+                 "secondary_a_terminal", "secondary_b_terminal", "a_carrier_ids", "b_carrier_ids",
+                 "a_destination_terminal_point_id", "b_destination_terminal_point_id", "fused_leg",
+                 "fuse_accessory_id", "fuse_input_terminal_point_id", "fuse_output_terminal_point_id",
+                 "earth_accessory_id", "earth_secondary_terminal_point_id", "earth_pe_terminal_point_id"},
+                {"state"}, "PT/CVT secondary circuit",
+            ),)
         if schema >= 5:
             _field_contracts += (
                 ("terminal_blocks", {"id", "tag", "panel_id", "location", "terminal_count"},
                  {"terminal_type", "manufacturer", "part_number", "revision", "lifecycle_status"}, "Terminal block"),
                 ("terminal_points", {"id", "terminal_block_id", "terminal_number", "designation"},
-                 {"function", "side", "manufacturer_designation", "lifecycle_status"}, "Terminal point"),
+                 terminal_point_optional_fields, "Terminal point"),
                 ("terminal_accessories", {"id", "tag", "terminal_block_id", "kind", "state", "terminal_point_ids"},
                  {"conductive_pairs", "rated_voltage_v", "rated_current_a", "manufacturer", "part_number"}, "Terminal accessory"),
             )
@@ -254,6 +341,43 @@ def deserialize_instrumentation_wiring(data: Mapping[str, Any] | None) -> Instru
                     for pair in pairs
                 ):
                     raise InstrumentationWiringSerializationError("Terminal accessory conductive_pairs must be an array of two-string arrays.")
+        if schema >= 8:
+            for item in data["ct_secondary_circuits"]:
+                _check_record_fields(
+                    item,
+                    required={
+                        "id", "ct_id", "phase", "s1_terminal", "s2_terminal",
+                        "s1_carrier_ids", "s2_carrier_ids", "shorting_accessory_id",
+                        "shorting_s1_terminal_point_id", "shorting_s2_terminal_point_id",
+                    },
+                    optional={"secondary_state", "test_disconnect_accessory_id", "test_disconnect_ct_s1_terminal_point_id", "test_disconnect_ct_s2_terminal_point_id", "test_disconnect_burden_s1_terminal_point_id", "test_disconnect_burden_s2_terminal_point_id"},
+                    label="CT secondary circuit",
+                )
+                _terminal_from_dict(item["s1_terminal"], schema=schema)
+                _terminal_from_dict(item["s2_terminal"], schema=schema)
+                for field_name in ("s1_carrier_ids", "s2_carrier_ids"):
+                    values = item[field_name]
+                    if (
+                        not isinstance(values, list)
+                        or not values
+                        or any(not isinstance(value, str) or not value.strip() for value in values)
+                        or len(values) != len(set(values))
+                    ):
+                        raise InstrumentationWiringSerializationError(
+                            f"CT secondary circuit {field_name} must be a non-empty array of unique strings."
+                        )
+        if schema >= 11:
+            for item in data["voltage_transformer_secondary_circuits"]:
+                for name in ("secondary_a_terminal", "secondary_b_terminal"):
+                    _terminal_from_dict(item[name], schema=schema)
+                for name in ("a_carrier_ids", "b_carrier_ids"):
+                    values = item[name]
+                    if not isinstance(values, list) or not values or any(
+                        not isinstance(value, str) or not value.strip() for value in values
+                    ) or len(values) != len(set(values)):
+                        raise InstrumentationWiringSerializationError(
+                            f"PT/CVT secondary circuit {name} must be a non-empty array of unique strings."
+                        )
         if schema >= 6:
             for item in data["endpoint_bindings"]:
                 endpoint = item.get("endpoint")
@@ -280,6 +404,7 @@ def deserialize_instrumentation_wiring(data: Mapping[str, Any] | None) -> Instru
                 thermocouple_type=item.get("thermocouple_type"),
                 thermocouple_polarity=item.get("thermocouple_polarity"),
                 revision=item.get("revision", 1),
+                lifecycle_status=item.get("lifecycle_status", "PLANNED"),
             )
             for item in data["cores"]
         )
@@ -293,6 +418,7 @@ def deserialize_instrumentation_wiring(data: Mapping[str, Any] | None) -> Instru
                 thermocouple_polarity=item.get("thermocouple_polarity"),
                 thermocouple_cable_designation=item.get("thermocouple_cable_designation"),
                 revision=item.get("revision", 1),
+                lifecycle_status=item.get("lifecycle_status", "PLANNED"),
             )
             for item in data["panel_wires"]
         )
@@ -325,6 +451,48 @@ def deserialize_instrumentation_wiring(data: Mapping[str, Any] | None) -> Instru
                 manufacturer=item.get("manufacturer"), part_number=item.get("part_number"),
             )
             for item in data.get("terminal_accessories", ())
+        )
+        ct_secondary_circuits = tuple(
+            CTSecondaryCircuit(
+                id=item["id"], ct_id=item["ct_id"], phase=item["phase"],
+                s1_terminal=_terminal_from_dict(item["s1_terminal"], schema=schema),
+                s2_terminal=_terminal_from_dict(item["s2_terminal"], schema=schema),
+                s1_carrier_ids=tuple(item["s1_carrier_ids"]),
+                s2_carrier_ids=tuple(item["s2_carrier_ids"]),
+                shorting_accessory_id=item["shorting_accessory_id"],
+                shorting_s1_terminal_point_id=item["shorting_s1_terminal_point_id"],
+                shorting_s2_terminal_point_id=item["shorting_s2_terminal_point_id"],
+                secondary_state=CTSecondaryCircuitState(item.get("secondary_state", "UNKNOWN")),
+                test_disconnect_accessory_id=item.get("test_disconnect_accessory_id"),
+                test_disconnect_ct_s1_terminal_point_id=item.get("test_disconnect_ct_s1_terminal_point_id"),
+                test_disconnect_ct_s2_terminal_point_id=item.get("test_disconnect_ct_s2_terminal_point_id"),
+                test_disconnect_burden_s1_terminal_point_id=item.get("test_disconnect_burden_s1_terminal_point_id"),
+                test_disconnect_burden_s2_terminal_point_id=item.get("test_disconnect_burden_s2_terminal_point_id"),
+            )
+            for item in data.get("ct_secondary_circuits", ())
+        )
+        voltage_transformer_secondary_circuits = tuple(
+            VoltageTransformerSecondaryCircuit(
+                id=item["id"],
+                transformer_kind=VoltageTransformerKind(item["transformer_kind"]),
+                transformer_id=item["transformer_id"],
+                phase=item["phase"],
+                secondary_a_terminal=_terminal_from_dict(item["secondary_a_terminal"], schema=schema),
+                secondary_b_terminal=_terminal_from_dict(item["secondary_b_terminal"], schema=schema),
+                a_carrier_ids=tuple(item["a_carrier_ids"]),
+                b_carrier_ids=tuple(item["b_carrier_ids"]),
+                a_destination_terminal_point_id=item["a_destination_terminal_point_id"],
+                b_destination_terminal_point_id=item["b_destination_terminal_point_id"],
+                fused_leg=item["fused_leg"],
+                fuse_accessory_id=item["fuse_accessory_id"],
+                fuse_input_terminal_point_id=item["fuse_input_terminal_point_id"],
+                fuse_output_terminal_point_id=item["fuse_output_terminal_point_id"],
+                earth_accessory_id=item["earth_accessory_id"],
+                earth_secondary_terminal_point_id=item["earth_secondary_terminal_point_id"],
+                earth_pe_terminal_point_id=item["earth_pe_terminal_point_id"],
+                state=VoltageTransformerSecondaryState(item.get("state", "UNKNOWN")),
+            )
+            for item in data.get("voltage_transformer_secondary_circuits", ())
         )
         bindings = tuple(
             SignalCarrierBinding(
@@ -368,6 +536,8 @@ def deserialize_instrumentation_wiring(data: Mapping[str, Any] | None) -> Instru
             terminal_blocks=terminal_blocks, terminal_points=terminal_points,
             terminal_accessories=terminal_accessories,
             endpoint_bindings=endpoint_bindings,
+            ct_secondary_circuits=ct_secondary_circuits,
+            voltage_transformer_secondary_circuits=voltage_transformer_secondary_circuits,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise InstrumentationWiringSerializationError(

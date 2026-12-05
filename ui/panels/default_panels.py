@@ -5,20 +5,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from uuid import uuid4
 import logging
 from typing import Any
 
 from core.application.errors import ExecutionError
+from core.model.instrument_wiring import (
+    CarrierKind, CableAssembly, CableCore, PanelWire, PhysicalConnectionHop,
+    TerminalBlock, TerminalPoint, WiringConductorRole, WiringTerminalReference,
+)
 
 from ui.projection.projection_state import EngineeringParameterState, ProjectionState
 from ui.creation.creation_context import CreationContext, CreationDraft
 
 from ui.core.qt import (
     QCheckBox, QComboBox, QDoubleSpinBox, QDoubleValidator, QIntValidator, QFormLayout, QLabel, QLineEdit, Signal,
-    QListWidget, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout,
-    QScrollArea, QWidget, QSize, Qt, QDrag, QMimeData,
+    QListWidget, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout, QScrollArea, QWidget, QSize, Qt, QDrag, QMimeData,
+    QTableWidget, QTableWidgetItem,
 )
 from ui.plugins.panels_plugin import PanelSpec
 from ui.equipment.symbol.palette_symbol_adapter import PaletteSymbolAdapter
@@ -32,6 +36,7 @@ from .properties_panel import PropertiesPanel
 from .engineering_parameter_editor import EngineeringParameterEditor
 from .transformer_configuration_editor import TransformerConfigurationEditor
 from .ct_secondary_channel_editor import CTSecondaryChannelEditor
+from .voltage_transformer_secondary_circuit_panel import VoltageTransformerSecondaryCircuitPanel
 from .study_cases_panel import StudyCasesPanelWidget
 
 
@@ -357,6 +362,7 @@ class PropertiesPanelWidget(QWidget):
         self._engineering_editor: EngineeringParameterEditor | None = None
         self._transformer_configuration_editor = TransformerConfigurationEditor(self)
         self._ct_secondary_channel_editor = CTSecondaryChannelEditor(self)
+        self._voltage_transformer_secondary_circuit_panel = VoltageTransformerSecondaryCircuitPanel(self)
         self._application: Any | None = None
         self._parameter_controls: dict[str, QWidget] = {}
         self._parameter_states: dict[str, EngineeringParameterState] = {}
@@ -369,6 +375,12 @@ class PropertiesPanelWidget(QWidget):
         self._apply_changes_connected = True
         self._place_draft_connected = False
         self._commit_network_button: QPushButton | None = None
+        self._single_target_container: QWidget | None = None
+        self._batch_table: QTableWidget | None = None
+        self._batch_status_label: QLabel | None = None
+        self._batch_targets: tuple[ProjectionState, ...] = ()
+        self._batch_parameters: tuple[EngineeringParameterState, ...] = ()
+        self._batch_apply_button: QPushButton | None = None
         self._commit_future_completed.connect(self._on_commit_future_completed)
         self._build_controls()
 
@@ -376,39 +388,30 @@ class PropertiesPanelWidget(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(6)
-
-        # All variable-height inspector content lives in one scroll owner.
-        # Keep the status and primary actions outside it so they remain
-        # reachable while the central SLD canvas retains its splitter space.
         self._scroll_area = QScrollArea(self)
         self._scroll_area.setObjectName("PropertiesInspectorScrollArea")
         self._scroll_area.setWidgetResizable(True)
         self._scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        # The scroll container must not become an unexpected Tab stop; focus
-        # proceeds through the actual engineering controls in layout order.
         self._scroll_area.setFocusPolicy(Qt.NoFocus)
-
-        self._scroll_content = QWidget()
-        self._scroll_content.setObjectName("PropertiesInspectorScrollContent")
-        content_layout = QVBoxLayout(self._scroll_content)
-        content_layout.setContentsMargins(6, 6, 6, 6)
-        content_layout.setSpacing(8)
-
-        self._form_layout = QFormLayout()
-        content_layout.addLayout(self._form_layout)
-        content_layout.addWidget(self._transformer_configuration_editor)
-        content_layout.addWidget(self._ct_secondary_channel_editor)
-        self._annotation_layout = QFormLayout()
-        content_layout.addWidget(QLabel("SLD Data Annotations", self._scroll_content))
-        content_layout.addLayout(self._annotation_layout)
-        self._symbol_review_layout = QFormLayout()
-        content_layout.addWidget(QLabel("Symbol Standard / Variant Review", self._scroll_content))
-        content_layout.addLayout(self._symbol_review_layout)
-        content_layout.addStretch(1)
-        self._scroll_area.setWidget(self._scroll_content)
+        self._single_target_container = QWidget()
+        self._single_target_container.setObjectName("PropertiesInspectorScrollContent")
+        single_layout = QVBoxLayout(self._single_target_container)
+        single_layout.setContentsMargins(6, 6, 6, 6)
+        single_layout.setSpacing(8)
+        self._scroll_area.setWidget(self._single_target_container)
         root.addWidget(self._scroll_area, 1)
-
+        self._form_layout = QFormLayout()
+        single_layout.addLayout(self._form_layout)
+        single_layout.addWidget(self._transformer_configuration_editor)
+        single_layout.addWidget(self._ct_secondary_channel_editor)
+        single_layout.addWidget(self._voltage_transformer_secondary_circuit_panel)
+        self._annotation_layout = QFormLayout()
+        single_layout.addWidget(QLabel("SLD Data Annotations", self))
+        single_layout.addLayout(self._annotation_layout)
+        self._symbol_review_layout = QFormLayout()
+        single_layout.addWidget(QLabel("Symbol Standard / Variant Review", self))
+        single_layout.addLayout(self._symbol_review_layout)
         self._symbol_registry: Any | None = None
         self._symbol_equipment_registry: Any | None = None
         self._symbol_variant_combo: QComboBox | None = None
@@ -416,9 +419,9 @@ class PropertiesPanelWidget(QWidget):
         self._symbol_variant_details: dict[str, str] = {}
         self._sld_controller: Any | None = None
         self._sld_selection_manager: Any | None = None
+        self._instrumentation_wiring_navigator: Any | None = None
         self._sld_selection_ids: tuple[str, ...] = ()
         self._sld_annotations_cleared = False
-
         footer = QWidget(self)
         footer.setObjectName("PropertiesInspectorActionFooter")
         footer_layout = QVBoxLayout(footer)
@@ -429,7 +432,6 @@ class PropertiesPanelWidget(QWidget):
         self._validation_label.setProperty("role", "validationInfo")
         self._validation_label.setWordWrap(True)
         footer_layout.addWidget(self._validation_label)
-
         action_row = QHBoxLayout()
         self._apply_button = QPushButton("Apply / Commit", footer)
         self._apply_button.setObjectName("PropertiesInspectorApplyCommit")
@@ -437,7 +439,6 @@ class PropertiesPanelWidget(QWidget):
         self._apply_button.setEnabled(False)
         self._apply_button.clicked.connect(self._apply_changes)
         action_row.addWidget(self._apply_button, 1)
-
         self._commit_network_button = QPushButton("Commit Network", footer)
         self._commit_network_button.setObjectName("PropertiesInspectorCommitNetwork")
         self._commit_network_button.setProperty("role", "commitNetworkAction")
@@ -448,9 +449,24 @@ class PropertiesPanelWidget(QWidget):
         self._action_footer = footer
         root.addWidget(footer, 0)
         self._refresh_inspector_tab_order()
+        self._batch_status_label = QLabel("Select compatible equipment to edit parameters in a table.", self)
+        self._batch_status_label.setWordWrap(True)
+        self._batch_status_label.setProperty("role", "validationInfo")
+        root.addWidget(self._batch_status_label)
+        self._batch_table = QTableWidget(self)
+        self._batch_table.setObjectName("EngineeringBatchEditor")
+        self._batch_table.setAlternatingRowColors(True)
+        root.addWidget(self._batch_table)
+        self._batch_apply_button = QPushButton("Apply Batch", self)
+        self._batch_apply_button.setProperty("role", "primaryAction")
+        self._batch_apply_button.clicked.connect(self._apply_batch_changes)
+        root.addWidget(self._batch_apply_button)
+        self._batch_status_label.hide()
+        self._batch_table.hide()
+        self._batch_apply_button.hide()
 
     def _refresh_inspector_tab_order(self) -> None:
-        """Set focus traversal in visual layout order across nested inspector forms."""
+        """Keep focus traversal aligned with scroll content and persistent footer."""
         ordered: list[QWidget] = []
 
         def collect(layout: Any) -> None:
@@ -458,9 +474,9 @@ class PropertiesPanelWidget(QWidget):
                 return
             for index in range(layout.count()):
                 item = layout.itemAt(index)
-                nested_layout = item.layout()
-                if nested_layout is not None:
-                    collect(nested_layout)
+                nested = item.layout()
+                if nested is not None:
+                    collect(nested)
                     continue
                 widget = item.widget()
                 if widget is None:
@@ -471,7 +487,7 @@ class PropertiesPanelWidget(QWidget):
                 elif widget.focusPolicy() != Qt.NoFocus:
                     ordered.append(widget)
 
-        collect(self._scroll_content.layout())
+        collect(self._single_target_container.layout())
         collect(self._action_footer.layout())
         for previous, current in zip(ordered, ordered[1:]):
             QWidget.setTabOrder(previous, current)
@@ -482,6 +498,8 @@ class PropertiesPanelWidget(QWidget):
         self._transformer_configuration_editor.bind_application(application)
         self._ct_secondary_channel_editor.bind_application(application)
         self._ct_secondary_channel_editor.set_target(self.logical_panel.target)
+        self._voltage_transformer_secondary_circuit_panel.bind_application(application)
+        self._voltage_transformer_secondary_circuit_panel.set_target(self.logical_panel.target)
         self._creation_context = creation_context
         self._creation_controller = controller
         if controller is not None:
@@ -519,6 +537,15 @@ class PropertiesPanelWidget(QWidget):
         self._sld_selection_ids = tuple(
             str(value) for value in selection_manager.get_selected_ids()
         )
+        self._refresh_sld_annotation_controls()
+
+    def bind_instrumentation_wiring_navigator(self, navigator: Any) -> None:
+        """Bind the host-composed, read-only cross-canvas instrumentation navigator."""
+        if navigator is None or not callable(getattr(navigator, "provenance_targets", None)) or not callable(
+            getattr(navigator, "navigate_to_consumer", None)
+        ):
+            raise TypeError("navigator must provide provenance_targets() and navigate_to_consumer().")
+        self._instrumentation_wiring_navigator = navigator
         self._refresh_sld_annotation_controls()
 
     def bind_symbol_review_runtime(self, *, symbol_registry: Any, equipment_registry: Any) -> None:
@@ -798,7 +825,16 @@ class PropertiesPanelWidget(QWidget):
         controller = self._sld_controller
         document = getattr(controller, "active_document", None) if controller is not None else None
         node = self._selected_sld_node()
-        if document is None or node is None:
+        if document is None:
+            layout.addRow(QLabel("Select one SLD object to configure its presentation.", self))
+            self._refresh_inspector_tab_order()
+            return
+
+        if self._add_terminal_block_layout_controls(layout, controller, document):
+            self._refresh_inspector_tab_order()
+            return
+
+        if node is None:
             layout.addRow(QLabel("Select one SLD node to configure its data annotation.", self))
             self._refresh_inspector_tab_order()
             return
@@ -839,6 +875,792 @@ class PropertiesPanelWidget(QWidget):
         add_button.clicked.connect(lambda _checked=False, nid=node.node_id: self._add_sld_annotation(nid))
         layout.addRow(add_button)
         self._refresh_inspector_tab_order()
+
+    def _apply_instrumentation_wiring_result(self, result: Any, action: str) -> None:
+        if not bool(getattr(result, "success", False)):
+            message = str(getattr(result, "message", "") or f"{action} was rejected.")
+            if self._validation_label is not None:
+                self._validation_label.setText(message)
+            return
+        if self._validation_label is not None:
+            self._validation_label.setText(f"{action} applied.")
+        self._refresh_sld_annotation_controls()
+
+    def _save_terminal_block_record(self, controller: Any, block: Mapping[str, Any],
+            tag: str, location: str, terminal_count: str, terminal_type: str,
+            manufacturer: str, part_number: str, lifecycle_status: str) -> None:
+        try:
+            record = TerminalBlock(
+                id=str(block["id"]), tag=tag, panel_id=str(block["panel_id"]),
+                location=location, terminal_count=int(terminal_count),
+                terminal_type=terminal_type or None, manufacturer=manufacturer or None,
+                part_number=part_number or None, revision=int(block.get("revision", 1)) + 1,
+                lifecycle_status=lifecycle_status,
+            )
+            result = controller.application.update_instrumentation_wiring_record(record)
+        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Terminal-block update rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(result, "Terminal-block update")
+
+    def _save_terminal_point_record(self, controller: Any, point: Mapping[str, Any],
+            terminal_number: str, designation: str, function: str, side: str,
+            manufacturer_designation: str, lifecycle_status: str) -> None:
+        try:
+            record = TerminalPoint(
+                id=str(point["id"]), terminal_block_id=str(point["terminal_block_id"]),
+                terminal_number=terminal_number, designation=designation, function=function,
+                side=side or None, manufacturer_designation=manufacturer_designation or None,
+                lifecycle_status=lifecycle_status, revision=int(point.get("revision", 1)) + 1,
+            )
+            result = controller.application.update_instrumentation_wiring_record(record)
+        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Terminal-point update rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(result, "Terminal-point update")
+
+    def _add_terminal_point_record(self, controller: Any, block_id: str,
+            terminal_number: str, designation: str, function: str) -> None:
+        try:
+            if not terminal_number or not designation or not function:
+                raise ValueError("Terminal number, designation and function are required.")
+            record = TerminalPoint(
+                id=f"terminal-point-{uuid4().hex}", terminal_block_id=block_id,
+                terminal_number=terminal_number, designation=designation, function=function,
+            )
+            result = controller.application.add_instrumentation_wiring_record(record)
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Terminal-point creation rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(result, "Terminal point creation")
+
+    def _retire_terminal_point_record(self, controller: Any, point_id: str) -> None:
+        try:
+            result = controller.application.retire_instrumentation_terminal_point(point_id)
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Terminal-point retirement rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(result, "Terminal-point retirement")
+
+    def _retire_terminal_block_record(self, controller: Any, block_id: str) -> None:
+        try:
+            result = controller.application.retire_instrumentation_terminal_block(block_id)
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Terminal-block retirement rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(result, "Terminal-block retirement")
+
+    @staticmethod
+    def _parse_wiring_terminal_path(raw: str) -> tuple[WiringTerminalReference, ...]:
+        """Parse ordered terminal references entered as equipment|role|label|point-id."""
+        entries = [part.strip() for part in raw.split(";") if part.strip()]
+        if len(entries) < 2:
+            raise ValueError("Enter at least two terminal references separated by semicolons.")
+        references = []
+        for index, entry in enumerate(entries, start=1):
+            fields = [value.strip() for value in entry.split("|")]
+            if len(fields) not in {3, 4} or any(not value for value in fields[:3]):
+                raise ValueError(
+                    f"Terminal {index}: use equipment_id|terminal_role|designation|terminal_point_id; "
+                    "leave the final field empty for an equipment terminal."
+                )
+            references.append(WiringTerminalReference(
+                equipment_id=fields[0], terminal_role=fields[1], designation=fields[2],
+                terminal_point_id=(fields[3] or None) if len(fields) == 4 else None,
+            ))
+        if len({item.canonical_identity for item in references}) != len(references):
+            raise ValueError("A route cannot visit the same physical terminal more than once.")
+        return tuple(references)
+
+    def _add_physical_cable_route(
+        self, controller: Any, tag: str, service: str, cable_type: str,
+        core_specs_text: str, area_text: str, length_text: str,
+        from_location: str, to_location: str,
+    ) -> None:
+        """Create one cable assembly and all declared cores/routes atomically.
+
+        Core rows use: core_tag|role|colour|terminal_path
+        Separate core rows with '#'; terminal_path retains the existing
+        semicolon-delimited terminal-reference syntax.
+        """
+        try:
+            if not tag.strip() or not service.strip():
+                raise ValueError("Cable tag and service are required.")
+            rows = [row.strip() for row in core_specs_text.split("#") if row.strip()]
+            if not rows:
+                raise ValueError("Declare at least one cable core.")
+            cable_id = f"cable-{uuid4().hex}"
+            cores = []
+            hops = []
+            core_tags = set()
+            for core_number, row in enumerate(rows, start=1):
+                fields = [value.strip() for value in row.split("|", 3)]
+                if len(fields) != 4 or not fields[1] or not fields[3]:
+                    raise ValueError(
+                        f"Core {core_number}: use core_tag|role|colour|terminal_path."
+                    )
+                core_tag, role, core_colour, path_text = fields
+                if core_tag and core_tag in core_tags:
+                    raise ValueError(f"Duplicate core tag '{core_tag}' in cable bundle.")
+                if core_tag:
+                    core_tags.add(core_tag)
+                path = self._parse_wiring_terminal_path(path_text)
+                core_id = f"cable-core-{uuid4().hex}"
+                core = CableCore(
+                    id=core_id, cable_id=cable_id, core_number=core_number,
+                    role=WiringConductorRole(role), terminal_path=path,
+                    core_tag=core_tag or None, colour=core_colour or None,
+                )
+                cores.append(core)
+                hops.extend(
+                    PhysicalConnectionHop(
+                        id=f"physical-hop-{uuid4().hex}",
+                        from_terminal=path[index], to_terminal=path[index + 1],
+                        carrier_kind=CarrierKind.CABLE_CORE, carrier_id=core_id,
+                    )
+                    for index in range(len(path) - 1)
+                )
+            cable = CableAssembly(
+                id=cable_id, tag=tag.strip(), service=service.strip(),
+                core_count=len(cores), cable_type=cable_type.strip() or None,
+                cross_section_mm2=float(area_text) if area_text.strip() else None,
+                length_m=float(length_text) if length_text.strip() else None,
+                from_location=from_location.strip() or None,
+                to_location=to_location.strip() or None,
+            )
+            result = controller.application.add_instrumentation_wiring_records(
+                (cable, *cores, *hops)
+            )
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Cable bundle rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(
+            result, f"Cable {tag.strip()} bundle ({len(cores)} cores)"
+        )
+
+    def _add_panel_wire_route(
+        self, controller: Any, tag: str, role: str, path_text: str,
+        area_text: str, colour: str,
+    ) -> None:
+        try:
+            if not tag.strip():
+                raise ValueError("Panel-wire/jumper tag is required.")
+            path = self._parse_wiring_terminal_path(path_text)
+            wire_id = f"panel-wire-{uuid4().hex}"
+            wire = PanelWire(
+                id=wire_id, tag=tag.strip(), role=WiringConductorRole(role),
+                terminal_path=path,
+                cross_section_mm2=float(area_text) if area_text.strip() else None,
+                colour=colour.strip() or None,
+            )
+            hops = tuple(
+                PhysicalConnectionHop(
+                    id=f"physical-hop-{uuid4().hex}",
+                    from_terminal=path[index], to_terminal=path[index + 1],
+                    carrier_kind=CarrierKind.PANEL_WIRE, carrier_id=wire_id,
+                )
+                for index in range(len(path) - 1)
+            )
+            result = controller.application.add_instrumentation_wiring_records(
+                (wire, *hops)
+            )
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Panel-wire route rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(
+            result, f"Panel wire {tag.strip()} route ({len(path)} terminals)"
+        )
+
+    def _remove_signal_carrier_binding(self, controller: Any, binding_id: str) -> None:
+        """Remove a selected carrier binding only by explicit user action."""
+        try:
+            result = controller.application.remove_instrumentation_signal_carrier_binding(
+                binding_id.strip(),
+            )
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Signal carrier binding removal rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(
+            result, f"Removed signal carrier binding {binding_id.strip()}"
+        )
+
+    def _retire_physical_carrier(self, controller: Any, carrier_kind: str, carrier_id: str) -> None:
+        """Retire a selected physical carrier through the canonical Application API."""
+        try:
+            result = controller.application.retire_instrumentation_carrier(
+                CarrierKind(carrier_kind), carrier_id.strip(),
+            )
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Physical carrier retirement rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(
+            result, f"Retired physical carrier {carrier_id.strip()}"
+        )
+
+    def _revise_physical_carrier_route(
+        self, controller: Any, carrier_kind: str, carrier_id: str, path_text: str,
+    ) -> None:
+        try:
+            path = self._parse_wiring_terminal_path(path_text)
+            result = controller.application.revise_instrumentation_carrier_route(
+                CarrierKind(carrier_kind), carrier_id.strip(), path,
+            )
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Physical route revision rejected: {exc}")
+            return
+        self._apply_instrumentation_wiring_result(
+            result, f"Revised {carrier_kind} route {carrier_id.strip()}"
+        )
+
+    def _add_terminal_block_layout_controls(self, layout: Any, controller: Any, document: Any) -> bool:
+        """Expose canonical terminal record editing and persisted SLD layout controls."""
+        if len(self._sld_selection_ids) != 1:
+            return False
+        selected_id = self._sld_selection_ids[0]
+        block_id = None
+        selected_point_id = None
+        if selected_id.startswith("__gf_terminal_block__:"):
+            block_id = selected_id.split(":", 1)[1]
+        elif selected_id.startswith("__gf_terminal_point__:"):
+            selected_point_id = selected_id.split(":", 1)[1]
+            try:
+                read_model = controller.application.read_instrumentation_wiring()
+            except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+                layout.addRow(QLabel(f"Terminal editor unavailable: {exc}", self))
+                return True
+            matches = tuple(p for p in read_model.terminal_points if str(p.get("id", "")) == selected_point_id)
+            if len(matches) != 1:
+                layout.addRow(QLabel("Selected terminal point is missing or ambiguous.", self))
+                return True
+            block_id = str(matches[0].get("terminal_block_id", ""))
+            if not block_id:
+                layout.addRow(QLabel("Selected terminal point has no terminal-block identity.", self))
+                return True
+        if not block_id:
+            return False
+        try:
+            read_model = controller.application.read_instrumentation_wiring()
+            blocks = tuple(b for b in read_model.terminal_blocks if str(b.get("id", "")) == block_id)
+            if len(blocks) != 1:
+                raise ValueError("Selected terminal block is missing or ambiguous.")
+            block = blocks[0]
+            points = tuple(p for p in read_model.terminal_points if str(p.get("terminal_block_id", "")) == block_id)
+            values = document.instrumentation_terminal_block_layouts().get(
+                block_id, {"offset_x": 70.0, "offset_y": 60.0, "visible": True}
+            )
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            layout.addRow(QLabel(f"Terminal editor unavailable: {exc}", self))
+            return True
+
+        layout.addRow(QLabel(f"Terminal block: {block.get('tag', block_id)} · {block_id}", self))
+        layout.addRow(QLabel(f"Panel: {block.get('panel_id', '')} · Location: {block.get('location', '')}", self))
+        tag = QLineEdit(str(block.get("tag", "")), self)
+        location = QLineEdit(str(block.get("location", "")), self)
+        count = QLineEdit(str(block.get("terminal_count", "")), self)
+        count.setValidator(QIntValidator(1, 1000000, count))
+        terminal_type = QLineEdit(str(block.get("terminal_type") or ""), self)
+        manufacturer = QLineEdit(str(block.get("manufacturer") or ""), self)
+        part_number = QLineEdit(str(block.get("part_number") or ""), self)
+        block_status = QComboBox(self)
+        block_status.addItems(["PLANNED", "INSTALLED"])
+        current_block_status = str(block.get("lifecycle_status", "PLANNED"))
+        block_editable = current_block_status in {"PLANNED", "INSTALLED"}
+        if not block_editable:
+            block_status.addItem(current_block_status)
+            block_status.setEnabled(False)
+        block_status.setCurrentText(current_block_status)
+        for control in (tag, location, count, terminal_type, manufacturer, part_number):
+            control.setEnabled(block_editable)
+        layout.addRow(QLabel("Canonical terminal-block properties", self))
+        for label, control in (("Tag", tag), ("Location", location), ("Terminal count", count),
+                               ("Terminal type", terminal_type), ("Manufacturer", manufacturer),
+                               ("Part number", part_number), ("Lifecycle", block_status)):
+            layout.addRow(label, control)
+        save_block = QPushButton("Apply Terminal Block Changes", self)
+        save_block.setObjectName("ApplyTerminalBlockRecord")
+        save_block.setEnabled(block_editable)
+        save_block.clicked.connect(lambda _=False, b=block, t=tag, loc=location, c=count,
+            typ=terminal_type, maker=manufacturer, part=part_number, status=block_status:
+            self._save_terminal_block_record(controller, b, t.text().strip(), loc.text().strip(),
+                c.text(), typ.text().strip(), maker.text().strip(), part.text().strip(), status.currentText()))
+        layout.addRow(save_block)
+
+        if selected_point_id is not None:
+            selected_points = tuple(p for p in points if str(p.get("id", "")) == selected_point_id)
+            if len(selected_points) != 1:
+                layout.addRow(QLabel("Selected terminal point is missing or ambiguous.", self))
+                return True
+            point = selected_points[0]
+            number = QLineEdit(str(point.get("terminal_number", "")), self)
+            designation = QLineEdit(str(point.get("designation", "")), self)
+            function = QLineEdit(str(point.get("function", "")), self)
+            side = QLineEdit(str(point.get("side") or ""), self)
+            manufacturer_designation = QLineEdit(str(point.get("manufacturer_designation") or ""), self)
+            point_status = QComboBox(self)
+            point_status.addItems(["PLANNED", "INSTALLED"])
+            current_point_status = str(point.get("lifecycle_status", "PLANNED"))
+            point_editable = current_point_status in {"PLANNED", "INSTALLED"}
+            if not point_editable:
+                point_status.addItem(current_point_status)
+                point_status.setEnabled(False)
+            point_status.setCurrentText(current_point_status)
+            for control in (number, designation, function, side, manufacturer_designation):
+                control.setEnabled(point_editable)
+            layout.addRow(QLabel(f"Terminal point: {number.text()} · {selected_point_id}", self))
+            for label, control in (("Terminal number", number), ("Designation", designation),
+                ("Function", function), ("Side", side),
+                ("Manufacturer designation", manufacturer_designation), ("Lifecycle", point_status)):
+                layout.addRow(label, control)
+            save_point = QPushButton("Apply Terminal Point Changes", self)
+            save_point.setObjectName("ApplyTerminalPointRecord")
+            save_point.setEnabled(point_editable)
+            save_point.clicked.connect(lambda _=False, p=point, n=number, d=designation, fn=function,
+                sd=side, md=manufacturer_designation, st=point_status:
+                self._save_terminal_point_record(controller, p, n.text().strip(), d.text().strip(),
+                    fn.text().strip(), sd.text().strip(), md.text().strip(), st.currentText()))
+            layout.addRow(save_point)
+            retire_point = QPushButton("Retire Terminal Point", self)
+            retire_point.setObjectName("RetireTerminalPoint")
+            retire_point.setEnabled(point_editable)
+            retire_point.clicked.connect(lambda _=False, pid=selected_point_id:
+                self._retire_terminal_point_record(controller, pid))
+            layout.addRow(retire_point)
+        else:
+            layout.addRow(QLabel(f"Terminal points in block: {len(points)}", self))
+            new_number, new_designation = QLineEdit("", self), QLineEdit("", self)
+            new_function = QLineEdit("FEED_THROUGH", self)
+            for control in (new_number, new_designation, new_function):
+                control.setEnabled(block_editable)
+            layout.addRow(QLabel("Add terminal point", self))
+            layout.addRow("Terminal number", new_number)
+            layout.addRow("Designation", new_designation)
+            layout.addRow("Function", new_function)
+            add_point = QPushButton("Add Terminal Point", self)
+            add_point.setObjectName("AddTerminalPoint")
+            add_point.setEnabled(block_editable)
+            add_point.clicked.connect(lambda _=False, bid=block_id, n=new_number, d=new_designation, fn=new_function:
+                self._add_terminal_point_record(controller, bid, n.text().strip(), d.text().strip(), fn.text().strip()))
+            layout.addRow(add_point)
+            retire_block = QPushButton("Retire Terminal Block and Active Points", self)
+            retire_block.setObjectName("RetireTerminalBlock")
+            retire_block.setEnabled(block_editable)
+            retire_block.clicked.connect(lambda _=False, bid=block_id:
+                self._retire_terminal_block_record(controller, bid))
+            layout.addRow(retire_block)
+
+        # Physical route authoring uses the canonical Core terminal identity
+        # contract. Each semicolon-delimited hop path is committed atomically.
+        layout.addRow(QLabel("Physical cable / core route", self))
+        cable_tag, cable_service = QLineEdit("", self), QLineEdit("INSTRUMENTATION", self)
+        cable_type, core_specs = QLineEdit("", self), QLineEdit("", self)
+        core_specs.setPlaceholderText(
+            "C1|SIGNAL|RED|equipment|role|label|; TB|terminal|label|point#"
+            "C2|RETURN|BLACK|equipment|role|label|; TB|terminal|label|point"
+        )
+        core_specs.setToolTip(
+            "One row per core, separated by '#'. Each row: core_tag|role|colour|"
+            "terminal_path. Terminal path uses semicolon-separated "
+            "equipment_id|terminal_role|designation|point_id references."
+        )
+        cable_area, cable_length = QLineEdit("", self), QLineEdit("", self)
+        from_location, to_location = QLineEdit("", self), QLineEdit("", self)
+        for label, control in (
+            ("Cable tag", cable_tag), ("Service", cable_service),
+            ("Cable type", cable_type), ("Cable cross-section mm²", cable_area),
+            ("Cable length m", cable_length), ("From location", from_location),
+            ("To location", to_location), ("Core definitions: tag|role|colour|terminal_path (# separated)", core_specs),
+        ):
+            layout.addRow(label, control)
+        add_cable = QPushButton("Create Multi-Core Cable Bundle + Routes", self)
+        add_cable.setObjectName("AddPhysicalCableRoute")
+        add_cable.clicked.connect(
+            lambda _=False, tag=cable_tag, service=cable_service, typ=cable_type,
+            specs=core_specs, area=cable_area, length=cable_length,
+            src=from_location, dst=to_location:
+            self._add_physical_cable_route(
+                controller, tag.text(), service.text(), typ.text(), specs.text(),
+                area.text(), length.text(), src.text(), dst.text(),
+            )
+        )
+        layout.addRow(add_cable)
+
+        layout.addRow(QLabel("Panel wire / terminal jumper", self))
+        jumper_tag, jumper_area, jumper_colour = QLineEdit("", self), QLineEdit("", self), QLineEdit("", self)
+        jumper_role = QComboBox(self)
+        jumper_role.addItems([item.value for item in WiringConductorRole])
+        jumper_path = QLineEdit("", self)
+        jumper_path.setPlaceholderText(
+            "TB-ID|terminal-no|designation|point-ID; TB-ID|terminal-no|designation|point-ID"
+        )
+        layout.addRow("Jumper tag", jumper_tag)
+        layout.addRow("Conductor role", jumper_role)
+        layout.addRow("Cross-section mm²", jumper_area)
+        layout.addRow("Colour", jumper_colour)
+        layout.addRow("Ordered terminal path", jumper_path)
+        add_jumper = QPushButton("Create Panel Wire / Jumper + Route Hops", self)
+        add_jumper.setObjectName("AddPanelWireRoute")
+        add_jumper.clicked.connect(
+            lambda _=False, tag=jumper_tag, role=jumper_role, area=jumper_area,
+            colour=jumper_colour, path=jumper_path:
+            self._add_panel_wire_route(
+                controller, tag.text(), role.currentText(), path.text(), area.text(), colour.text(),
+            )
+        )
+        layout.addRow(add_jumper)
+
+        layout.addRow(QLabel("Revise an existing physical carrier route", self))
+        revise_kind = QComboBox(self)
+        revise_kind.addItem("Cable core", CarrierKind.CABLE_CORE.value)
+        revise_kind.addItem("Panel wire / jumper", CarrierKind.PANEL_WIRE.value)
+        revise_id, revise_path = QComboBox(self), QLineEdit("", self)
+        revise_id.setObjectName("ExistingPhysicalCarrierSelector")
+        revise_id.setMinimumContentsLength(28)
+        try:
+            route_inventory = controller.application.read_instrumentation_wiring()
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            route_inventory = None
+            revise_id.addItem(f"Carrier inventory unavailable: {exc}", None)
+
+        def populate_carrier_choices(_index: int = 0) -> None:
+            revise_id.clear()
+            if route_inventory is None:
+                revise_id.addItem("Carrier inventory unavailable", None)
+                return
+            if revise_kind.currentData() == CarrierKind.CABLE_CORE.value:
+                for record in route_inventory.cores:
+                    if record.get("lifecycle_status", "PLANNED") not in {"PLANNED", "INSTALLED"}:
+                        continue
+                    cable = next(
+                        (item for item in route_inventory.cables if item.get("id") == record.get("cable_id")),
+                        {},
+                    )
+                    label = (
+                        f"{cable.get('tag', record.get('cable_id', 'Cable'))} / "
+                        f"Core {record.get('core_number', '?')} / "
+                        f"{record.get('core_tag') or record.get('id')} "
+                        f"[{record.get('lifecycle_status', 'PLANNED')}]"
+                    )
+                    revise_id.addItem(label, record.get("id"))
+            else:
+                for record in route_inventory.panel_wires:
+                    if record.get("lifecycle_status", "PLANNED") not in {"PLANNED", "INSTALLED"}:
+                        continue
+                    revise_id.addItem(
+                        f"Panel wire {record.get('tag', record.get('id'))} / {record.get('id')} "
+                        f"[{record.get('lifecycle_status', 'PLANNED')}]",
+                        record.get("id"),
+                    )
+
+        revise_kind.currentIndexChanged.connect(populate_carrier_choices)
+        populate_carrier_choices()
+        revise_path.setPlaceholderText(
+            "equipment_id|role|designation|point_id; intermediate; destination"
+        )
+        revise_path.setToolTip(
+            "Enter the complete ordered route. Existing stable carrier identity is selected above; "
+            "unchanged physical segments retain their hop IDs."
+        )
+        layout.addRow("Carrier type", revise_kind)
+        layout.addRow("Existing carrier", revise_id)
+        layout.addRow("Revised ordered terminal path", revise_path)
+        revise_route = QPushButton("Revise Existing Route", self)
+        revise_route.setObjectName("RevisePhysicalCarrierRoute")
+        revise_route.setEnabled(revise_id.count() > 0 and revise_id.currentData() is not None)
+        revise_id.currentIndexChanged.connect(
+            lambda _=0: revise_route.setEnabled(revise_id.currentData() is not None)
+        )
+        revise_kind.currentIndexChanged.connect(
+            lambda _=0: revise_route.setEnabled(revise_id.currentData() is not None)
+        )
+        revise_route.clicked.connect(
+            lambda _=False, kind=revise_kind, cid=revise_id, path=revise_path:
+            self._revise_physical_carrier_route(
+                controller, str(kind.currentData()), str(cid.currentData() or ""), path.text(),
+            )
+        )
+        layout.addRow(revise_route)
+
+        retire_carrier = QPushButton("Retire Selected Physical Carrier", self)
+        retire_carrier.setObjectName("RetirePhysicalCarrier")
+        retire_carrier.setEnabled(revise_id.currentData() is not None)
+        revise_id.currentIndexChanged.connect(
+            lambda _=0: retire_carrier.setEnabled(revise_id.currentData() is not None)
+        )
+        revise_kind.currentIndexChanged.connect(
+            lambda _=0: retire_carrier.setEnabled(revise_id.currentData() is not None)
+        )
+        retire_carrier.setToolTip(
+            "Retirement preserves carrier and hop history. Active signal bindings must be "
+            "explicitly reconciled before retirement can proceed."
+        )
+        retire_carrier.clicked.connect(
+            lambda _=False, kind=revise_kind, cid=revise_id:
+            self._retire_physical_carrier(
+                controller, str(kind.currentData()), str(cid.currentData() or ""),
+            )
+        )
+        layout.addRow(retire_carrier)
+
+        binding_selector = QComboBox(self)
+        binding_selector.setObjectName("SignalCarrierBindingSelector")
+
+        def populate_binding_choices(_index: int = 0) -> None:
+            binding_selector.clear()
+            try:
+                current_inventory = controller.application.read_instrumentation_wiring()
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                return
+            selected_kind = revise_kind.currentData()
+            selected_carrier = revise_id.currentData()
+            for binding in current_inventory.signal_bindings:
+                if (binding.get("carrier_kind") == selected_kind
+                        and binding.get("carrier_id") == selected_carrier):
+                    binding_selector.addItem(
+                        f"{binding.get('signal_id', 'Signal')} / {binding.get('id')}",
+                        binding.get("id"),
+                    )
+
+        revise_id.currentIndexChanged.connect(populate_binding_choices)
+        revise_kind.currentIndexChanged.connect(populate_binding_choices)
+        populate_binding_choices()
+        remove_binding = QPushButton("Remove Selected Signal-to-Carrier Binding", self)
+        remove_binding.setObjectName("RemoveSignalCarrierBinding")
+        remove_binding.setEnabled(binding_selector.currentData() is not None)
+        binding_selector.currentIndexChanged.connect(
+            lambda _=0: remove_binding.setEnabled(binding_selector.currentData() is not None)
+        )
+        def remove_selected_binding(_checked: bool = False) -> None:
+            binding_id = str(binding_selector.currentData() or "")
+            if not binding_id:
+                return
+            self._remove_signal_carrier_binding(controller, binding_id)
+            populate_binding_choices()
+
+        remove_binding.clicked.connect(remove_selected_binding)
+        layout.addRow("Signal carrier bindings (explicit reconciliation)", binding_selector)
+        layout.addRow(remove_binding)
+
+        # Retired/replaced physical carriers remain visible as immutable history.
+        # This selector is intentionally read-only: route and binding mutations
+        # are available only for active carriers above.
+        history_selector = QComboBox(self)
+        history_selector.setObjectName("PhysicalCarrierHistorySelector")
+        try:
+            history_inventory = controller.application.read_instrumentation_wiring()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            history_inventory = None
+        if history_inventory is not None:
+            for kind, records in (
+                (CarrierKind.CABLE_CORE.value, history_inventory.cores),
+                (CarrierKind.PANEL_WIRE.value, history_inventory.panel_wires),
+            ):
+                for record in records:
+                    status = record.get("lifecycle_status", "PLANNED")
+                    if status not in {"RETIRED", "REPLACED"}:
+                        continue
+                    carrier_id = record.get("id", "")
+                    hop_count = sum(
+                        1 for hop in history_inventory.connection_hops
+                        if hop.get("carrier_kind") == kind
+                        and hop.get("carrier_id") == carrier_id
+                    )
+                    revision = record.get("revision", "?")
+                    history_selector.addItem(
+                        f"{kind} / {carrier_id} [{status}] rev {revision} / {hop_count} hops",
+                        carrier_id,
+                    )
+        if history_selector.count() == 0:
+            history_selector.addItem("No retired/replaced physical carriers", None)
+        history_selector.setEnabled(False)
+        layout.addRow("Physical carrier history (read-only)", history_selector)
+
+        # Read-only projection of actual Control/Protection receivers validated
+        # against the active project's canonical MeasurementChannel identities.
+        receiver_selector = QComboBox(self)
+        receiver_selector.setObjectName("InstrumentationReceiverReconciliation")
+        try:
+            receiver_rows = controller.application.read_instrumentation_receiver_reconciliation()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            receiver_rows = ()
+        for receiver in receiver_rows:
+            status = "COMPATIBLE" if receiver.compatible else "INCOMPATIBLE"
+            diagnostic = "; ".join(receiver.diagnostics)
+            label = (
+                f"{receiver.receiver_kind} / {receiver.receiver_id} / "
+                f"{receiver.input_id} [{status}]"
+            )
+            if diagnostic:
+                label += f" — {diagnostic}"
+            receiver_selector.addItem(label, receiver.receiver_id)
+        if receiver_selector.count() == 0:
+            receiver_selector.addItem(
+                "No mapped Control/Protection consumers for instrumentation signals",
+                None,
+            )
+        receiver_selector.setEnabled(False)
+        layout.addRow("Control/Protection compatibility (read-only)", receiver_selector)
+
+        # Logical endpoint bindings remain visible even when their physical
+        # carrier route is unresolved, retired or intentionally unbound. This
+        # list is informational only; route navigation remains resolved-only.
+        endpoint_selector = QComboBox(self)
+        endpoint_selector.setObjectName("InstrumentationLogicalEndpointReconciliation")
+        endpoint_targets: tuple[dict[str, Any], ...] = ()
+        navigator = self._instrumentation_wiring_navigator
+        if navigator is not None:
+            try:
+                endpoint_targets = tuple(navigator.endpoint_reconciliation_targets())
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                endpoint_targets = ()
+        for target in endpoint_targets:
+            status = str(target.get("route_status", "UNRESOLVED")).upper()
+            label = (
+                f"{target.get('consumer_kind')} / {target.get('consumer_identity')} / "
+                f"{target.get('port')} — Signal {target.get('signal_id')} [{status}]"
+            )
+            endpoint_selector.addItem(label, target)
+            diagnostic = "; ".join(target.get("diagnostics", ()))
+            endpoint_selector.setItemData(
+                endpoint_selector.count() - 1,
+                f"Logical endpoint binding {target.get('binding_id')} is retained. "
+                f"Physical route: {status}. {diagnostic}".strip(),
+                Qt.ItemDataRole.ToolTipRole,
+            )
+        if endpoint_selector.count() == 0:
+            endpoint_selector.addItem("No persisted Control/Protection endpoint bindings", None)
+        endpoint_selector.setEnabled(False)
+        layout.addRow("Logical consumer endpoints (read-only)", endpoint_selector)
+
+        # Navigation targets come from the same exact endpoint resolver used by
+        # SLD route provenance. They are revalidated again on activation.
+        navigator = self._instrumentation_wiring_navigator
+        navigation_selector = QComboBox(self)
+        navigation_selector.setObjectName("InstrumentationConsumerNavigation")
+        navigation_targets: list[dict[str, Any]] = []
+        if navigator is not None:
+            try:
+                provenance = navigator.provenance_targets()
+                navigation_targets = [
+                    dict(target)
+                    for entries in provenance.values()
+                    for target in entries
+                    if isinstance(target, dict)
+                ]
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                navigation_targets = []
+        navigation_targets.sort(key=lambda target: (
+            str(target.get("target_editor", "")),
+            str(target.get("owner_id", "")),
+            str(target.get("port", "")),
+            str(target.get("signal_id", "")),
+            str(target.get("binding_id", "")),
+        ))
+        for target in navigation_targets:
+            label = str(target.get("label") or "Resolved instrumentation consumer")
+            signal_id = str(target.get("signal_id") or "")
+            navigation_selector.addItem(f"{label} — Signal {signal_id}", target)
+            navigation_selector.setItemData(
+                navigation_selector.count() - 1,
+                str(target.get("detail") or ""),
+                Qt.ItemDataRole.ToolTipRole,
+            )
+        if navigation_selector.count() == 0:
+            navigation_selector.addItem("No resolved physical consumers available", None)
+        navigation_selector.setEnabled(bool(navigation_targets))
+        layout.addRow("Open resolved consumer", navigation_selector)
+        navigate_button = QPushButton("Open Control / Protection Consumer", self)
+        navigate_button.setObjectName("NavigateInstrumentationConsumer")
+        navigate_button.setEnabled(bool(navigation_targets) and navigator is not None)
+        navigation_status = QLabel(
+            "Select a resolved consumer and open its owning workspace." if navigation_targets
+            else "Navigation requires a current, resolved physical signal path.",
+            self,
+        )
+        navigation_status.setWordWrap(True)
+        navigate_button.clicked.connect(
+            lambda _=False, combo=navigation_selector, status=navigation_status:
+                self._navigate_to_instrumentation_consumer(combo, status)
+        )
+        layout.addRow(navigate_button)
+        layout.addRow(navigation_status)
+
+        offset_x, offset_y = QDoubleSpinBox(self), QDoubleSpinBox(self)
+        for control, key in ((offset_x, "offset_x"), (offset_y, "offset_y")):
+            control.setRange(-1000000.0, 1000000.0)
+            control.setDecimals(2)
+            control.setValue(float(values[key]))
+        visible = QCheckBox("Show terminal block and point labels", self)
+        visible.setChecked(bool(values["visible"]))
+        layout.addRow("Offset X", offset_x)
+        layout.addRow("Offset Y", offset_y)
+        layout.addRow(visible)
+        apply_button = QPushButton("Apply Terminal Layout", self)
+        apply_button.setObjectName("ApplyTerminalBlockLayout")
+        apply_button.clicked.connect(lambda _=False, bid=block_id, ox=offset_x, oy=offset_y, vis=visible:
+            self._save_terminal_block_layout(bid, ox.value(), oy.value(), vis.isChecked()))
+        reset_button = QPushButton("Reset Terminal Layout", self)
+        reset_button.setObjectName("ResetTerminalBlockLayout")
+        reset_button.clicked.connect(lambda _=False, bid=block_id: self._reset_terminal_block_layout(bid))
+        layout.addRow(apply_button, reset_button)
+        return True
+
+    def _navigate_to_instrumentation_consumer(self, selector: QComboBox, status: QLabel) -> None:
+        """Revalidate and navigate to the selected canonical Control/Protection consumer."""
+        navigator = self._instrumentation_wiring_navigator
+        target = selector.currentData()
+        if navigator is None or not isinstance(target, dict):
+            status.setText("No canonical resolved consumer is selected.")
+            return
+        try:
+            result = navigator.navigate_to_consumer(dict(target))
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            status.setText(f"Consumer navigation failed: {exc}")
+            return
+        status.setText(str(getattr(result, "message", "Consumer navigation did not return a result.")))
+        status.setProperty("role", "validationSuccess" if getattr(result, "success", False) else "validationError")
+        try:
+            status.style().unpolish(status)
+            status.style().polish(status)
+        except RuntimeError:
+            pass
+
+    def _save_terminal_block_layout(
+        self, block_id: str, offset_x: float, offset_y: float, visible: bool,
+    ) -> None:
+        controller = self._sld_controller
+        if controller is None:
+            return
+        try:
+            controller.set_instrumentation_terminal_block_layout(
+                block_id, offset_x=offset_x, offset_y=offset_y, visible=visible,
+            )
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Terminal layout update rejected: {exc}")
+            return
+        self._refresh_sld_annotation_controls()
+
+    def _reset_terminal_block_layout(self, block_id: str) -> None:
+        controller = self._sld_controller
+        if controller is None:
+            return
+        try:
+            controller.clear_instrumentation_terminal_block_layout(block_id)
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Terminal layout reset rejected: {exc}")
+            return
+        self._refresh_sld_annotation_controls()
 
     def _save_sld_annotation(
         self, block_id: str, fields_text: str, visible: bool, offset_x: float, offset_y: float
@@ -916,8 +1738,173 @@ class PropertiesPanelWidget(QWidget):
 
     def set_target(self, target: Any | None) -> None:
         self._creation_mode = False
+        self._batch_targets = ()
+        self._batch_parameters = ()
+        if self._batch_table is not None:
+            self._batch_table.hide()
+        if self._batch_status_label is not None:
+            self._batch_status_label.hide()
+        if self._batch_apply_button is not None:
+            self._batch_apply_button.hide()
+        self._scroll_area.show()
+        self._action_footer.show()
         self.logical_panel.set_target(target)
         self._render_projection(target)
+
+    def set_batch_targets(self, targets: tuple[ProjectionState, ...] | list[ProjectionState]) -> None:
+        """Render compatible committed equipment as a keyboard-traversable parameter grid."""
+        values = tuple(targets)
+        if len(values) < 2 or any(not isinstance(item, ProjectionState) for item in values):
+            raise ValueError("Batch Inspector requires at least two valid equipment projections.")
+        if any(item.identity_kind != "element" for item in values):
+            raise ValueError("Batch Inspector supports committed equipment only.")
+        if len({item.display_type.strip().lower() for item in values}) != 1:
+            raise ValueError("Batch Inspector requires compatible equipment types.")
+        self._batch_targets = values
+        self._batch_parameters = self._common_batch_parameters(values)
+        self.logical_panel.clear_target()
+        self._scroll_area.hide()
+        self._action_footer.hide()
+        if self._batch_status_label is not None:
+            mixed = []
+            for parameter in self._batch_parameters:
+                distinct = {repr(self._parameter_value_for(target, parameter.parameter_id)) for target in values}
+                if len(distinct) > 1:
+                    mixed.append(parameter.display_name or parameter.parameter_id)
+            summary = (
+                "Mixed values across selection: " + ", ".join(mixed) + ". Each row retains its own value."
+                if mixed else "Selected equipment values are consistent. Edit cells directly; Tab and Shift+Tab move between cells."
+            )
+            if not self._batch_parameters:
+                summary = "No common editable non-topology parameters are available for this selection."
+            self._batch_status_label.setText(summary)
+            self._batch_status_label.show()
+        table = self._batch_table
+        if table is None:
+            return
+        table.clear()
+        table.setTabKeyNavigation(True)
+        table.setRowCount(len(values))
+        table.setColumnCount(1 + len(self._batch_parameters))
+        headers = ["Equipment"] + [
+            f"{item.display_name or item.parameter_id}" + (f" ({item.unit})" if item.unit else "")
+            for item in self._batch_parameters
+        ]
+        table.setHorizontalHeaderLabels(headers)
+        for row, target in enumerate(values):
+            display_name = target.labels[0] if target.labels else target.object_id
+            identity = QTableWidgetItem(f"{display_name} · {target.object_id}")
+            identity.setFlags(identity.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            table.setItem(row, 0, identity)
+            parameters = {item.parameter_id: item for item in target.engineering_parameters}
+            for column, common in enumerate(self._batch_parameters, start=1):
+                parameter = parameters[common.parameter_id]
+                value = parameter.value
+                item = QTableWidgetItem("" if value is None else str(value))
+                item.setToolTip(
+                    f"{common.display_name or common.parameter_id} · {target.object_id}\n"
+                    + ("Mixed values are represented per equipment row." if len({
+                        repr(self._parameter_value_for(candidate, common.parameter_id)) for candidate in values
+                    }) > 1 else "Tab / Shift+Tab traverses editable cells.")
+                )
+                table.setItem(row, column, item)
+        table.resizeColumnsToContents()
+        table.show()
+        if self._batch_parameters:
+            table.setCurrentCell(0, 1)
+            table.setFocus()
+        if self._batch_apply_button is not None:
+            self._batch_apply_button.setEnabled(bool(self._batch_parameters))
+            self._batch_apply_button.show()
+
+    @staticmethod
+    def _parameter_value_for(target: ProjectionState, parameter_id: str) -> Any:
+        parameter = next((item for item in target.engineering_parameters if item.parameter_id == parameter_id), None)
+        return None if parameter is None else parameter.value
+
+    @staticmethod
+    def _common_batch_parameters(targets: tuple[ProjectionState, ...]) -> tuple[EngineeringParameterState, ...]:
+        first = targets[0]
+        common: list[EngineeringParameterState] = []
+        for parameter in first.engineering_parameters:
+            if not parameter.editable or parameter.derived or not parameter.inspectable or parameter.topology_impact:
+                continue
+            compatible = True
+            for target in targets[1:]:
+                candidate = next((item for item in target.engineering_parameters if item.parameter_id == parameter.parameter_id), None)
+                if (
+                    candidate is None or not candidate.editable or candidate.derived or not candidate.inspectable
+                    or candidate.topology_impact or candidate.datatype != parameter.datatype
+                    or candidate.choices != parameter.choices
+                ):
+                    compatible = False
+                    break
+            if compatible:
+                common.append(parameter)
+        return tuple(common)
+
+    def _apply_batch_changes(self) -> None:
+        if self._engineering_editor is None or self._batch_table is None:
+            raise RuntimeError("Batch engineering editor is not bound.")
+        changes_by_target: list[dict[str, Any]] = []
+        try:
+            for row, target in enumerate(self._batch_targets):
+                parameter_states = {item.parameter_id: item for item in target.engineering_parameters}
+                changes: dict[str, Any] = {}
+                for column, common in enumerate(self._batch_parameters, start=1):
+                    cell = self._batch_table.item(row, column)
+                    raw = "" if cell is None else cell.text().strip()
+                    parameter = parameter_states[common.parameter_id]
+                    original = "" if parameter.value is None else str(parameter.value)
+                    if raw == original:
+                        continue
+                    if parameter.datatype.lower() in {"bool", "boolean"}:
+                        normalized = raw.lower()
+                        if normalized not in {"true", "false"}:
+                            raise ValueError(f"{target.object_id}: {common.parameter_id} must be true or false.")
+                        value = normalized == "true"
+                    elif raw == "" and parameter.validation.get("nullable") is True:
+                        value = None
+                    elif parameter.datatype.lower() == "complex":
+                        try:
+                            value = complex(raw)
+                        except (TypeError, ValueError, OverflowError) as exc:
+                            raise ValueError(f"{target.object_id}: {common.parameter_id} must be a complex value.") from exc
+                    else:
+                        value = EngineeringParameterEditor._coerce_typed_value(
+                            parameter.datatype, raw, common.parameter_id, parameter.validation
+                        )
+                    if value != parameter.value:
+                        changes[common.parameter_id] = value
+                changes_by_target.append(changes)
+            if not any(changes_by_target):
+                if self._batch_status_label is not None:
+                    self._batch_status_label.setText("No engineering changes to commit.")
+                return
+            changed_equipment_count = sum(bool(changes) for changes in changes_by_target)
+            result = self._engineering_editor.submit_batch_per_target(
+                self._batch_targets, tuple(changes_by_target)
+            )
+        except (ExecutionError, RuntimeError, TypeError, ValueError, KeyError, OverflowError) as exc:
+            if self._batch_status_label is not None:
+                detail = getattr(exc, "cause", None) or getattr(exc, "__cause__", None) or exc
+                self._batch_status_label.setText(
+                    f"Batch update rejected; no changes committed: {detail}"
+                )
+            return
+        if not getattr(result, "success", False):
+            message = getattr(result, "message", None) or "Batch engineering update was rejected."
+            if self._batch_status_label is not None:
+                self._batch_status_label.setText(f"Batch update rejected; no changes committed: {message}")
+            return
+        if self._batch_status_label is not None:
+            if changed_equipment_count > 1:
+                message = f"Accepted: {changed_equipment_count} equipment updates committed in one atomic batch."
+            else:
+                message = "Accepted: one equipment update committed."
+            self._batch_status_label.setText(message)
+        if self._batch_apply_button is not None:
+            self._batch_apply_button.setEnabled(False)
 
     def set_creation_draft(self, draft: CreationDraft | None) -> None:
         if draft is None:
@@ -931,6 +1918,14 @@ class PropertiesPanelWidget(QWidget):
 
 
     def clear_target(self) -> None:
+        self._batch_targets = ()
+        self._batch_parameters = ()
+        if self._batch_table is not None:
+            self._batch_table.hide()
+        if self._batch_status_label is not None:
+            self._batch_status_label.hide()
+        self._scroll_area.show()
+        self._action_footer.show()
         self.logical_panel.clear_target()
         if self._creation_context is not None and self._creation_context.draft is not None:
             self._creation_mode = True
@@ -943,6 +1938,7 @@ class PropertiesPanelWidget(QWidget):
     def _render_projection(self, target: ProjectionState | None) -> None:
         self._transformer_configuration_editor.set_target(target)
         self._ct_secondary_channel_editor.set_target(target)
+        self._voltage_transformer_secondary_circuit_panel.set_target(target)
         self._clear_parameter_controls()
         if target is None:
             if self._validation_label is not None:
@@ -966,10 +1962,38 @@ class PropertiesPanelWidget(QWidget):
         assert self._form_layout is not None
         self._form_layout.addRow(QLabel("Identity", self), QLabel(str(target.object_id), self))
         self._form_layout.addRow(QLabel("Type", self), QLabel(str(target.display_type), self))
-        self._form_layout.addRow(
-            QLabel("Status", self),
-            QLabel("Draft" if target.identity_kind == "draft" else str(target.status or "Unknown"), self),
-        )
+        if target.identity_kind in {"terminal_block", "terminal_point"}:
+            status_text = "Read-only canonical inventory"
+        else:
+            status_text = "Draft" if target.identity_kind == "draft" else str(target.status or "Unknown")
+        self._form_layout.addRow(QLabel("Status", self), QLabel(status_text, self))
+        if target.identity_kind == "terminal_block":
+            terminal_details = (
+                ("Tag", target.attributes.get("tag")),
+                ("Panel", target.attributes.get("panel_id")),
+                ("Location", target.attributes.get("location")),
+                ("Declared terminals", target.attributes.get("terminal_count")),
+                ("Terminal point IDs", target.attributes.get("terminal_point_ids")),
+            )
+        elif target.identity_kind == "terminal_point":
+            terminal_details = (
+                ("Terminal block", target.attributes.get("terminal_block_id")),
+                ("Terminal number", target.attributes.get("terminal_number")),
+                ("System designation", target.attributes.get("designation")),
+                ("Manufacturer designation", target.attributes.get("manufacturer_designation")),
+                ("Function", target.attributes.get("function")),
+                ("Side", target.attributes.get("side")),
+            )
+        else:
+            terminal_details = ()
+        if terminal_details:
+            self._form_layout.addRow(QLabel("Terminal Details", self), QLabel("", self))
+            for label, value in terminal_details:
+                if value is None:
+                    continue
+                if isinstance(value, (tuple, list)):
+                    value = ", ".join(str(item) for item in value)
+                self._form_layout.addRow(QLabel(label, self), QLabel(str(value), self))
         if target.identity_kind == "draft":
             self._form_layout.addRow(QLabel("Placement", self), QLabel(str(target.placement), self))
             self._form_layout.addRow(QLabel("Terminals", self), QLabel(", ".join(target.terminal_contract), self))
@@ -980,24 +2004,31 @@ class PropertiesPanelWidget(QWidget):
                 )
         if target.connectivity_refs:
             self._form_layout.addRow(QLabel("Connections", self), QLabel(", ".join(map(str, target.connectivity_refs)), self))
-        unavailable_count = sum(not item.inspectable for item in target.engineering_parameters)
-        self._form_layout.addRow(QLabel("Engineering Parameters", self), QLabel(
-            f"{len(target.engineering_parameters)} catalogue parameter(s); "
-            f"{unavailable_count} unavailable in the committed read model. Core validation remains authoritative.",
-            self,
-        ))
-        for parameter in target.engineering_parameters:
-            control = self._create_parameter_control(parameter)
-            self._parameter_controls[parameter.parameter_id] = control
-            assert self._form_layout is not None
-            self._form_layout.addRow(self._parameter_label(parameter), control)
+        if target.identity_kind not in {"terminal_block", "terminal_point"}:
+            unavailable_count = sum(not item.inspectable for item in target.engineering_parameters)
+            self._form_layout.addRow(QLabel("Engineering Parameters", self), QLabel(
+                f"{len(target.engineering_parameters)} catalogue parameter(s); "
+                f"{unavailable_count} unavailable in the committed read model. Core validation remains authoritative.",
+                self,
+            ))
+            for parameter in target.engineering_parameters:
+                control = self._create_parameter_control(parameter)
+                self._parameter_controls[parameter.parameter_id] = control
+                assert self._form_layout is not None
+                self._form_layout.addRow(self._parameter_label(parameter), control)
         if self._validation_label is not None:
-            prefix = "Draft" if target.identity_kind == "draft" else target.display_type
-            self._validation_label.setText(
-                f"{prefix} {target.object_id} · "
-                + ("DraftNetwork validation is authoritative until Commit Network." if target.identity_kind == "draft"
-                   else "Core validation is authoritative on commit.")
-            )
+            if target.identity_kind in {"terminal_block", "terminal_point"}:
+                self._validation_label.setText(
+                    "Canonical terminal inventory · read-only projection. "
+                    "Core remains authoritative for terminal identity and connectivity."
+                )
+            else:
+                prefix = "Draft" if target.identity_kind == "draft" else target.display_type
+                self._validation_label.setText(
+                    f"{prefix} {target.object_id} · "
+                    + ("DraftNetwork validation is authoritative until Commit Network." if target.identity_kind == "draft"
+                       else "Core validation is authoritative on commit.")
+                )
         if self._apply_button is not None:
             if self._place_draft_connected:
                 try:
@@ -1008,10 +2039,16 @@ class PropertiesPanelWidget(QWidget):
             if not self._apply_changes_connected:
                 self._apply_button.clicked.connect(self._apply_changes)
                 self._apply_changes_connected = True
-            self._apply_button.setText("Apply Draft Changes" if target.identity_kind == "draft" else "Apply / Commit")
+            terminal_read_only = target.identity_kind in {"terminal_block", "terminal_point"}
+            self._apply_button.setText(
+                "Read-only" if terminal_read_only
+                else "Apply Draft Changes" if target.identity_kind == "draft"
+                else "Apply / Commit"
+            )
             self._apply_button.setProperty("role", "primaryAction")
             self._apply_button.setEnabled(
-                any(item.editable and not item.derived for item in target.engineering_parameters)
+                not terminal_read_only
+                and any(item.editable and not item.derived for item in target.engineering_parameters)
             )
         self._refresh_inspector_tab_order()
 
@@ -1169,6 +2206,7 @@ class PropertiesPanelWidget(QWidget):
     def _render_creation_draft(self, draft: CreationDraft) -> None:
         self._transformer_configuration_editor.set_target(None)
         self._ct_secondary_channel_editor.set_target(None)
+        self._voltage_transformer_secondary_circuit_panel.set_target(None)
         self._clear_parameter_controls()
         assert self._form_layout is not None
         for definition in draft.parameter_schema:
@@ -1425,6 +2463,9 @@ class PropertiesPanelWidget(QWidget):
         return str(control.text())  # type: ignore[attr-defined]
 
     def _apply_changes(self) -> None:
+        if self._batch_targets:
+            self._apply_batch_changes()
+            return
         if self._engineering_editor is None:
             raise RuntimeError("Properties configuration runtime is not bound.")
         target = self.logical_panel.target
@@ -1548,6 +2589,7 @@ __all__ = [
     "PropertiesPanelWidget",
     "TransformerConfigurationEditor",
     "CTSecondaryChannelEditor",
+    "VoltageTransformerSecondaryCircuitPanel",
     "ElementListPanelWidget",
     "MessagesPanelWidget",
     "StudyCasesPanelWidget",

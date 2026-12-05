@@ -86,6 +86,51 @@ class EngineeringParameterReadModel:
 
 
 @dataclass(frozen=True, slots=True)
+class ConfigurationReviewReadModel:
+    """Immutable read-side view of one committed element's review obligations."""
+
+    record_id: str
+    status: str
+    field_dispositions: Mapping[str, Mapping[str, Any]]
+    completion_command_id: str | None = None
+    completion_command_type: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.record_id, str) or not self.record_id.strip():
+            raise ValueError("ConfigurationReviewReadModel.record_id must be non-empty")
+        if not isinstance(self.status, str) or self.status not in {"pending", "resolved", "not_applicable"}:
+            raise ValueError("ConfigurationReviewReadModel.status is unsupported")
+        if not isinstance(self.field_dispositions, Mapping) or not self.field_dispositions:
+            raise ValueError("ConfigurationReviewReadModel.field_dispositions must be a non-empty mapping")
+        for field_name, disposition in self.field_dispositions.items():
+            if not isinstance(field_name, str) or not field_name.strip():
+                raise ValueError("Configuration review field names must be non-empty strings")
+            if not isinstance(disposition, Mapping):
+                raise TypeError("Configuration review field dispositions must be mappings")
+            kind = disposition.get("kind")
+            if not isinstance(kind, str) or not kind.strip():
+                raise ValueError(f"Configuration review disposition for {field_name!r} requires a kind")
+        if (self.completion_command_id is None) != (self.completion_command_type is None):
+            raise ValueError("Configuration review completion provenance must be all-or-none")
+        if self.status == "pending" and self.completion_command_id is not None:
+            raise ValueError("Pending configuration review cannot carry completion provenance")
+        if self.status == "resolved" and self.completion_command_id is None:
+            raise ValueError("Resolved configuration review requires completion provenance")
+        object.__setattr__(self, "record_id", self.record_id.strip())
+        object.__setattr__(self, "field_dispositions", _freeze(self.field_dispositions))
+        if self.completion_command_id is not None:
+            if (
+                not isinstance(self.completion_command_id, str)
+                or not self.completion_command_id.strip()
+                or not isinstance(self.completion_command_type, str)
+                or not self.completion_command_type.strip()
+            ):
+                raise ValueError("Configuration review completion provenance must be non-empty strings")
+            object.__setattr__(self, "completion_command_id", self.completion_command_id.strip())
+            object.__setattr__(self, "completion_command_type", self.completion_command_type.strip())
+
+
+@dataclass(frozen=True, slots=True)
 class ElementReadModel:
     """Stable, UI-neutral immutable snapshot of one network element."""
 
@@ -95,6 +140,7 @@ class ElementReadModel:
     connectivity_refs: tuple[str, ...]
     attributes: Mapping[str, Any]
     engineering_parameters: tuple[EngineeringParameterReadModel, ...] = ()
+    configuration_reviews: tuple[ConfigurationReviewReadModel, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.object_id, str) or not self.object_id:
@@ -118,6 +164,99 @@ class ElementReadModel:
         object.__setattr__(self, "labels", _freeze(self.labels))
         object.__setattr__(self, "attributes", _freeze(attributes))
         object.__setattr__(self, "engineering_parameters", tuple(self.engineering_parameters))
+        if not isinstance(self.configuration_reviews, tuple) or not all(
+            isinstance(item, ConfigurationReviewReadModel) for item in self.configuration_reviews
+        ):
+            raise TypeError("ElementReadModel.configuration_reviews must contain ConfigurationReviewReadModel values")
+        object.__setattr__(self, "configuration_reviews", tuple(self.configuration_reviews))
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentationWiringReadModel:
+    """Detached, immutable Application projection of project wiring identity.
+
+    Values are plain read-side data. Core records, mutable dictionaries and
+    canvas geometry are never exposed through this boundary.
+    """
+
+    project_id: str
+    activation_generation: int
+    cables: tuple[Mapping[str, Any], ...]
+    cores: tuple[Mapping[str, Any], ...]
+    panel_wires: tuple[Mapping[str, Any], ...]
+    signals: tuple[Mapping[str, Any], ...]
+    signal_bindings: tuple[Mapping[str, Any], ...]
+    tag_policy: tuple[Mapping[str, Any], ...]
+    connection_hops: tuple[Mapping[str, Any], ...] = ()
+    terminal_blocks: tuple[Mapping[str, Any], ...] = ()
+    terminal_points: tuple[Mapping[str, Any], ...] = ()
+    terminal_accessories: tuple[Mapping[str, Any], ...] = ()
+    ct_secondary_circuits: tuple[Mapping[str, Any], ...] = ()
+    voltage_transformer_secondary_circuits: tuple[Mapping[str, Any], ...] = ()
+    endpoint_bindings: tuple[Mapping[str, Any], ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.project_id, str) or not self.project_id.strip():
+            raise ValueError("InstrumentationWiringReadModel.project_id must be non-empty")
+        if isinstance(self.activation_generation, bool) or not isinstance(self.activation_generation, int) or self.activation_generation < 1:
+            raise ValueError("InstrumentationWiringReadModel.activation_generation must be positive")
+        for name in (
+            "cables", "cores", "panel_wires", "signals", "signal_bindings", "tag_policy", "endpoint_bindings",
+            "connection_hops", "terminal_blocks", "terminal_points", "terminal_accessories", "ct_secondary_circuits",
+            "voltage_transformer_secondary_circuits",
+        ):
+            values = tuple(getattr(self, name))
+            if any(not isinstance(item, Mapping) for item in values):
+                raise TypeError(f"InstrumentationWiringReadModel.{name} must contain mappings")
+            object.__setattr__(self, name, tuple(_freeze(item) for item in values))
+
+
+@dataclass(frozen=True, slots=True)
+class SignalEndpointResolutionReadModel:
+    """Detached resolution status for one canonical signal-consumer endpoint."""
+
+    project_id: str
+    activation_generation: int
+    binding_id: str
+    signal_id: str
+    endpoint_kind: str
+    endpoint_id: str
+    owner_id: str
+    port: str
+    channel_id: str | None
+    status: str
+    diagnostics: tuple[str, ...] = ()
+    direction: str = "SOURCE_TO_SINK"
+    carrier_ids: tuple[str, ...] = ()
+    physical_sink_terminal: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("project_id", "binding_id", "signal_id", "endpoint_kind", "endpoint_id", "owner_id", "port"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string.")
+            object.__setattr__(self, name, value.strip())
+        if isinstance(self.activation_generation, bool) or not isinstance(self.activation_generation, int) or self.activation_generation < 1:
+            raise ValueError("activation_generation must be a positive integer.")
+        if self.channel_id is not None and (not isinstance(self.channel_id, str) or not self.channel_id.strip()):
+            raise ValueError("channel_id must be a non-empty string or None.")
+        if self.status not in {"RESOLVED", "UNRESOLVED", "AMBIGUOUS"}:
+            raise ValueError("status must be RESOLVED, UNRESOLVED or AMBIGUOUS.")
+        direction = str(self.direction).strip().upper()
+        if direction not in {"SOURCE_TO_SINK", "SINK_TO_SOURCE", "BIDIRECTIONAL"}:
+            raise ValueError("direction must be SOURCE_TO_SINK, SINK_TO_SOURCE or BIDIRECTIONAL.")
+        object.__setattr__(self, "direction", direction)
+        carrier_ids = tuple(self.carrier_ids)
+        if any(not isinstance(item, str) or not item.strip() for item in carrier_ids):
+            raise ValueError("carrier_ids must contain non-empty strings.")
+        if len(carrier_ids) != len(set(carrier_ids)):
+            raise ValueError("carrier_ids must be unique.")
+        object.__setattr__(self, "carrier_ids", carrier_ids)
+        object.__setattr__(self, "diagnostics", tuple(str(item) for item in self.diagnostics))
+        if self.physical_sink_terminal is not None:
+            if not isinstance(self.physical_sink_terminal, Mapping):
+                raise TypeError("physical_sink_terminal must be a mapping or None.")
+            object.__setattr__(self, "physical_sink_terminal", _freeze(self.physical_sink_terminal))
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,6 +504,52 @@ class ProtectionFunctionConfigurationReadModel:
         object.__setattr__(self, "unmodeled_settings", _freeze(self.unmodeled_settings))
 
 
+
+@dataclass(frozen=True, slots=True)
+class ProtectionMeasurementBindingReadModel:
+    """Detached, immutable Application projection of a physical protection measurement binding."""
+
+    binding_id: str
+    protection_element_id: str
+    source_equipment_id: str
+    source_endpoint_reference: Mapping[str, Any]
+    electrical_side: str
+    measurement_type: str
+    phase_or_sequence: str
+    result_quantity: str
+    instrument_id: str
+    instrument_ratio: float
+    channel_id: str
+    relay_input_id: str
+    metadata: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    instrument_primary_side: str | None = None
+    instrument_primary_component_fingerprint: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in (
+            "binding_id", "protection_element_id", "source_equipment_id",
+            "electrical_side", "measurement_type", "phase_or_sequence",
+            "result_quantity", "instrument_id", "channel_id", "relay_input_id",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"ProtectionMeasurementBindingReadModel.{name} must be non-empty.")
+            object.__setattr__(self, name, value.strip())
+        if not isinstance(self.source_endpoint_reference, Mapping):
+            raise TypeError("source_endpoint_reference must be a mapping.")
+        object.__setattr__(self, "source_endpoint_reference", _freeze(self.source_endpoint_reference))
+        if isinstance(self.instrument_ratio, bool) or not isinstance(self.instrument_ratio, (int, float)) or not math.isfinite(self.instrument_ratio) or self.instrument_ratio <= 0:
+            raise ValueError("instrument_ratio must be finite and positive.")
+        object.__setattr__(self, "instrument_ratio", float(self.instrument_ratio))
+        if not isinstance(self.metadata, Mapping):
+            raise TypeError("metadata must be a mapping.")
+        object.__setattr__(self, "metadata", _freeze(self.metadata))
+        for name in ("instrument_primary_side", "instrument_primary_component_fingerprint"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} must be non-empty or None.")
+
+
 @dataclass(frozen=True, slots=True)
 class StudyResultReadModel:
     """Immutable Application read-side view of one published study result.
@@ -384,6 +569,9 @@ class StudyResultReadModel:
     message: str = ""
     metadata: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     current: bool = False
+    draft_document_id: str | None = None
+    draft_snapshot_id: str | None = None
+    draft_revision: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.study_id, UUID):
@@ -399,6 +587,17 @@ class StudyResultReadModel:
         object.__setattr__(self, "project_id", self.project_id.strip())
         object.__setattr__(self, "study_type", str(self.study_type).strip())
         object.__setattr__(self, "message", str(self.message))
+        draft_scope = (self.draft_document_id, self.draft_snapshot_id, self.draft_revision)
+        if any(value is not None for value in draft_scope):
+            if not all(value is not None for value in draft_scope):
+                raise ValueError("Draft StudyResultReadModel requires complete draft provenance.")
+            for name in ("draft_document_id", "draft_snapshot_id"):
+                value = getattr(self, name)
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"{name} must be a non-empty string.")
+                object.__setattr__(self, name, value.strip())
+            if isinstance(self.draft_revision, bool) or not isinstance(self.draft_revision, int) or self.draft_revision < 0:
+                raise ValueError("draft_revision must be a non-negative integer.")
         object.__setattr__(self, "metadata", _freeze(self.metadata))
 
 
@@ -731,6 +930,58 @@ class ProtectionReadModel:
 
 
 @dataclass(frozen=True, slots=True)
+class MeasurementChannelConfigurationReadModel:
+    """Detached project configuration, separate from live channel telemetry."""
+
+    channel_id: str
+    name: str
+    source_id: str | None
+    source_equipment_type: str | None
+    source_terminal_reference: Mapping[str, Any] | None
+    signal_type: str
+    phase: str
+    unit: str
+    nominal_value: float
+    scale: float
+    polarity: float
+    timestamp_domain: str | None
+    stale_after: float | None
+    producer_id: str | None
+
+    def __post_init__(self) -> None:
+        for field_name in ("channel_id", "signal_type", "phase", "unit"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"MeasurementChannelConfigurationReadModel.{field_name} must be non-empty.")
+            object.__setattr__(self, field_name, value.strip())
+        if not isinstance(self.name, str):
+            raise TypeError("MeasurementChannelConfigurationReadModel.name must be a string.")
+        for field_name in ("source_id", "source_equipment_type"):
+            value = getattr(self, field_name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"MeasurementChannelConfigurationReadModel.{field_name} must be non-empty or None.")
+        if self.source_terminal_reference is not None:
+            if not isinstance(self.source_terminal_reference, Mapping):
+                raise TypeError("source_terminal_reference must be a mapping or None.")
+            object.__setattr__(self, "source_terminal_reference", _freeze(self.source_terminal_reference))
+        for field_name in ("nominal_value", "scale", "polarity"):
+            value = getattr(self, field_name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"MeasurementChannelConfigurationReadModel.{field_name} must be finite.")
+        if self.stale_after is not None and (
+            isinstance(self.stale_after, bool)
+            or not isinstance(self.stale_after, (int, float))
+            or not math.isfinite(self.stale_after)
+            or self.stale_after < 0
+        ):
+            raise ValueError("MeasurementChannelConfigurationReadModel.stale_after must be finite and non-negative.")
+        for field_name in ("timestamp_domain", "producer_id"):
+            value = getattr(self, field_name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"MeasurementChannelConfigurationReadModel.{field_name} must be non-empty or None.")
+
+
+@dataclass(frozen=True, slots=True)
 class MeasurementChannelReadModel:
     """Detached Application snapshot of one live MeasurementChannel sample."""
 
@@ -747,12 +998,6 @@ class MeasurementChannelReadModel:
     stale_after: float | None
     producer_id: str | None
     validity: str
-    source_id: str | None = None
-    source_terminal_role: str | None = None
-    name: str = ""
-    nominal_value: float | None = None
-    scale: float | None = None
-    polarity: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.channel_id, str) or not self.channel_id.strip():
@@ -780,34 +1025,55 @@ class MeasurementChannelReadModel:
             raise ValueError("MeasurementChannelReadModel.stale_after must be finite and non-negative.")
         object.__setattr__(self, "channel_id", self.channel_id.strip())
         object.__setattr__(self, "value", _freeze(self.value))
-        for field_name in ("source_id", "source_terminal_role"):
-            field_value = getattr(self, field_name)
-            if field_value is not None and (
-                not isinstance(field_value, str) or not field_value.strip()
-            ):
-                raise ValueError(f"MeasurementChannelReadModel.{field_name} must be non-empty or None.")
-        for field_name in ("nominal_value", "scale", "polarity"):
-            field_value = getattr(self, field_name)
-            if field_value is not None and (
-                isinstance(field_value, bool)
-                or not isinstance(field_value, (int, float))
-                or not math.isfinite(field_value)
-            ):
-                raise ValueError(f"MeasurementChannelReadModel.{field_name} must be finite or None.")
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentationWiringSchedulesReadModel:
+    """Immutable, detached engineering schedules derived from canonical wiring."""
+
+    project_id: str
+    activation_generation: int
+    cable_schedule: tuple[Mapping[str, Any], ...] = ()
+    core_schedule: tuple[Mapping[str, Any], ...] = ()
+    terminal_plan: tuple[Mapping[str, Any], ...] = ()
+    instrument_loop_schedule: tuple[Mapping[str, Any], ...] = ()
+    interconnection_list: tuple[Mapping[str, Any], ...] = ()
+    point_to_point_list: tuple[Mapping[str, Any], ...] = ()
+    voltage_transformer_secondary_schedule: tuple[Mapping[str, Any], ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.project_id, str) or not self.project_id.strip():
+            raise ValueError("project_id must be a non-empty string.")
+        if isinstance(self.activation_generation, bool) or not isinstance(self.activation_generation, int) or self.activation_generation < 1:
+            raise ValueError("activation_generation must be a positive integer.")
+        for name in (
+            "cable_schedule", "core_schedule", "terminal_plan",
+            "instrument_loop_schedule", "interconnection_list",
+            "point_to_point_list", "voltage_transformer_secondary_schedule",
+        ):
+            values = tuple(getattr(self, name))
+            if any(not isinstance(item, Mapping) for item in values):
+                raise TypeError(f"{name} must contain mappings.")
+            object.__setattr__(self, name, tuple(_freeze(item) for item in values))
 
 
 __all__ = [
+    "ConfigurationReviewReadModel",
     "ElementReadModel",
     "EngineeringParameterReadModel",
     "NetworkReadModel",
     "SimpleWireReadModel",
+    "InstrumentationWiringReadModel",
+    "InstrumentationWiringSchedulesReadModel",
     "ProtectionReadModel",
     "MeasurementChannelReadModel",
+    "MeasurementChannelConfigurationReadModel",
     "RelayInputBindingReadModel",
     "RelayReadModel",
     "PhysicalRelayConfigurationReadModel",
     "ProtectionSettingValueReadModel",
     "ProtectionFunctionConfigurationReadModel",
+    "ProtectionMeasurementBindingReadModel",
     "StudyResultReadModel",
     "TransientSignalReadModel",
     "TransientAlgebraicQualityReadModel",

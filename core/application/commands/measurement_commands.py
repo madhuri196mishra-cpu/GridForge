@@ -19,10 +19,6 @@ DELETE_CAPACITIVE_VOLTAGE_TRANSFORMER = "model.delete_capacitive_voltage_transfo
 PUT_CAPACITIVE_VOLTAGE_TRANSFORMER_IN_SERVICE = "model.put_capacitive_voltage_transformer_in_service"
 TAKE_CAPACITIVE_VOLTAGE_TRANSFORMER_OUT_OF_SERVICE = "model.take_capacitive_voltage_transformer_out_of_service"
 
-CREATE_MEASUREMENT_CHANNEL = "measurement.create_channel"
-UPDATE_MEASUREMENT_CHANNEL = "measurement.update_channel"
-DELETE_MEASUREMENT_CHANNEL = "measurement.delete_channel"
-
 
 def _endpoint(value):
     if value is not None and not isinstance(value, EndpointReference):
@@ -87,6 +83,10 @@ class TakeCapacitiveVoltageTransformerOutOfServiceCommand(Command):
     def __init__(self, *, transformer_id: str, command_id: UUID | None = None, correlation_id: UUID | None = None, causation_id: UUID | None = None):
         super().__init__(command_type=TAKE_CAPACITIVE_VOLTAGE_TRANSFORMER_OUT_OF_SERVICE, payload={"transformer_id": transformer_id}, command_id=command_id or uuid4(), correlation_id=correlation_id, causation_id=causation_id)
 
+
+CREATE_MEASUREMENT_CHANNEL = "measurement.create_channel"
+UPDATE_MEASUREMENT_CHANNEL = "measurement.update_channel"
+DELETE_MEASUREMENT_CHANNEL = "measurement.delete_channel"
 
 class CreateMeasurementChannelCommand(Command):
     """Create a CT secondary MeasurementChannel from an explicit definition."""

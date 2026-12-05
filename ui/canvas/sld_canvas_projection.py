@@ -14,6 +14,8 @@ SLD document or the Core network.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from time import perf_counter
+from math import isfinite
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
@@ -21,6 +23,7 @@ from core.application.read_models import ElementReadModel, StudyResultReadModel
 
 from ui.equipment.symbol.symbol_base import SymbolBase
 from ui.sld.sld_model import SLDAnnotationBlock, SLDConnection, SLDModel, SLDNode, SLDEndpoint, SLDRoute, SLDPresentationLayer
+from ui.sld.instrumentation_wiring_projection import SLDInstrumentationWiringProjection
 from ui.canvas.draft_sld_projection import DraftSLDCanvasSnapshot
 
 
@@ -90,6 +93,10 @@ class SLDCanvasAnnotation:
     layer_order: int = 0
     layer_locked: bool = False
     priority: int = 100
+    selection_kind: str | None = None
+    layout_identity: str | None = None
+    anchor_x: float | None = None
+    anchor_y: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +106,7 @@ class SLDCanvasSnapshot:
     nodes: tuple[SLDCanvasNode, ...]
     connections: tuple[SLDCanvasConnection, ...]
     annotations: tuple[SLDCanvasAnnotation, ...] = ()
+    physical_wiring_diagnostics: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +132,12 @@ class SLDCanvasProjection:
             raise TypeError("read_model_provider must be callable or None.")
         self._read_model_provider = read_model_provider
         self._study_result: StudyResultReadModel | None = None
+        self._last_project_metrics: dict[str, object] = {}
+
+    @property
+    def last_project_metrics(self) -> dict[str, object]:
+        """Return a defensive copy of the latest successful SLD snapshot projection metrics."""
+        return dict(self._last_project_metrics)
 
     def set_study_result(self, result: StudyResultReadModel | None) -> bool:
         """Set the selected Application result and report whether the canvas must refresh."""
@@ -147,19 +161,195 @@ class SLDCanvasProjection:
         model: SLDModel,
         annotation_blocks: tuple[SLDAnnotationBlock, ...] | list[SLDAnnotationBlock] = (),
         layers: tuple[SLDPresentationLayer, ...] | list[SLDPresentationLayer] = (),
+        instrumentation_wiring: SLDInstrumentationWiringProjection | None = None,
+        terminal_block_layouts: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> SLDCanvasSnapshot:
         """Project SLD structure and resolve annotation values from Application read models."""
         if not isinstance(model, SLDModel):
             raise TypeError("model must be an SLDModel.")
+        if terminal_block_layouts is None:
+            terminal_block_layouts = {}
+        if not isinstance(terminal_block_layouts, Mapping):
+            raise TypeError("terminal_block_layouts must be a mapping or None.")
+        normalized_terminal_layouts: dict[str, dict[str, Any]] = {}
+        for block_id, layout in terminal_block_layouts.items():
+            if not isinstance(block_id, str) or not block_id or block_id != block_id.strip():
+                raise ValueError("Terminal-block layout keys must be canonical non-empty IDs.")
+            if not isinstance(layout, Mapping):
+                raise TypeError("Terminal-block layout entries must be mappings.")
+            offset_x = layout.get("offset_x", 70.0)
+            offset_y = layout.get("offset_y", 60.0)
+            visible = layout.get("visible", True)
+            if (
+                isinstance(offset_x, bool) or not isinstance(offset_x, (int, float))
+                or not isfinite(float(offset_x))
+                or isinstance(offset_y, bool) or not isinstance(offset_y, (int, float))
+                or not isfinite(float(offset_y))
+            ):
+                raise ValueError("Terminal-block layout offsets must be finite numbers.")
+            if not isinstance(visible, bool):
+                raise ValueError("Terminal-block layout visibility must be boolean.")
+            normalized_terminal_layouts[block_id] = {
+                "offset_x": float(offset_x),
+                "offset_y": float(offset_y),
+                "visible": visible,
+            }
+        project_started = perf_counter()
+        if instrumentation_wiring is not None and not isinstance(instrumentation_wiring, SLDInstrumentationWiringProjection):
+            raise TypeError("instrumentation_wiring must be an SLDInstrumentationWiringProjection or None.")
         layer_by_id = {layer.layer_id: layer for layer in layers}
         if not layer_by_id:
             layer_by_id = {"default": SLDPresentationLayer("default", "Default")}
         nodes = tuple(self._project_node(node, self._require_layer(layer_by_id, node.layer_id)) for node in model.nodes)
         connections = tuple(self._project_connection(connection, self._require_layer(layer_by_id, connection.layer_id)) for connection in model.connections)
+        physical_diagnostics: tuple[str, ...] = ()
+        physical_connection_count = 0
+        if instrumentation_wiring is not None:
+            if "default" not in layer_by_id:
+                raise ValueError("Physical instrumentation wiring requires the SLD default presentation layer.")
+            physical_connections = []
+            diagnostics = []
+            occupied_connection_ids = {item.connection_id for item in model.connections}
+            projected_connection_ids: set[str] = set()
+            for record in instrumentation_wiring.records:
+                diagnostics.extend(
+                    f"{record.carrier_kind} {record.carrier_tag}: {message}"
+                    for message in record.diagnostics
+                )
+                for segment in record.segments:
+                    if segment.projection_id in occupied_connection_ids or segment.projection_id in projected_connection_ids:
+                        diagnostics.append(
+                            f"{record.carrier_kind} {record.carrier_tag}: transient projection identity "
+                            f"{segment.projection_id!r} collides with another SLD connection."
+                        )
+                        continue
+                    projected_connection_ids.add(segment.projection_id)
+                    physical_connections.append(SLDCanvasConnection(
+                        connection_id=segment.projection_id,
+                        source_node_id=segment.source.node_id,
+                        target_node_id=segment.target.node_id,
+                        source_endpoint=segment.source,
+                        target_endpoint=segment.target,
+                        route=segment.route,
+                        connection_kind="instrumentation",
+                        presentation_owner="application_projection",
+                        projection_source="instrumentation_wiring",
+                        properties=MappingProxyType({
+                            "carrier_kind": segment.carrier_kind,
+                            "carrier_id": segment.carrier_id,
+                            "carrier_tag": segment.carrier_tag,
+                            "conductor_role": segment.conductor_role,
+                            "segment_index": segment.segment_index,
+                            "cable_id": segment.cable_id,
+                            "cable_tag": segment.cable_tag,
+                            "core_id": segment.core_id,
+                            "core_number": segment.core_number,
+                            "signal_tags": segment.signal_tags,
+                            "signal_ids": segment.signal_ids,
+                            "source_terminal_point_id": segment.source.terminal_point_id,
+                            "target_terminal_point_id": segment.target.terminal_point_id,
+                        }),
+                        layer_id="default",
+                        layer_visible=layer_by_id["default"].visible,
+                        layer_opacity=layer_by_id["default"].opacity,
+                        layer_order=layer_by_id["default"].order,
+                        layer_locked=layer_by_id["default"].locked,
+                    ))
+            for block in instrumentation_wiring.terminal_blocks:
+                diagnostics.extend(block.diagnostics)
+                if block.panel_node_id is not None and not any(
+                    node.node_id == block.panel_node_id for node in nodes
+                ):
+                    diagnostics.append(
+                        f"Terminal block {block.tag}: panel SLD node "
+                        f"{block.panel_node_id} is absent from the projected snapshot."
+                    )
+            connections += tuple(physical_connections)
+            physical_connection_count = len(physical_connections)
+            physical_diagnostics = tuple(diagnostics)
         nodes_by_id = {node.node_id: node for node in nodes}
         annotations = tuple(self._project_annotation(block, nodes_by_id, self._require_layer(layer_by_id, block.layer_id)) for block in annotation_blocks)
         annotations += self._project_study_result_annotations(nodes, self._study_result)
-        return SLDCanvasSnapshot(nodes=nodes, connections=connections, annotations=annotations)
+        if instrumentation_wiring is not None:
+            occupied_annotation_ids = {item.block_id for item in annotations}
+            terminal_annotations = []
+            terminal_row_offset = 0.0
+            for block in instrumentation_wiring.terminal_blocks:
+                panel_node = nodes_by_id.get(block.panel_node_id) if block.panel_node_id else None
+                if panel_node is None or not block.complete:
+                    continue
+                block_annotation_id = f"__gf_terminal_block__:{block.id}"
+                point_annotation_ids = tuple(
+                    f"__gf_terminal_point__:{point.id}" for point in block.terminal_points
+                )
+                candidate_ids = (block_annotation_id, *point_annotation_ids)
+                collisions = tuple(value for value in candidate_ids if value in occupied_annotation_ids)
+                if collisions:
+                    physical_diagnostics += (
+                        f"Terminal block {block.tag}: transient annotation identity "
+                        f"{collisions[0]!r} collides with an authored SLD annotation.",
+                    )
+                    continue
+                layout = normalized_terminal_layouts.get(block.id, {})
+                layout_x = layout.get("offset_x", 70.0)
+                layout_y = layout.get("offset_y", 60.0 + terminal_row_offset)
+                layout_visible = layout.get("visible", True)
+                terminal_annotations.append(SLDCanvasAnnotation(
+                    block_id=block_annotation_id,
+                    node_id=panel_node.node_id,
+                    x=panel_node.x + layout_x,
+                    y=panel_node.y + layout_y,
+                    text=f"{block.tag} — {block.location}",
+                    visible=layout_visible,
+                    layer_id=panel_node.layer_id,
+                    layer_visible=panel_node.layer_visible,
+                    layer_opacity=panel_node.layer_opacity,
+                    layer_order=panel_node.layer_order,
+                    layer_locked=panel_node.layer_locked,
+                    priority=25,
+                    selection_kind="terminal_block",
+                    layout_identity=block.id,
+                    anchor_x=panel_node.x,
+                    anchor_y=panel_node.y,
+                ))
+                for point_index, point in enumerate(block.terminal_points):
+                    point_text = (
+                        f"{point.terminal_number}: {point.designation}"
+                        + (f" ({point.manufacturer_designation})" if point.manufacturer_designation else "")
+                        + f" — {point.function}"
+                    )
+                    terminal_annotations.append(SLDCanvasAnnotation(
+                        block_id=f"__gf_terminal_point__:{point.id}",
+                        node_id=panel_node.node_id,
+                        x=panel_node.x + layout_x,
+                        y=panel_node.y + layout_y + 18.0 + (point_index * 16.0),
+                        text=point_text,
+                        visible=layout_visible,
+                        layer_id=panel_node.layer_id,
+                        layer_visible=panel_node.layer_visible,
+                        layer_opacity=panel_node.layer_opacity,
+                        layer_order=panel_node.layer_order,
+                        layer_locked=panel_node.layer_locked,
+                        priority=26,
+                        selection_kind="terminal_point",
+                    ))
+                occupied_annotation_ids.update(candidate_ids)
+                terminal_row_offset += 24.0 + (len(block.terminal_points) * 16.0)
+            annotations += tuple(terminal_annotations)
+        snapshot = SLDCanvasSnapshot(
+            nodes=nodes, connections=connections, annotations=annotations,
+            physical_wiring_diagnostics=physical_diagnostics,
+        )
+        self._last_project_metrics = {
+            "node_count": len(snapshot.nodes),
+            "connection_count": len(snapshot.connections),
+            "annotation_count": len(snapshot.annotations),
+            "physical_wiring_connection_count": physical_connection_count,
+            "physical_wiring_diagnostic_count": len(physical_diagnostics),
+            "layer_count": len(layer_by_id),
+            "project_seconds": max(0.0, perf_counter() - project_started),
+        }
+        return snapshot
 
     @staticmethod
     def _require_layer(layers: Mapping[str, SLDPresentationLayer], layer_id: str) -> SLDPresentationLayer:

@@ -43,7 +43,6 @@ class MeasurementSampleAttestation:
     channel_id: str
     quality: MeasurementQuality
     available: bool
-    diagnostic_codes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("producer_id", "project_id", "timestamp_domain", "signature", "channel_id"):
@@ -60,14 +59,6 @@ class MeasurementSampleAttestation:
             raise TypeError("quality must be a MeasurementQuality.")
         if not isinstance(self.available, bool):
             raise TypeError("available must be bool.")
-        if isinstance(self.diagnostic_codes, (str, bytes)):
-            raise TypeError("diagnostic_codes must be a tuple of canonical strings.")
-        codes = tuple(self.diagnostic_codes)
-        if any(not isinstance(code, str) or not code.strip() or code != code.strip() for code in codes):
-            raise ValueError("diagnostic_codes must contain canonical non-empty strings.")
-        if len(set(codes)) != len(codes):
-            raise ValueError("diagnostic_codes cannot contain duplicates.")
-        object.__setattr__(self, "diagnostic_codes", codes)
 
 
 class MeasurementChannelService:
@@ -101,8 +92,8 @@ class MeasurementChannelService:
         self._max_source_clock_skew_seconds = float(max_source_clock_skew_seconds)
         self._execution_lock = execution_lock if execution_lock is not None else RLock()
         self._sample_update_authority = object()
-        self._project_id: str | None = None
         self._context: Any | None = None
+        self._project_id: str | None = None
         self._activation_generation = 0
         self._channel_usage_validator: Callable[[str], bool] | None = None
         self._network: Network | None = None
@@ -125,7 +116,7 @@ class MeasurementChannelService:
         self._execution_lock = execution_lock
 
     def bind_channel_usage_validator(self, validator: Callable[[str], bool] | None) -> None:
-        """Bind the existing Protection configuration authority's channel-reference check."""
+        """Bind Application-owned reference validation for safe channel edits."""
         if validator is not None and not callable(validator):
             raise TypeError("channel usage validator must be callable or None.")
         self._channel_usage_validator = validator
@@ -219,16 +210,14 @@ class MeasurementChannelService:
                 raise ValueError("Measurement sample sequence must increase monotonically.")
             if channel.timestamp is not None and attestation.timestamp < channel.timestamp:
                 raise ValueError("Measurement source timestamp cannot move backwards.")
-            validated_value = channel.validate_source_value(value)
             channel.update(
-                validated_value,
+                value,
                 _authority=self._sample_update_authority,
                 timestamp=float(attestation.timestamp),
                 timestamp_domain=attestation.timestamp_domain,
                 quality=quality,
                 available=available,
                 sample_sequence=attestation.sample_sequence,
-                diagnostic_codes=attestation.diagnostic_codes,
             )
             handler = self._sample_published_handler
             if handler is not None:
@@ -249,9 +238,8 @@ class MeasurementChannelService:
     ) -> Any:
         """Reconstruct candidate project channels and return one rollback callback.
 
-        Candidate instrumentation is supplied explicitly by the project
-        lifecycle. It is never read from the currently active Application
-        facade, which may still represent the project being replaced.
+        Candidate instrumentation is passed explicitly by project lifecycle;
+        it is not read from the currently active Application facade.
         """
         if context is None:
             if definitions:
@@ -285,16 +273,36 @@ class MeasurementChannelService:
                         )
                     provisioned_source_installations.add(installation_id)
                 if isinstance(channel.source, CurrentTransformer):
-                    self._validate_ct_channel_definition(
+                    self._validate_ct_channel_definition(definition, channel, existing_channels=next_channels)
+                    channel.reset(
+                        0.0, quality=MeasurementQuality.UNKNOWN, available=False,
+                        timestamp=None, sample_sequence=None,
+                    )
+                elif (
+                    channel.signal_type is MeasurementSignalType.TEMPERATURE
+                    and not isinstance(channel.source_reference, MeasurementSourceReference)
+                ):
+                    self._validate_temperature_channel_definition(definition, channel)
+                    channel.reset(
+                        0.0, quality=MeasurementQuality.UNKNOWN, available=False,
+                        timestamp=None, sample_sequence=None,
+                    )
+                elif str(getattr(channel.source, "element_type", type(channel.source).__name__)).strip().upper() in {"PT", "CVT"}:
+                    self._validate_voltage_channel_definition(
                         definition, channel, existing_channels=next_channels
                     )
+                    channel.reset(
+                        0.0, quality=MeasurementQuality.UNKNOWN, available=False,
+                        timestamp=None, sample_sequence=None,
+                    )
+                # Bind immutable producer identity before sealing the channel.
                 channel.producer_id = self._normalize_optional_id(definition.get("producer_id"))
                 channel._bind_sample_update_authority(self._sample_update_authority)
                 next_channels[channel.id] = channel
 
         previous = self.snapshot_state()
-        self._project_id = next_project_id
         self._context = context
+        self._project_id = next_project_id
         self._activation_generation = generation if context is not None else 0
         self._network = network if context is not None else None
         self._channels = next_channels
@@ -351,18 +359,15 @@ class MeasurementChannelService:
 
     def serialize_definitions(self) -> list[dict[str, Any]]:
         """Return persistent configuration only; live sample state is excluded."""
-        return [
-            self._serialize_channel(self._channels[channel_id])
-            for channel_id in sorted(self._channels)
-        ]
+        return [self._serialize_channel(self._channels[channel_id]) for channel_id in sorted(self._channels)]
 
     def create_channel(
         self, *, definition: Mapping[str, Any], transaction: Transaction,
-    ) -> ApplicationResult[MeasurementChannel]:
-        """Author one CT secondary channel through the active Application transaction."""
+    ) -> ApplicationResult[str]:
+        """Author one explicitly configured CT or PT/CVT secondary channel transactionally."""
         self._require_transaction(transaction)
         with self._execution_lock:
-            channel = self._build_ct_channel(definition)
+            channel = self._build_configured_channel(definition)
             if channel.id in self._channels:
                 raise ValueError(f"Measurement channel already exists: {channel.id}")
             previous = self._channels
@@ -371,44 +376,127 @@ class MeasurementChannelService:
             transaction.record_undo(lambda previous=previous: self._restore_channels(previous))
             self._channels = next_channels
             return ApplicationResult.success_result(
-                value=channel,
+                value=channel.id,
                 message=f"CT secondary measurement channel created: {channel.id}",
                 metadata={"channel_id": channel.id, "source_id": channel.source_id,
                           "terminal_role": channel.source_terminal.terminal_role},
             )
 
+    def create_temperature_channel(
+        self, *, definition: Mapping[str, Any], transaction: Transaction,
+    ) -> ApplicationResult[str]:
+        """Author a temperature engineering channel from an explicit source terminal."""
+        self._require_transaction(transaction)
+        with self._execution_lock:
+            channel = self._build_temperature_channel(definition)
+            if channel.id in self._channels:
+                raise ValueError(f"Measurement channel already exists: {channel.id}")
+            previous = self._channels
+            next_channels = dict(previous)
+            next_channels[channel.id] = channel
+            transaction.record_undo(lambda previous=previous: self._restore_channels(previous))
+            self._channels = next_channels
+            return ApplicationResult.success_result(
+                value=channel.id,
+                message=f"Temperature measurement channel created: {channel.id}",
+                metadata={"channel_id": channel.id, "source_id": channel.source_id,
+                          "terminal_role": channel.source_terminal.terminal_role},
+            )
+
+    def _build_temperature_channel(self, definition: Mapping[str, Any]) -> MeasurementChannel:
+        if not isinstance(definition, Mapping):
+            raise TypeError("Temperature channel definition must be a mapping.")
+        if self._context is None or self._network is None or self._project_id != self._context.project_id:
+            raise RuntimeError("Temperature channel authoring requires an active project and Network.")
+        channel = self._provision_definition(self._context, self._network, definition)
+        self._validate_temperature_channel_definition(definition, channel)
+        producer_id = self._normalize_optional_id(definition.get("producer_id"))
+        channel.producer_id = producer_id
+        channel.reset(0.0, quality=MeasurementQuality.UNKNOWN, available=False,
+                      timestamp=None, sample_sequence=None)
+        channel._bind_sample_update_authority(self._sample_update_authority)
+        return channel
+
+    def _validate_temperature_channel_definition(
+        self, definition: Mapping[str, Any], channel: MeasurementChannel
+    ) -> None:
+        if channel.signal_type is not MeasurementSignalType.TEMPERATURE:
+            raise ValueError("Temperature measurement channels must expose TEMPERATURE.")
+        if channel.phase is not MeasurementPhase.NONE:
+            raise ValueError("Temperature measurement channels must use phase NONE.")
+        if not channel.unit:
+            raise ValueError("Temperature measurement channels require an explicit engineering unit.")
+        producer_id = self._normalize_optional_id(definition.get("producer_id"))
+        if producer_id is None:
+            raise ValueError("Temperature measurement channels require an explicit producer_id.")
+        timestamp_domain = definition.get("timestamp_domain")
+        if not isinstance(timestamp_domain, str) or not timestamp_domain.strip() or timestamp_domain != timestamp_domain.strip():
+            raise ValueError("Temperature measurement channels require an explicit canonical timestamp_domain.")
+        if self._clock_domain is None or timestamp_domain != self._clock_domain:
+            raise ValueError("Temperature channel timestamp_domain must match the trusted Application clock domain.")
+        if "scale" not in definition or "polarity" not in definition or "stale_after" not in definition:
+            raise ValueError("Temperature channels require explicit scale, polarity and stale_after settings.")
+        if not math.isfinite(float(channel.scale)) or float(channel.scale) <= 0.0:
+            raise ValueError("Temperature channel scale must be finite and positive.")
+        if float(channel.polarity) not in (-1.0, 1.0):
+            raise ValueError("Temperature channel polarity must be +1.0 or -1.0.")
+        if channel.stale_after is None or not math.isfinite(float(channel.stale_after)) or float(channel.stale_after) <= 0.0:
+            raise ValueError("Temperature channel stale_after must be finite and positive.")
+        if not math.isfinite(float(channel.nominal_value)):
+            raise ValueError("Temperature channel nominal_value must be finite.")
+
     def update_channel(
         self, *, channel_id: str, definition: Mapping[str, Any], transaction: Transaction,
-    ) -> ApplicationResult[MeasurementChannel]:
+    ) -> ApplicationResult[str]:
         """Replace an unbound CT channel definition without mutating a sealed channel."""
         self._require_transaction(transaction)
         normalized_id = self._normalize_id(channel_id)
         with self._execution_lock:
             previous_channel = self.require(normalized_id)
             self._ensure_channel_unbound(normalized_id)
+            if isinstance(getattr(previous_channel, "source_reference", None), MeasurementSourceReference):
+                raise ValueError(
+                    "Physical-source channel definitions are project-instrumentation-owned; "
+                    "replace the source installation through the project activation workflow."
+                )
             if not isinstance(definition, Mapping):
                 raise TypeError("Measurement channel definition must be a mapping.")
             supplied_id = definition.get("channel_id", definition.get("id", normalized_id))
             if supplied_id is not None and self._normalize_id(supplied_id) != normalized_id:
                 raise ValueError("Updating a measurement channel cannot change its identity.")
+            supplied_producer = self._normalize_optional_id(
+                definition.get("producer_id", previous_channel.producer_id)
+            )
+            if supplied_producer != previous_channel.producer_id:
+                raise ValueError(
+                    "Measurement producer identity is immutable after channel activation; "
+                    "create a new channel through an explicit producer rebind workflow."
+                )
             candidate_data = self._serialize_channel(previous_channel)
             candidate_data.update(dict(definition))
+            candidate_data["producer_id"] = previous_channel.producer_id
             candidate_data["channel_id"] = normalized_id
-            channel = self._build_ct_channel(candidate_data)
+            channel = self._build_configured_channel(candidate_data)
             previous = self._channels
             next_channels = dict(previous)
             next_channels[normalized_id] = channel
             transaction.record_undo(lambda previous=previous: self._restore_channels(previous))
             self._channels = next_channels
             return ApplicationResult.success_result(
-                value=channel,
+                value=channel.id,
                 message=f"CT secondary measurement channel updated: {normalized_id}",
-                metadata={"channel_id": normalized_id},
+                metadata={
+                    "channel_id": normalized_id,
+                    "source_id": channel.source_id,
+                    "terminal_role": channel.source_terminal.terminal_role,
+                    "previous_source_id": previous_channel.source_id,
+                    "previous_terminal_role": previous_channel.source_terminal.terminal_role,
+                },
             )
 
     def delete_channel(
         self, *, channel_id: str, transaction: Transaction,
-    ) -> ApplicationResult[MeasurementChannel]:
+    ) -> ApplicationResult[str]:
         """Delete an unbound CT channel; references must be explicitly unbound first."""
         self._require_transaction(transaction)
         normalized_id = self._normalize_id(channel_id)
@@ -421,9 +509,15 @@ class MeasurementChannelService:
             transaction.record_undo(lambda previous=previous: self._restore_channels(previous))
             self._channels = next_channels
             return ApplicationResult.success_result(
-                value=channel,
+                value=channel.id,
                 message=f"CT secondary measurement channel deleted: {normalized_id}",
-                metadata={"channel_id": normalized_id},
+                metadata={
+                    "channel_id": normalized_id,
+                    "source_id": channel.source_id,
+                    "terminal_role": getattr(
+                        getattr(channel, "source_terminal", None), "terminal_role", None
+                    ),
+                },
             )
 
     @staticmethod
@@ -439,27 +533,104 @@ class MeasurementChannelService:
         validator = self._channel_usage_validator
         if validator is None:
             raise RuntimeError(
-                "Protection channel-reference validation is not configured; editing or deleting a channel is denied."
+                "Protection/Control channel-reference validation is not configured; editing or deleting a channel is denied."
             )
         if validator(channel_id):
             raise ValueError(
-                f"Measurement channel {channel_id!r} is still referenced by Protection configuration; "
+                f"Measurement channel {channel_id!r} is still referenced by Protection or Control configuration; "
                 "unbind every consumer before editing or deleting it."
             )
 
-    def _ensure_unique_ct_source(self, source_id: str, terminal_role: str, channel_id: str) -> None:
-        for existing_id, existing in self._channels.items():
-            if existing_id == channel_id:
-                continue
-            reference = existing.source_terminal
-            if (
-                getattr(existing.source, "id", None) == source_id
-                and isinstance(reference, EndpointReference)
-                and reference.terminal_role == terminal_role
-            ):
-                raise ValueError(
-                    f"CT secondary terminal {source_id}:{terminal_role} already has measurement channel {existing_id!r}."
-                )
+
+    def _build_configured_channel(self, definition: Mapping[str, Any]) -> MeasurementChannel:
+        """Build only explicitly configured CT-current or PT/CVT-voltage channels."""
+        terminal_data = definition.get("source_terminal", definition.get("source_terminal_reference"))
+        if not isinstance(terminal_data, Mapping):
+            raise ValueError("Measurement channel authoring requires an explicit source_terminal mapping.")
+        equipment_type = str(terminal_data.get("equipment_type", "")).strip().lower()
+        if equipment_type == "ct":
+            return self._build_ct_channel(definition)
+        if equipment_type in {"pt", "cvt"}:
+            return self._build_voltage_channel(definition)
+        raise ValueError("Only explicit CT, PT or CVT secondary channel sources are supported.")
+
+    def _build_voltage_channel(self, definition: Mapping[str, Any]) -> MeasurementChannel:
+        """Build a PT/CVT voltage channel from an explicitly selected secondary terminal."""
+        if not isinstance(definition, Mapping):
+            raise TypeError("Voltage measurement channel definition must be a mapping.")
+        if self._context is None or self._network is None or self._project_id != self._context.project_id:
+            raise RuntimeError("PT/CVT voltage channel authoring requires an active project and Network.")
+        channel_id = self._normalize_id(definition.get("channel_id", definition.get("id")))
+        source_id = self._normalize_id(definition.get("source", definition.get("source_id")))
+        terminal_data = definition.get("source_terminal", definition.get("source_terminal_reference"))
+        if not isinstance(terminal_data, Mapping):
+            raise ValueError("PT/CVT voltage channel authoring requires an explicit source_terminal mapping.")
+        reference = self._endpoint_reference(terminal_data)
+        source_type = str(getattr(reference.equipment_type, "value", "")).strip().upper()
+        roles = {"PT": {"secondary_a", "secondary_b"}, "CVT": {"X1", "X2"}}
+        if source_type not in roles or reference.terminal_role not in roles[source_type]:
+            raise ValueError("Voltage channels must reference PT secondary_a/secondary_b or CVT X1/X2.")
+        if reference.equipment_id != source_id:
+            raise ValueError("PT/CVT source identity does not match source_terminal identity.")
+        source = self._network.get_by_identity(source_id)
+        actual_type = str(getattr(source, "element_type", type(source).__name__)).strip().upper()
+        if actual_type != source_type:
+            raise ValueError(f"Measurement source {source_id!r} is not the referenced {source_type}.")
+        producer_id = self._normalize_optional_id(definition.get("producer_id"))
+        if producer_id is None:
+            raise ValueError("PT/CVT voltage channels require an explicit producer_id.")
+        channel = self._provision_definition(self._context, self._network, definition)
+        self._validate_voltage_channel_definition(definition, channel, existing_channels=self._channels)
+        channel.reset(0.0, quality=MeasurementQuality.UNKNOWN, available=False, timestamp=None, sample_sequence=None)
+        channel.producer_id = producer_id
+        channel._bind_sample_update_authority(self._sample_update_authority)
+        return channel
+
+    def _validate_voltage_channel_definition(
+        self, definition: Mapping[str, Any], channel: MeasurementChannel,
+        *, existing_channels: Mapping[str, MeasurementChannel],
+    ) -> None:
+        """Validate PT/CVT voltage source, terminal, engineering and producer identity."""
+        source_type = str(getattr(channel.source, "element_type", type(channel.source).__name__)).strip().upper()
+        roles = {"PT": {"secondary_a", "secondary_b"}, "CVT": {"X1", "X2"}}
+        reference = channel.source_terminal
+        if source_type not in roles or not isinstance(reference, EndpointReference):
+            raise ValueError("Voltage channel source must be an authoritative PT/CVT terminal.")
+        if reference.terminal_role not in roles[source_type] or reference.equipment_id != getattr(channel.source, "id", None):
+            raise ValueError("PT/CVT voltage channel must identify its own physical secondary terminal.")
+        if channel.signal_type is not MeasurementSignalType.VOLTAGE:
+            raise ValueError("PT/CVT secondary channels must expose VOLTAGE.")
+        if channel.phase is MeasurementPhase.NONE:
+            raise ValueError("PT/CVT voltage channels require an explicit phase or sequence designation.")
+        if not isinstance(channel.unit, str) or channel.unit.strip().upper() not in {"V", "KV"}:
+            raise ValueError("PT/CVT voltage channel unit must be V or kV.")
+        if "phase" not in definition:
+            raise ValueError("PT/CVT voltage channels require an explicit phase setting.")
+        if self._normalize_optional_id(definition.get("producer_id")) is None:
+            raise ValueError("PT/CVT voltage channels require an explicit producer_id.")
+        timestamp_domain = definition.get("timestamp_domain")
+        if not isinstance(timestamp_domain, str) or not timestamp_domain.strip() or timestamp_domain != timestamp_domain.strip():
+            raise ValueError("PT/CVT voltage channels require an explicit timestamp_domain.")
+        if self._clock_domain is None or timestamp_domain != self._clock_domain:
+            raise ValueError("PT/CVT timestamp_domain must match the trusted Application clock domain.")
+        for field in ("scale", "polarity", "stale_after"):
+            if field not in definition:
+                raise ValueError(f"PT/CVT voltage channels require explicit {field}.")
+        nominal, scale, polarity, stale = map(float, (
+            channel.nominal_value, channel.scale, channel.polarity, channel.stale_after
+        ))
+        if not math.isfinite(nominal) or nominal <= 0 or not math.isfinite(scale) or scale <= 0:
+            raise ValueError("PT/CVT nominal voltage and scale must be finite and positive.")
+        if polarity not in (-1.0, 1.0) or not math.isfinite(stale) or stale <= 0:
+            raise ValueError("PT/CVT polarity must be +/-1 and stale_after must be finite and positive.")
+        for existing_id, existing in existing_channels.items():
+            old_ref = existing.source_terminal
+            old_type = str(getattr(existing.source, "element_type", type(existing.source).__name__)).strip().upper()
+            if (existing_id != channel.id and old_type == source_type
+                    and getattr(existing.source, "id", None) == channel.source.id
+                    and isinstance(old_ref, EndpointReference)
+                    and old_ref.terminal_role == reference.terminal_role):
+                raise ValueError(f"{source_type} secondary terminal {channel.source.id}:{reference.terminal_role} already has channel {existing_id!r}.")
 
     def _build_ct_channel(self, definition: Mapping[str, Any]) -> MeasurementChannel:
         if not isinstance(definition, Mapping):
@@ -491,6 +662,10 @@ class MeasurementChannelService:
         self._validate_ct_channel_definition(
             definition, channel, existing_channels=self._channels
         )
+        channel.reset(
+            0.0, quality=MeasurementQuality.UNKNOWN, available=False,
+            timestamp=None, sample_sequence=None,
+        )
         channel.producer_id = producer_id
         channel._bind_sample_update_authority(self._sample_update_authority)
         return channel
@@ -512,6 +687,8 @@ class MeasurementChannelService:
             raise ValueError("CT measurement channels must originate from physical secondary terminal S1 or S2.")
         if channel.signal_type is not MeasurementSignalType.CURRENT:
             raise ValueError("CT secondary channels must expose a CURRENT signal.")
+        if channel.phase not in {MeasurementPhase.A, MeasurementPhase.B, MeasurementPhase.C, MeasurementPhase.N}:
+            raise ValueError("CT secondary channel phase must be A, B, C or N; NONE/sequence phases are not valid for an individual CT secondary.")
         if self._normalize_optional_id(definition.get("producer_id")) is None:
             raise ValueError("CT secondary channels require an explicit producer_id; no producer is inferred.")
         timestamp_domain = definition.get("timestamp_domain")
@@ -521,7 +698,9 @@ class MeasurementChannelService:
             or timestamp_domain != timestamp_domain.strip()
         ):
             raise ValueError("CT secondary channels require an explicit canonical timestamp_domain.")
-        if self._clock_domain is not None and timestamp_domain != self._clock_domain:
+        if self._clock_domain is None or not self._clock_domain.strip():
+            raise ValueError("CT channel authoring requires a configured trusted Application clock domain.")
+        if timestamp_domain != self._clock_domain:
             raise ValueError("CT channel timestamp_domain must match the configured trusted Application clock domain.")
         if "phase" not in definition:
             raise ValueError("CT secondary channels require an explicit phase setting.")
@@ -634,7 +813,11 @@ class MeasurementChannelService:
                 or timestamp_domain != timestamp_domain.strip()
             ):
                 raise ValueError("Physical sensor channels require an explicit canonical timestamp_domain.")
-            if self._clock_domain is not None and timestamp_domain != self._clock_domain:
+            if (
+                not isinstance(self._clock_domain, str)
+                or not self._clock_domain.strip()
+                or timestamp_domain != self._clock_domain
+            ):
                 raise ValueError("Physical sensor timestamp_domain must match the configured trusted Application clock domain.")
             if "stale_after" not in definition:
                 raise ValueError("Physical sensor channels require an explicit stale_after duration.")
@@ -676,11 +859,6 @@ class MeasurementChannelService:
         source = network.get_by_identity(source_id)
         if getattr(source, "id", None) != source_id:
             raise ValueError(f"Measurement source '{source_id}' could not be resolved.")
-        if isinstance(source, CurrentTransformer) and (
-            getattr(reference.equipment_type, "value", None) != "ct"
-            or reference.terminal_role not in {"S1", "S2"}
-        ):
-            raise ValueError("CT measurement channels must resolve to the physical S1 or S2 secondary terminal.")
         signal_type = self._enum_value(MeasurementSignalType, definition.get("signal_type"), "signal_type")
         phase = self._enum_value(MeasurementPhase, definition.get("phase", MeasurementPhase.NONE.value), "phase")
         terminal = resolve_terminal_reference(context, reference)
@@ -698,8 +876,6 @@ class MeasurementChannelService:
             polarity=float(definition.get("polarity", 1.0)),
             timestamp_domain=definition.get("timestamp_domain"),
             stale_after=definition.get("stale_after"),
-            available=False,
-            quality=MeasurementQuality.UNKNOWN,
         )
 
     @staticmethod

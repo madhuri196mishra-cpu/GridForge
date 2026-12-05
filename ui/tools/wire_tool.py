@@ -272,6 +272,7 @@ class WireTool(ToolBase):
                 endpoint_a=endpoint_from,
                 endpoint_b=endpoint_to,
                 presentation_route=presentation_route,
+                presentation_layer_id=self._wire_layer_id or "default",
             )
         return self.execute_command(command)
 

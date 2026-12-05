@@ -8,15 +8,18 @@
 from __future__ import annotations
 
 from typing import Any, Optional, Tuple
-from math import cos, radians, sin
+from math import cos, isfinite, radians, sin
 
 from core.application.commands.sld_commands import SetSLDNodePositionsCommand, SetSLDNodeTransformsCommand
+from core.application.commands.draft_commands import UpdateDraftEquipmentCommand
+from core.application.commands.selection_commands import MoveSelectionBatchCommand
 from ui.equipment.symbol.symbol_base import SymbolBase
 from core.application.services.insertion_contract import INSERTION_CONTRACTS
 from .electrical_insertion_tool import ElectricalInsertionTool
 from ui.core.qt import QPointF
 from ui.canvas.canvas_hit import CanvasHitKind, CanvasHitTarget
 from .tool_base import ToolBase
+from .tool_settings import ToolSettings
 
 
 class SelectTool(ToolBase):
@@ -31,6 +34,7 @@ class SelectTool(ToolBase):
     def __init__(self, controller: Any, application: Any, selection_manager: Any, snap_system: Any) -> None:
         super().__init__(controller=controller, application=application,
                          selection_manager=selection_manager, snap_system=snap_system)
+        self._drag_tolerance = self.DRAG_TOLERANCE
         self._pressed_object_id: Any = None
         self._pressed_scene_position: Optional[Tuple[float, float]] = None
         self._dragging = False
@@ -46,6 +50,8 @@ class SelectTool(ToolBase):
         self._grab_axis: str | None = None
         self._rotation_pivot: Tuple[float, float] | None = None
         self._pivot_pick_pending = False
+        self._terminal_block_drag_item: Any | None = None
+        self._terminal_block_drag_origin: Tuple[float, float] | None = None
 
     @property
     def tool_id(self) -> str:
@@ -58,6 +64,10 @@ class SelectTool(ToolBase):
     @property
     def description(self) -> str:
         return "Select, box-select, and drag-move SLD objects."
+
+    def apply_settings(self, settings: ToolSettings) -> None:
+        super().apply_settings(settings)
+        self._drag_tolerance = float(settings.get("drag_tolerance", self.DRAG_TOLERANCE))
 
     def on_activate(self) -> None:
         self._clear_pointer_state()
@@ -83,6 +93,25 @@ class SelectTool(ToolBase):
         self._route_edit_item = None
         self._route_edit_bend_index = None
         self._route_edit_position = None
+        self._terminal_block_drag_item = None
+        self._terminal_block_drag_origin = None
+        if (
+            self._pressed_hit.kind == CanvasHitKind.TERMINAL
+            and self._pressed_hit.terminal_kind == "terminal_block"
+        ):
+            self._terminal_block_drag_item = self._terminal_block_annotation_item(
+                self._pressed_hit.object_id
+            )
+            if self._terminal_block_drag_item is not None:
+                begin_drag = getattr(
+                    self._terminal_block_drag_item, "begin_drag", None
+                )
+                if callable(begin_drag):
+                    begin_drag()
+                position = self._terminal_block_drag_item.pos()
+                self._terminal_block_drag_origin = (
+                    float(position.x()), float(position.y())
+                )
         modifiers = self._event_modifiers(event)
 
         if self._pivot_pick_pending:
@@ -98,10 +127,12 @@ class SelectTool(ToolBase):
             return True
 
         if self._pressed_hit.kind == CanvasHitKind.SIMPLE_WIRE_SEGMENT:
-            core_connection_id = self._pressed_hit.core_connection_id
-            if core_connection_id is not None:
-                self._handle_connection_click(core_connection_id, modifiers)
-            if core_connection_id is not None or self._pressed_hit.draft_connection_id is not None:
+            connection_selection_id = (
+                self._pressed_hit.core_connection_id
+                or self._pressed_hit.draft_connection_id
+            )
+            if connection_selection_id is not None:
+                self._handle_connection_click(connection_selection_id, modifiers)
                 self._capture_route_edit_target(self._pressed_hit)
             return True
 
@@ -109,6 +140,11 @@ class SelectTool(ToolBase):
             core_connection_id = self._pressed_hit.core_connection_id
             if core_connection_id is not None:
                 self._handle_connection_click(core_connection_id, modifiers)
+            return True
+
+        if self._pressed_hit.kind == CanvasHitKind.TERMINAL:
+            if self._pressed_object_id is not None:
+                self._handle_terminal_click(self._pressed_object_id, modifiers)
             return True
 
         if self._pressed_object_id is None:
@@ -148,7 +184,7 @@ class SelectTool(ToolBase):
             return False
         current = self._xy(self._event_scene_position(event))
         self._dragging = self._dragging or (
-            self._distance(self._pressed_scene_position, current) >= self.DRAG_TOLERANCE
+            self._distance(self._pressed_scene_position, current) >= self._drag_tolerance
         )
 
         if self._grab_mode:
@@ -161,6 +197,21 @@ class SelectTool(ToolBase):
 
         if not self._dragging or self._pressed_object_id is None:
             return self._dragging
+        if (
+            self._pressed_hit.kind == CanvasHitKind.TERMINAL
+            and self._pressed_hit.terminal_kind == "terminal_block"
+            and self._terminal_block_drag_item is not None
+            and self._terminal_block_drag_origin is not None
+        ):
+            origin_x, origin_y = self._terminal_block_drag_origin
+            start_x, start_y = self._pressed_scene_position
+            self._terminal_block_drag_item.setPos(
+                origin_x + current[0] - start_x,
+                origin_y + current[1] - start_y,
+            )
+            return True
+        if self._pressed_hit.kind == CanvasHitKind.TERMINAL:
+            return True
         if self._pressed_hit.kind != CanvasHitKind.NODE:
             return True
         equipment_type = self._equipment_type_for(self._pressed_object_id)
@@ -226,7 +277,17 @@ class SelectTool(ToolBase):
             return True
 
         if self._dragging:
-            if self._pressed_hit.kind == CanvasHitKind.NONE and self._pressed_object_id is None:
+            if (
+                self._pressed_hit.kind == CanvasHitKind.TERMINAL
+                and self._pressed_hit.terminal_kind == "terminal_block"
+                and self._terminal_block_drag_item is not None
+            ):
+                commit = getattr(
+                    self._terminal_block_drag_item, "commit_drag_position", None
+                )
+                if callable(commit):
+                    commit()
+            elif self._pressed_hit.kind == CanvasHitKind.NONE and self._pressed_object_id is None:
                 self._box_select(self._pressed_scene_position, end, self._event_modifiers(event))
             elif self._pressed_hit.kind == CanvasHitKind.NODE and self._is_selected(self._pressed_object_id):
                 if self._insertion_active and self._insertion_tool is not None:
@@ -245,13 +306,6 @@ class SelectTool(ToolBase):
     def on_key_press(self, event: Any) -> bool:
         self._ensure_active()
         key = self._event_key(event)
-        if key in {16777223, 127}:  # Qt.Key_Delete
-            dispatch = getattr(self.get_controller(), "delete_selection", None)
-            if not callable(dispatch):
-                # Do not consume Delete in a partially composed tool host.
-                return False
-            dispatch()
-            return True
         if key == 16777216 or key in ("Escape", "escape"):  # Qt.Key_Escape
             return self.on_cancel()
         if key in (71, "G", "g"):  # Grab: arm the next pointer drag for the selected group.
@@ -526,23 +580,18 @@ class SelectTool(ToolBase):
     def _commit_drag_move(self, object_id: Any, end: Tuple[float, float]) -> None:
         application = self.application
         presentation = getattr(application, "presentation", None)
+        document_id = getattr(presentation, "document_id", None)
         model = getattr(presentation, "model", None)
-        if model is None:
+        if presentation is None or model is None:
             return
 
         start = self._pressed_scene_position
         if start is None:
             return
-        # Keep the pointer's grab offset out of the engineering translation.
-        # Snap the delta once so every selected node receives the same
-        # grid-aligned movement and relative geometry is preserved.
         delta_x = end[0] - start[0]
         delta_y = end[1] - start[1]
         snap_grid_point = getattr(self.get_snap_system(), "snap_grid_point", None)
         if callable(snap_grid_point):
-            # This translation-specific API bypasses cursor snap tolerance:
-            # the shared delta is grid-aligned even when the pointer grab
-            # offset is far from the nearest grid intersection.
             snapped_position = snap_grid_point(QPointF(delta_x, delta_y))
             if snapped_position is not None:
                 delta_x = float(snapped_position.x())
@@ -552,25 +601,94 @@ class SelectTool(ToolBase):
         selected_ids = tuple(manager.get_selected_ids(domain=manager.NODE))
         if object_id not in selected_ids:
             selected_ids = (object_id,)
+        selected_ids = tuple(dict.fromkeys(str(value) for value in selected_ids))
 
-        positions = []
+        draft_snapshot = None
+        if isinstance(document_id, str) and document_id.strip():
+            reader = getattr(application, "read_draft_network", None)
+            if callable(reader):
+                draft_snapshot = reader(document_id=document_id)
+        draft_equipment = {
+            str(item.get("draft_id")): item
+            for item in (draft_snapshot.get("equipment", ()) if isinstance(draft_snapshot, dict) else ())
+            if isinstance(item, dict) and item.get("draft_id") is not None
+        }
+
+        core_positions: list[dict[str, Any]] = []
+        draft_commands: list[Any] = []
+        unresolved_ids: list[str] = []
+        seen_node_ids: set[str] = set()
+        seen_draft_ids: set[str] = set()
         getter = getattr(model, "get_node_by_equipment_id_optional", None)
         node_getter = getattr(model, "get_node_optional", None)
         for selected_id in selected_ids:
-            node = getter(str(selected_id)) if callable(getter) else None
+            node = getter(selected_id) if callable(getter) else None
             if node is None and callable(node_getter):
-                node = node_getter(str(selected_id))
-            if node is None:
+                node = node_getter(selected_id)
+            if node is not None:
+                node_id = str(node.node_id)
+                if node_id not in seen_node_ids:
+                    seen_node_ids.add(node_id)
+                    core_positions.append({
+                        "node_id": node_id,
+                        "x": float(node.x) + delta_x,
+                        "y": float(node.y) + delta_y,
+                    })
                 continue
-            positions.append({
-                "node_id": str(node.node_id),
-                "x": float(node.x) + delta_x,
-                "y": float(node.y) + delta_y,
-            })
+            draft_item = draft_equipment.get(selected_id)
+            if draft_item is None:
+                unresolved_ids.append(selected_id)
+                continue
+            draft_id = str(draft_item.get("draft_id", ""))
+            placement = draft_item.get("placement")
+            if (
+                not draft_id
+                or draft_id in seen_draft_ids
+                or not isinstance(placement, (tuple, list))
+                or len(placement) != 2
+                or any(isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(float(value)) for value in placement)
+            ):
+                unresolved_ids.append(selected_id)
+                continue
+            seen_draft_ids.add(draft_id)
+            draft_commands.append(UpdateDraftEquipmentCommand(
+                draft_id=draft_id,
+                changes={"placement": [
+                    float(placement[0]) + delta_x,
+                    float(placement[1]) + delta_y,
+                ]},
+                document_id=str(document_id) if document_id else None,
+            ))
 
-        if not positions:
+        show_status = getattr(self.controller, "show_status_message", None)
+        if unresolved_ids:
+            if callable(show_status):
+                show_status(
+                    "Move cancelled: selected item(s) could not be resolved in the active "
+                    f"Core/DraftNetwork scope ({', '.join(unresolved_ids)}). No objects were moved."
+                )
             return
-        result = application.execute(SetSLDNodePositionsCommand(positions=positions))
+
+        if draft_commands:
+            if not isinstance(document_id, str) or not document_id.strip():
+                if callable(show_status):
+                    show_status("Move cancelled: the active SLD document identity is unavailable.")
+                return
+            children: list[Any] = []
+            if core_positions:
+                children.append(SetSLDNodePositionsCommand(positions=core_positions))
+            children.extend(draft_commands)
+            result = application.execute(MoveSelectionBatchCommand(
+                commands=tuple(children),
+                document_id=document_id,
+            ))
+            if not getattr(result, "success", False):
+                raise RuntimeError(getattr(result, "message", "Failed to atomically move the selected SLD objects."))
+            return
+
+        if not core_positions:
+            return
+        result = application.execute(SetSLDNodePositionsCommand(positions=core_positions))
         if not getattr(result, "success", False):
             raise RuntimeError(getattr(result, "message", "Failed to move selected SLD nodes."))
 
@@ -731,6 +849,15 @@ class SelectTool(ToolBase):
         else:
             manager.select_single(core_connection_id, domain=manager.CONNECTION)
 
+    def _handle_terminal_click(self, terminal_id: str, modifiers: int) -> None:
+        manager = self.get_selection_manager()
+        if self._has_toggle_modifier(modifiers):
+            manager.toggle_selection(terminal_id, domain=manager.TERMINAL)
+        elif self._has_additive_modifier(modifiers):
+            manager.add_to_selection(terminal_id, domain=manager.TERMINAL)
+        else:
+            manager.select_single(terminal_id, domain=manager.TERMINAL)
+
     def _capture_route_edit_target(self, hit: CanvasHitTarget) -> None:
         if hit.kind != CanvasHitKind.SIMPLE_WIRE_SEGMENT:
             return
@@ -797,8 +924,8 @@ class SelectTool(ToolBase):
     @staticmethod
     def _selection_object_id(hit: CanvasHitTarget, event: Any) -> Any:
         if hit.kind in {CanvasHitKind.CONNECTION, CanvasHitKind.SIMPLE_WIRE_SEGMENT}:
-            return hit.core_connection_id
-        if hit.kind == CanvasHitKind.NODE:
+            return hit.core_connection_id or hit.draft_connection_id
+        if hit.kind in {CanvasHitKind.NODE, CanvasHitKind.TERMINAL}:
             return hit.object_id
         return SelectTool._event_object_id(event)
 
@@ -851,6 +978,26 @@ class SelectTool(ToolBase):
         self._route_edit_item = None
         self._route_edit_bend_index = None
         self._route_edit_position = None
+        self._terminal_block_drag_item = None
+        self._terminal_block_drag_origin = None
+
+    def _terminal_block_annotation_item(self, object_id: Any) -> Any | None:
+        """Resolve the selected terminal-block annotation by its stable presentation identity."""
+        if not isinstance(object_id, str) or not object_id:
+            return None
+        scene = self._scene()
+        items_method = getattr(scene, "items", None) if scene is not None else None
+        if not callable(items_method):
+            return None
+        for item in tuple(items_method()):
+            if (
+                getattr(item, "object_id", None) == object_id
+                and getattr(item, "terminal_selection_kind", None) == "terminal_block"
+                and callable(getattr(item, "commit_drag_position", None))
+                and callable(getattr(item, "setPos", None))
+            ):
+                return item
+        return None
 
     def get_state(self) -> dict[str, Any]:
         state = super().get_state()

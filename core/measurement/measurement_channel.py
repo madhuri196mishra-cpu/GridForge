@@ -171,6 +171,7 @@ from __future__ import annotations
 
 from enum import Enum
 from math import isfinite
+from numbers import Real
 from typing import Any, Optional
 
 from core.model import EndpointReference
@@ -190,10 +191,10 @@ class MeasurementSignalType(Enum):
     VOLTAGE = "VOLTAGE"
     POWER = "POWER"
     FREQUENCY = "FREQUENCY"
+    TEMPERATURE = "TEMPERATURE"
     PHASE_ANGLE = "PHASE_ANGLE"
     IMPEDANCE = "IMPEDANCE"
     DIGITAL = "DIGITAL"
-    TEMPERATURE = "TEMPERATURE"
     CUSTOM = "CUSTOM"
 
 
@@ -252,10 +253,6 @@ class MeasurementQuality(Enum):
     SUSPECT = "SUSPECT"
     INVALID = "INVALID"
     UNKNOWN = "UNKNOWN"
-    STALE = "STALE"
-    NOT_CONNECTED = "NOT_CONNECTED"
-    OUT_OF_RANGE = "OUT_OF_RANGE"
-    SUBSTITUTED = "SUBSTITUTED"
 
 
 # =====================================================================
@@ -478,7 +475,6 @@ class MeasurementChannel:
         )
 
         self.quality = quality
-        self.diagnostic_codes = self._validate_diagnostic_codes(())
 
         self.raw_value = self._validate_value(
             raw_value
@@ -501,12 +497,13 @@ class MeasurementChannel:
 
     _SAMPLE_STATE_FIELDS = frozenset({
         "raw_value", "timestamp", "timestamp_domain",
-        "sample_sequence", "quality", "available", "diagnostic_codes",
+        "sample_sequence", "quality", "available",
     })
     # A project-managed channel's physical source and engineering contract
     # must not be mutable through the channel object exposed to consumers.
     _CONFIGURATION_FIELDS = frozenset({
-        "id", "signal_type", "source", "source_terminal", "source_reference", "source_installation_id", "source_minimum", "source_maximum", "phase", "unit",
+        "id", "signal_type", "source", "source_terminal", "source_reference",
+        "source_installation_id", "source_minimum", "source_maximum", "phase", "unit",
         "nominal_value", "scale", "polarity", "stale_after", "producer_id",
     })
 
@@ -536,23 +533,6 @@ class MeasurementChannel:
     # =================================================================
 
     @staticmethod
-    def _validate_diagnostic_codes(values: Any) -> tuple[str, ...]:
-        if isinstance(values, (str, bytes)):
-            raise TypeError("diagnostic_codes must be an iterable of canonical strings.")
-        try:
-            items = tuple(values)
-        except TypeError as exc:
-            raise TypeError("diagnostic_codes must be an iterable of canonical strings.") from exc
-        normalized: list[str] = []
-        for item in items:
-            if not isinstance(item, str) or not item.strip() or item != item.strip():
-                raise ValueError("Diagnostic codes must be canonical non-empty strings.")
-            if item in normalized:
-                raise ValueError(f"Duplicate measurement diagnostic code: {item!r}.")
-            normalized.append(item)
-        return tuple(normalized)
-
-    @staticmethod
     def _validate_source_bound(value: Optional[float], field: str) -> Optional[float]:
         if value is None:
             return None
@@ -580,8 +560,6 @@ class MeasurementChannel:
         if self.source_maximum is not None and validated > self.source_maximum:
             raise ValueError(f"Measurement sample {validated!r} exceeds physical source maximum {self.source_maximum!r}.")
         return validated
-
-    # -----------------------------------------------------------------
 
     @staticmethod
     def _validate_id(
@@ -812,14 +790,13 @@ class MeasurementChannel:
         if value is None:
             return None
 
-        value = float(
-            value
-        )
+        if isinstance(value, bool) or not isinstance(value, Real):
+            raise TypeError(
+                "stale_after must be a real numeric value or None; bool is not valid."
+            )
 
-        if (
-            not isfinite(value)
-            or value < 0.0
-        ):
+        value = float(value)
+        if not isfinite(value) or value < 0.0:
             raise ValueError(
                 "stale_after must be finite and >= 0."
             )
@@ -888,9 +865,7 @@ class MeasurementChannel:
         self,
         value: float | complex,
     ) -> None:
-        self.raw_value = self._validate_value(
-            value
-        )
+        self.raw_value = self.validate_source_value(value)
 
     # -----------------------------------------------------------------
 
@@ -942,7 +917,6 @@ class MeasurementChannel:
         quality: Optional[MeasurementQuality] = None,
         available: Optional[bool] = None,
         sample_sequence: Optional[int] = None,
-        diagnostic_codes: tuple[str, ...] | list[str] = (),
     ) -> None:
         """Update one sample; project-managed channels require their service capability."""
         authority = self._sample_update_authority
@@ -950,7 +924,7 @@ class MeasurementChannel:
             raise PermissionError(
                 "Project-managed MeasurementChannels must be updated through MeasurementChannelService.publish_sample()."
             )
-        validated_value = self._validate_value(value)
+        validated_value = self.validate_source_value(value)
         validated_timestamp = self._validate_timestamp(timestamp) if timestamp is not None else None
         validated_domain = self._validate_timestamp_domain(timestamp_domain) if timestamp is not None else None
         if authority is not None and (
@@ -962,7 +936,6 @@ class MeasurementChannel:
         if quality is not None and not isinstance(quality, MeasurementQuality):
             raise TypeError("quality must be a MeasurementQuality.")
         validated_sequence = self._validate_sample_sequence(sample_sequence) if sample_sequence is not None else None
-        validated_diagnostics = self._validate_diagnostic_codes(diagnostic_codes)
         self._sample_write_authority = authority
         try:
             self.raw_value = validated_value
@@ -975,7 +948,6 @@ class MeasurementChannel:
                 self.available = bool(available)
             if sample_sequence is not None:
                 self.sample_sequence = validated_sequence
-            self.diagnostic_codes = validated_diagnostics
         finally:
             self._sample_write_authority = None
 
@@ -998,16 +970,16 @@ class MeasurementChannel:
         if not self.available:
             return MeasurementValidity.UNAVAILABLE
 
-        if self.quality in {MeasurementQuality.INVALID, MeasurementQuality.OUT_OF_RANGE}:
+        if (
+            self.quality
+            == MeasurementQuality.INVALID
+        ):
             return MeasurementValidity.INVALID_QUALITY
 
-        if self.quality is MeasurementQuality.NOT_CONNECTED:
-            return MeasurementValidity.UNAVAILABLE
-
-        if self.quality is MeasurementQuality.STALE:
-            return MeasurementValidity.STALE
-
-        if self.quality in {MeasurementQuality.SUSPECT, MeasurementQuality.SUBSTITUTED}:
+        if (
+            self.quality
+            == MeasurementQuality.SUSPECT
+        ):
             return MeasurementValidity.SUSPECT_QUALITY
 
         if (
@@ -1022,16 +994,12 @@ class MeasurementChannel:
             and self.timestamp is not None
         ):
 
-            current_time = float(
-                current_time
-            )
+            if isinstance(current_time, bool) or not isinstance(current_time, Real):
+                raise TypeError("current_time must be a real numeric value; bool is not valid.")
 
-            if not isfinite(
-                current_time
-            ):
-                raise ValueError(
-                    "current_time must be finite."
-                )
+            current_time = float(current_time)
+            if not isfinite(current_time):
+                raise ValueError("current_time must be finite.")
 
             age = (
                 current_time
@@ -1188,9 +1156,7 @@ class MeasurementChannel:
         Reset signal state while retaining channel configuration.
         """
 
-        self.raw_value = self._validate_value(
-            value
-        )
+        self.raw_value = self.validate_source_value(value)
 
         if not isinstance(
             quality,

@@ -20,7 +20,7 @@ from typing import Any, Mapping, Sequence
 
 from core.analysis.dynamic_model_association import DynamicMachineModelAssociation
 from core.application.project import ProjectContext
-from core.application.instrumentation import ProjectInstrumentationCollection, validate_instrumentation_targets
+from core.application.configuration_review import ConfigurationReviewRecord
 from core.application.revision import ProjectRevision
 from core.application.study import StudyCaseDefinition
 from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
@@ -33,12 +33,22 @@ from core.control.configuration import ControlConfiguration
 from core.network import Network
 from core.protection.project_configuration import ProtectionProjectConfiguration, ProtectionProjectConfigurationSnapshot
 from core.application.services.validation_service import ValidationService, ValidationSeverity
-from core.model.instrument_wiring import InstrumentationWiringInventory
-from core.model.temperature_instrument import TemperatureInstrumentInventory
-from .instrument_wiring_serializer import serialize_instrumentation_wiring, deserialize_instrumentation_wiring
-from .temperature_instrument_serializer import serialize_temperature_instruments, deserialize_temperature_instruments
 
 from .network_serializer import deserialize_network, serialize_network
+from .instrument_wiring_serializer import (
+    deserialize_instrumentation_wiring,
+    serialize_instrumentation_wiring,
+)
+from .temperature_instrument_serializer import (
+    deserialize_temperature_instruments,
+    serialize_temperature_instruments,
+)
+from .acquisition_profile_serializer import (
+    deserialize_acquisition_profiles,
+    serialize_acquisition_profiles,
+)
+from core.model.temperature_instrument import TemperatureInstrumentInventory
+from core.model.instrument_wiring import InstrumentationWiringInventory
 from .migration import ProjectPersistenceMigration, ProjectMigrationError, SLDMigrationError, validate_canonical_sld
 from .project_package import (
     MANIFEST_NAME,
@@ -70,9 +80,10 @@ class LoadedProject:
     protection_presentation: Mapping[str, Any] | None = None
     control_signal_mapping: ControlSignalMapping | None = None
     study_cases: tuple[StudyCaseDefinition, ...] = ()
-    instrumentation: ProjectInstrumentationCollection | None = None
-    instrumentation_wiring: InstrumentationWiringInventory | None = None
-    temperature_instruments: TemperatureInstrumentInventory | None = None
+    instrumentation_wiring: InstrumentationWiringInventory = InstrumentationWiringInventory()
+    temperature_instruments: TemperatureInstrumentInventory = TemperatureInstrumentInventory()
+    configuration_reviews: tuple[ConfigurationReviewRecord, ...] = ()
+    acquisition_profiles: tuple[Mapping[str, Any], ...] = ()
 
 
 class ProjectPersistenceError(RuntimeError):
@@ -139,26 +150,6 @@ class ProjectPersistenceService:
             raise ProjectPersistenceError(f"Invalid dynamic machine model association: {exc}") from exc
 
         measurement_definitions = project["measurement"]["channels"]
-        instrumentation_data = project.get("instrumentation")
-        try:
-            instrumentation = (
-                ProjectInstrumentationCollection.from_mapping(instrumentation_data, project_id=project_id)
-                if instrumentation_data is not None
-                else ProjectInstrumentationCollection(project_id=project_id)
-            )
-        except (TypeError, ValueError, KeyError) as exc:
-            raise ProjectPersistenceError(f"Invalid project instrumentation collection: {exc}") from exc
-        try:
-            instrumentation_wiring = deserialize_instrumentation_wiring(
-                project.get("instrumentation_wiring")
-            )
-            temperature_instruments = deserialize_temperature_instruments(
-                project.get("temperature_instruments")
-            )
-        except (TypeError, ValueError, KeyError) as exc:
-            raise ProjectPersistenceError(
-                f"Invalid project instrumentation wiring/temperature inventory: {exc}"
-            ) from exc
         document_ids = tuple(
             str(item.get("document_id", "")).strip()
             for item in presentation_collection.get("documents", ())
@@ -225,11 +216,43 @@ class ProjectPersistenceService:
         if len({case.study_id for case in study_cases}) != len(study_cases):
             raise ProjectPersistenceError("Persisted Study Cases contain duplicate study identities.")
 
+        try:
+            instrumentation_wiring = deserialize_instrumentation_wiring(project["instrumentation_wiring"])
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid persisted instrumentation wiring inventory: {exc}") from exc
+        try:
+            temperature_instruments = deserialize_temperature_instruments(project["temperature_instruments"])
+            self._validate_temperature_instrument_channels(temperature_instruments, measurement_definitions)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid persisted temperature instrument inventory: {exc}") from exc
+
+        try:
+            acquisition_profile_data = deserialize_acquisition_profiles(project["acquisition_profiles"])
+            self._validate_acquisition_profile_channels(
+                acquisition_profile_data["profiles"], measurement_definitions
+            )
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid persisted acquisition profiles: {exc}") from exc
+
+        try:
+            configuration_reviews = tuple(
+                ConfigurationReviewRecord.from_dict(item)
+                for item in project.get("configuration_reviews", [])
+            )
+            if any(item.project_id != project_id for item in configuration_reviews):
+                raise ValueError("Configuration review record belongs to a different project.")
+            record_ids = [item.record_id for item in configuration_reviews]
+            element_ids = [item.element_id for item in configuration_reviews]
+            if len(record_ids) != len(set(record_ids)) or len(element_ids) != len(set(element_ids)):
+                raise ValueError("Configuration review register contains duplicate record or element identities.")
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid persisted configuration review register: {exc}") from exc
+
         context = ProjectContext(project_id=project_id, name=name, path=package)
         self._validate_project_state(
             context, network, presentation, presentation_collection,
             dynamic_models, protection_configuration, control_configuration,
-            measurement_definitions, instrumentation,
+            measurement_definitions,
         )
         return LoadedProject(
             context=context,
@@ -245,9 +268,10 @@ class ProjectPersistenceService:
             draft_network_collection=draft_network_collection,
             protection_presentation=protection_presentation,
             study_cases=study_cases,
-            instrumentation=instrumentation,
             instrumentation_wiring=instrumentation_wiring,
             temperature_instruments=temperature_instruments,
+            configuration_reviews=configuration_reviews,
+            acquisition_profiles=tuple(dict(item) for item in acquisition_profile_data["profiles"]),
         )
 
     def save(self, context: ProjectContext, network: Network,
@@ -263,9 +287,10 @@ class ProjectPersistenceService:
              protection_presentation: Mapping[str, Any] | None = None,
              presentation_collection: Mapping[str, Any] | None = None,
              study_cases: Sequence[StudyCaseDefinition] = (),
-             instrumentation: ProjectInstrumentationCollection | None = None,
              instrumentation_wiring: InstrumentationWiringInventory | None = None,
-             temperature_instruments: TemperatureInstrumentInventory | None = None) -> None:
+             temperature_instruments: TemperatureInstrumentInventory | None = None,
+             configuration_reviews: Sequence[ConfigurationReviewRecord] = (),
+             acquisition_profiles: Sequence[Mapping[str, Any]] = ()) -> None:
         if path is None:
             path = presentation
             presentation = None
@@ -287,6 +312,16 @@ class ProjectPersistenceService:
                 raise TypeError("draft_network_collection must be DraftNetworkCollection or None.")
             if draft_network_collection.project_id != context.project_id:
                 raise ProjectPersistenceError("DraftNetworkCollection project_id does not match the project.")
+        if not isinstance(configuration_reviews, Sequence) or any(
+            not isinstance(item, ConfigurationReviewRecord) for item in configuration_reviews
+        ):
+            raise TypeError("configuration_reviews must be a sequence of ConfigurationReviewRecord values.")
+        if any(item.project_id != context.project_id for item in configuration_reviews):
+            raise ProjectPersistenceError("configuration_reviews contains a record for a different project.")
+        review_record_ids = [item.record_id for item in configuration_reviews]
+        review_element_ids = [item.element_id for item in configuration_reviews]
+        if len(review_record_ids) != len(set(review_record_ids)) or len(review_element_ids) != len(set(review_element_ids)):
+            raise ProjectPersistenceError("configuration_reviews contains duplicate record or element identities.")
         if presentation is not None and not isinstance(presentation, Mapping):
             raise TypeError("presentation must be a mapping or None.")
         if presentation_collection is not None and not isinstance(presentation_collection, Mapping):
@@ -325,12 +360,14 @@ class ProjectPersistenceService:
             control_configuration.validate()
         if control_signal_mapping is not None and not isinstance(control_signal_mapping, ControlSignalMapping):
             raise TypeError("control_signal_mapping must be ControlSignalMapping or None.")
-        if instrumentation is None:
-            instrumentation = ProjectInstrumentationCollection(project_id=context.project_id)
-        if not isinstance(instrumentation, ProjectInstrumentationCollection):
-            raise TypeError("instrumentation must be ProjectInstrumentationCollection or None.")
-        if instrumentation.project_id != context.project_id:
-            raise ProjectPersistenceError("Instrumentation collection project_id does not match the project.")
+        if instrumentation_wiring is not None and not isinstance(instrumentation_wiring, InstrumentationWiringInventory):
+            raise TypeError("instrumentation_wiring must be an InstrumentationWiringInventory or None.")
+        if instrumentation_wiring is None:
+            instrumentation_wiring = InstrumentationWiringInventory()
+        if temperature_instruments is not None and not isinstance(temperature_instruments, TemperatureInstrumentInventory):
+            raise TypeError("temperature_instruments must be a TemperatureInstrumentInventory or None.")
+        if temperature_instruments is None:
+            temperature_instruments = TemperatureInstrumentInventory()
         if not isinstance(study_cases, Sequence) or any(
             not isinstance(item, StudyCaseDefinition) for item in study_cases
         ):
@@ -339,6 +376,15 @@ class ProjectPersistenceService:
             raise ProjectPersistenceError("study_cases contains a definition for a different project.")
         if len({item.study_id for item in study_cases}) != len(study_cases):
             raise ProjectPersistenceError("study_cases contains duplicate study identities.")
+
+        self._validate_temperature_instrument_channels(temperature_instruments, measurement_definitions)
+        try:
+            acquisition_profile_data = serialize_acquisition_profiles(acquisition_profiles)
+            self._validate_acquisition_profile_channels(
+                acquisition_profile_data["profiles"], measurement_definitions
+            )
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid acquisition profiles: {exc}") from exc
 
         target = normalize_package_path(path)
         parent = target.parent
@@ -382,7 +428,6 @@ class ProjectPersistenceService:
             context, network, active_presentation, canonical_collection,
             tuple(dynamic_models), protection_configuration, control_configuration,
             measurement_definitions,
-            instrumentation,
         )
         document_ids = tuple(item["document_id"] for item in documents)
         if not document_ids:
@@ -415,13 +460,10 @@ class ProjectPersistenceService:
             "dynamic_models": [item.to_dict() for item in dynamic_models],
             "measurement": {"channels": [dict(item) for item in measurement_definitions]},
             "study_cases": [self._serialize_study_case(item) for item in study_cases],
-            "instrumentation": instrumentation.to_mapping(),
-            "instrumentation_wiring": serialize_instrumentation_wiring(
-                instrumentation_wiring or InstrumentationWiringInventory()
-            ),
-            "temperature_instruments": serialize_temperature_instruments(
-                temperature_instruments or TemperatureInstrumentInventory()
-            ),
+            "instrumentation_wiring": serialize_instrumentation_wiring(instrumentation_wiring),
+            "temperature_instruments": serialize_temperature_instruments(temperature_instruments),
+            "acquisition_profiles": acquisition_profile_data,
+            "configuration_reviews": [item.to_dict() for item in configuration_reviews],
         }
         if protection_snapshot is not None:
             project["protection"] = protection_snapshot.to_dict()
@@ -766,8 +808,8 @@ class ProjectPersistenceService:
         allowed = {
             "schema", "project", "network", "presentations", "dynamic_models",
             "measurement", "control", "control_signal_mapping", "protection", "protection_presentation",
-            "draft_network", "draft_networks", "study_cases", "instrumentation",
-            "instrumentation_wiring", "temperature_instruments",
+            "draft_network", "draft_networks", "study_cases", "instrumentation_wiring", "temperature_instruments",
+            "configuration_reviews", "acquisition_profiles",
         }
         unknown = sorted(set(project) - allowed)
         if unknown:
@@ -775,6 +817,17 @@ class ProjectPersistenceService:
                 "Unknown canonical project fields are rejected to prevent silent data loss: "
                 + ", ".join(str(item) for item in unknown)
             )
+        configuration_reviews = project.get("configuration_reviews")
+        if not isinstance(configuration_reviews, list) or any(not isinstance(item, Mapping) for item in configuration_reviews):
+            raise ProjectPersistenceError("Canonical configuration_reviews must be an array of objects.")
+        for index, item in enumerate(configuration_reviews):
+            try:
+                ConfigurationReviewRecord.from_dict(item)
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ProjectPersistenceError(
+                    f"Invalid canonical configuration review record at index {index}: {exc}"
+                ) from exc
+
         if project.get("schema") != PROJECT_SCHEMA_VERSION:
             raise ProjectPersistenceError(
                 f"Canonical project schema must be {PROJECT_SCHEMA_VERSION}, got {project.get('schema')!r}."
@@ -824,12 +877,68 @@ class ProjectPersistenceService:
                 raise ProjectPersistenceError(f"Canonical {key} payload must be an object.")
         if "draft_network" in project and "draft_networks" in project:
             raise ProjectPersistenceError("Canonical project cannot contain both draft_network and draft_networks.")
+        wiring = project.get("instrumentation_wiring")
+        if not isinstance(wiring, Mapping):
+            raise ProjectPersistenceError("Canonical instrumentation_wiring payload must be an object.")
+        temperature_instruments = project.get("temperature_instruments")
+        if not isinstance(temperature_instruments, Mapping):
+            raise ProjectPersistenceError("Canonical temperature_instruments payload must be an object.")
+        acquisition_profiles = project.get("acquisition_profiles")
+        if not isinstance(acquisition_profiles, Mapping):
+            raise ProjectPersistenceError("Canonical acquisition_profiles payload must be an object.")
+        try:
+            deserialize_acquisition_profiles(acquisition_profiles)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid canonical acquisition_profiles: {exc}") from exc
         study_cases = project.get("study_cases", [])
         if not isinstance(study_cases, list) or any(not isinstance(item, Mapping) for item in study_cases):
             raise ProjectPersistenceError("Canonical study_cases must be an array of objects.")
 
+
     @staticmethod
-    def _validate_project_state(context: ProjectContext, network: Network, presentation: Mapping[str, Any] | None, presentation_collection: Mapping[str, Any] | None, dynamic_models: Sequence[DynamicMachineModelAssociation], protection_configuration: ProtectionProjectConfiguration | None, control_configuration: ControlConfiguration | None = None, measurement_definitions: Sequence[Mapping[str, Any]] = (), instrumentation: ProjectInstrumentationCollection | None = None) -> None:
+    def _validate_acquisition_profile_channels(
+        profiles: Sequence[Mapping[str, Any]],
+        measurement_definitions: Sequence[Mapping[str, Any]],
+    ) -> None:
+        """Reject profile references to channels outside this project."""
+        channel_ids = {
+            str(item.get("channel_id", item.get("id", ""))).strip()
+            for item in measurement_definitions
+        }
+        channel_ids.discard("")
+        for profile in profiles:
+            channel_id = profile["channel_id"]
+            if channel_id not in channel_ids:
+                raise ProjectPersistenceError(
+                    f"Acquisition profile '{profile['profile_id']}' references missing "
+                    f"MeasurementChannel '{channel_id}'."
+                )
+
+    def _validate_temperature_instrument_channels(
+        inventory: TemperatureInstrumentInventory,
+        measurement_definitions: Sequence[Mapping[str, Any]],
+    ) -> None:
+        """Ensure declared temperature MeasurementChannel IDs exist in this project."""
+        channel_ids = {
+            str(item.get("channel_id", item.get("id", ""))).strip()
+            for item in measurement_definitions
+        }
+        channel_ids.discard("")
+        for instrument in inventory.instruments:
+            channel_id = instrument.measurement_channel_id
+            if channel_id is not None and channel_id not in channel_ids:
+                raise ProjectPersistenceError(
+                    f"Temperature instrument '{instrument.id}' references missing MeasurementChannel '{channel_id}'."
+                )
+        for interface in inventory.interfaces:
+            channel_id = interface.measurement_channel_id
+            if channel_id is not None and channel_id not in channel_ids:
+                raise ProjectPersistenceError(
+                    f"Temperature interface '{interface.id}' references missing MeasurementChannel '{channel_id}'."
+                )
+
+    @staticmethod
+    def _validate_project_state(context: ProjectContext, network: Network, presentation: Mapping[str, Any] | None, presentation_collection: Mapping[str, Any] | None, dynamic_models: Sequence[DynamicMachineModelAssociation], protection_configuration: ProtectionProjectConfiguration | None, control_configuration: ControlConfiguration | None = None, measurement_definitions: Sequence[Mapping[str, Any]] = ()) -> None:
         """Validate cross-domain project invariants at load/save boundaries."""
         channel_ids: set[str] = set()
         for definition in measurement_definitions:
@@ -863,13 +972,6 @@ class ProjectPersistenceService:
                         )
         if not isinstance(context, ProjectContext) or not isinstance(network, Network):
             raise ProjectPersistenceError("Project context or Network is invalid.")
-        if instrumentation is not None:
-            if instrumentation.project_id != context.project_id:
-                raise ProjectPersistenceError("Instrumentation collection project_id does not match the active project.")
-            try:
-                validate_instrumentation_targets(instrumentation, network)
-            except (TypeError, ValueError) as exc:
-                raise ProjectPersistenceError(f"Invalid project instrumentation target: {exc}") from exc
         if presentation_collection is not None:
             normalized_collection = ProjectPersistenceService._normalize_presentation_collection(
                 presentation_collection,

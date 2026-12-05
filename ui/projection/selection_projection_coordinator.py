@@ -62,6 +62,7 @@ class SelectionProjectionCoordinator:
         self.application = None
         self.properties_panel = properties_panel
         self._disposed = False
+        self._batch_projection_active = False
 
         signal = getattr(selection_manager, "selection_changed", None)
         if signal is None or not callable(getattr(signal, "connect", None)):
@@ -110,6 +111,13 @@ class SelectionProjectionCoordinator:
         if isinstance(event, ProtectionChanged) and not self._is_selected_protection_target(event):
             return
 
+        terminal_selection = tuple(
+            self.selection_manager.get_selected_ids(domain="terminal")
+        )
+        if terminal_selection:
+            self._project_selected_terminal(terminal_selection)
+            return
+
         transition_operation = None
         if isinstance(event, NetworkCommitted):
             transition_operation = "commit"
@@ -156,15 +164,49 @@ class SelectionProjectionCoordinator:
                         self.selection_manager.select_single(draft_id)
                         return
 
-        selected_ids = tuple(self.selection_manager.get_selected_ids())
+        selected_ids = tuple(dict.fromkeys(self.selection_manager.get_selected_ids()))
+        if self._batch_projection_active and len(selected_ids) > 1:
+            return
         if not selected_ids or self.application is None:
             self.clear_projection()
             return
 
-        object_id = selected_ids[0]
         removed_id = self._selected_event_id(event) if isinstance(
             event, (ElementRemoved, SimpleWireConnectionRemoved)
         ) else None
+        if removed_id is not None and any(str(value) == str(removed_id) for value in selected_ids):
+            self.selection_manager.clear()
+            self.clear_projection()
+            return
+        if isinstance(event, ElementUpdated) and self._selected_event_id(event) not in selected_ids:
+            return
+
+        if len(selected_ids) > 1 and self.properties_panel is not None:
+            temporary_selection = getattr(self.selection_manager, "temporary_single_selection", None)
+            batch_setter = getattr(self.properties_panel, "set_batch_targets", None)
+            if callable(temporary_selection) and callable(batch_setter):
+                projected: list[ProjectionState] = []
+                self._batch_projection_active = True
+                try:
+                    for selected_id in selected_ids:
+                        with temporary_selection(selected_id):
+                            self.refresh()
+                            target = getattr(self.properties_panel, "target", None)
+                            if isinstance(target, ProjectionState):
+                                projected.append(target)
+                finally:
+                    self._batch_projection_active = False
+                if (
+                    len(projected) == len(selected_ids)
+                    and all(state.identity_kind == "element" for state in projected)
+                    and len({state.display_type.strip().lower() for state in projected}) == 1
+                ):
+                    batch_setter(tuple(projected))
+                else:
+                    self.clear_projection()
+                return
+
+        object_id = selected_ids[0]
         if removed_id is not None and any(
             str(selected_id) == str(removed_id) for selected_id in selected_ids
         ):
@@ -208,13 +250,53 @@ class SelectionProjectionCoordinator:
             self._set_panel_target(state)
             return
 
+        draft_connection = self._read_selected_draft_connection(object_id)
+        if draft_connection is not None:
+            route_data = draft_connection.get("route", {})
+            if isinstance(route_data, Mapping):
+                route_points = tuple(route_data.get("points", ()))
+                route_ownership = route_data.get("ownership")
+            elif isinstance(route_data, (tuple, list)):
+                route_points = tuple(route_data)
+                route_ownership = None
+            else:
+                route_points = ()
+                route_ownership = None
+            connection_id = str(draft_connection["connection_id"])
+            self._set_panel_target(
+                ProjectionState(
+                    object_id=connection_id,
+                    display_type=str(
+                        draft_connection.get("connection_kind", "simple_wire")
+                    ).upper(),
+                    labels=(connection_id, "Draft connection"),
+                    status="draft",
+                    identity_kind="draft_connection",
+                    presentation_id=connection_id,
+                    connection_kind=str(
+                        draft_connection.get("connection_kind", "simple_wire")
+                    ),
+                    route_ownership=route_ownership,
+                    route_points=route_points,
+                    endpoint_references={
+                        "source": dict(draft_connection.get("source", {})),
+                        "target": dict(draft_connection.get("target", {})),
+                    },
+                    validation_state=dict(
+                        draft_connection.get("validation_state", {})
+                    ),
+                )
+            )
+            return
+
         element = self._read_selected_element(object_id)
         if element is None:
             # A committed Core object can disappear during undo. Do not leave
             # a stale Core identity selected after the authoritative read model
-            # has reconciled. SelectionManager remains the sole selection
-            # authority; this coordinator only reconciles its transient state.
-            self.selection_manager.clear()
+            # has reconciled. During temporary multi-selection projection,
+            # however, preserve the caller's original selection snapshot.
+            if not self._batch_projection_active:
+                self.selection_manager.clear()
             self.clear_projection()
             return
 
@@ -362,6 +444,92 @@ class SelectionProjectionCoordinator:
         if not self._disposed:
             self.refresh()
 
+    def _project_selected_terminal(self, selected_ids: tuple[Any, ...]) -> None:
+        """Project one selected terminal identity from the canonical Application inventory."""
+        if self.application is None or len(selected_ids) != 1:
+            self.clear_projection()
+            return
+        reader = getattr(self.application, "read_instrumentation_wiring", None)
+        if not callable(reader):
+            self.clear_projection()
+            return
+        selected_id = str(selected_ids[0])
+        try:
+            inventory = reader()
+        except (KeyError, RuntimeError, TypeError, ValueError):
+            self.clear_projection()
+            return
+
+        if selected_id.startswith("__gf_terminal_block__:"):
+            record_id = selected_id.split(":", 1)[1]
+            matches = tuple(
+                item for item in inventory.terminal_blocks
+                if str(item.get("id", "")) == record_id
+            )
+            if len(matches) != 1:
+                self.clear_projection()
+                return
+            block = matches[0]
+            points = tuple(
+                item for item in inventory.terminal_points
+                if str(item.get("terminal_block_id", "")) == record_id
+            )
+            self._set_panel_target(ProjectionState(
+                object_id=record_id,
+                display_type="TERMINAL_BLOCK",
+                labels=(
+                    str(block.get("tag", record_id)),
+                    f"Panel: {block.get('panel_id', '')}",
+                    f"Location: {block.get('location', '')}",
+                    f"Terminal count: {block.get('terminal_count', len(points))}",
+                ),
+                identity_kind="terminal_block",
+                attributes={
+                    "tag": block.get("tag"),
+                    "panel_id": block.get("panel_id"),
+                    "location": block.get("location"),
+                    "terminal_count": block.get("terminal_count"),
+                    "terminal_point_ids": tuple(str(item.get("id", "")) for item in points),
+                },
+            ))
+            return
+
+        if selected_id.startswith("__gf_terminal_point__:"):
+            record_id = selected_id.split(":", 1)[1]
+            matches = tuple(
+                item for item in inventory.terminal_points
+                if str(item.get("id", "")) == record_id
+            )
+            if len(matches) != 1:
+                self.clear_projection()
+                return
+            point = matches[0]
+            self._set_panel_target(ProjectionState(
+                object_id=record_id,
+                display_type="TERMINAL_POINT",
+                labels=tuple(
+                    value for value in (
+                        f"Terminal: {point.get('terminal_number', '')}",
+                        f"Designation: {point.get('designation', '')}",
+                        f"Manufacturer: {point.get('manufacturer_designation', '')}",
+                        f"Function: {point.get('function', '')}",
+                        f"Side: {point.get('side', '')}",
+                        f"Terminal block: {point.get('terminal_block_id', '')}",
+                    ) if not value.endswith(": ")
+                ),
+                identity_kind="terminal_point",
+                attributes={
+                    "terminal_block_id": point.get("terminal_block_id"),
+                    "terminal_number": point.get("terminal_number"),
+                    "designation": point.get("designation"),
+                    "manufacturer_designation": point.get("manufacturer_designation"),
+                    "function": point.get("function"),
+                    "side": point.get("side"),
+                },
+            ))
+            return
+        self.clear_projection()
+
     def _read_selected_draft(self, object_id: Any) -> Mapping[str, Any] | None:
         if self.application is None or not isinstance(object_id, str):
             return None
@@ -402,12 +570,21 @@ class SelectionProjectionCoordinator:
             object_id=str(item["draft_id"]),
             display_type=equipment_type,
             labels=(str(item.get("display_name") or equipment_type), "Draft"),
-            # Later-configuration fields remain pending review, not universally
-            # mandatory. Study applicability is resolved by owning workflows.
+            # Workflow-backed fields and provisional defaults remain visible as
+            # configuration review work. This is a read-side status only:
+            # applicability and completion are decided by their owning
+            # Application workflows, not by the SLD projection.
             status=(
                 "configuration_review_required"
                 if any(
-                    disposition.get("kind") == "later_configuration"
+                    disposition.get("kind") in {
+                        "later_configuration",
+                        "operating_point",
+                        "lifecycle_state",
+                        "operational_state",
+                        "measurement_association",
+                        "provisional_default",
+                    }
                     for disposition in dict(item.get("command_field_dispositions", {})).values()
                 )
                 else "draft"
@@ -423,6 +600,24 @@ class SelectionProjectionCoordinator:
             endpoint_references=dict(item.get("endpoints", {})),
             validation_state=dict(item.get("validation_state", {})),
         )
+
+    def _read_selected_draft_connection(self, object_id: Any) -> Mapping[str, Any] | None:
+        """Resolve a selected DraftNetwork connection without inventing Core identity."""
+        if self.application is None or not isinstance(object_id, str):
+            return None
+        try:
+            snapshot = self.application.read_draft_network()
+        except (RuntimeError, TypeError, ValueError):
+            return None
+        if not isinstance(snapshot, Mapping):
+            return None
+        matches = tuple(
+            item
+            for item in snapshot.get("connections", ())
+            if isinstance(item, Mapping)
+            and str(item.get("connection_id", "")) == object_id
+        )
+        return matches[0] if len(matches) == 1 else None
 
     def _read_selected_simple_wire(self, object_id: Any) -> Any | None:
         if self.application is None or not isinstance(object_id, str):
