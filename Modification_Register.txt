@@ -3322,3 +3322,37 @@ Tracking: PR #19 — Add optional DWG export plugin foundation
   SAVE remains the persistence boundary.
 - Verification: source fetch-back only. No pytest, GUI, startup, CAD
   conversion, or CI validation is claimed.
+
+
+
+======================================================================
+GRIDFORGE V2 — COMPENSATED DWG PUBLICATION AND DRAWING REGISTER COMMIT
+Date: 5 December 2026
+Tracking: PR #19 — Add optional DWG export plugin foundation
+
+- The DWG workflow now accepts an Application publication-commit callback.
+  It stages every requested drawing first, reserves and publishes all output
+  files, then invokes the callback with the final ExportResult records.
+- The Drawing Manager action adapter prepares a project-scoped Drawing
+  Register command callback. It preflights project scope, drawing type,
+  drawing-number ownership and duplicate revision before CAD staging, then
+  rechecks the live register immediately before the Application mutation to
+  detect edits made during staging.
+- The callback uses Application.create_drawing_record() or
+  Application.append_drawing_revision(), which now execute through
+  CommandManager. The dialog no longer performs a separate post-export
+  register mutation.
+- If the register command fails after file publication, the workflow removes
+  every output path reserved by that export request. If file compensation
+  itself fails, the workflow raises an explicit error identifying each path
+  that could not be removed; it does not silently report a clean rollback.
+- Added workflow regression cases for callback success after all files are
+  published and file compensation after a register-commit failure.
+- Remaining boundary: this is a synchronous compensation protocol, not a
+  distributed atomic transaction. A process crash or power loss between
+  filesystem publication and the Application callback cannot be made
+  atomic by this in-process workflow. Project SAVE remains the durable
+  project-persistence boundary.
+- Verification: GitHub source fetch-back only. Tests have not been executed;
+  no pytest, GUI, startup, ODA conversion, AutoCAD or CI validation is
+  claimed.
