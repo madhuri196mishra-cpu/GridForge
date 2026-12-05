@@ -47,7 +47,8 @@ from ui.main_window import MainWindow
 from ui.panels.panel_presentation_bridge import PanelPresentationBridge
 from ui.plugins.plugin_context import PluginContext
 from ui.plugins.dwg_export_actions import (
-    create_dwg_export_workflow_handler,
+    create_dwg_export_dialog_handler,
+    execute_dwg_export_request,
     register_dwg_export_action,
 )
 from ui.styling.style_manager import StyleManager
@@ -1256,18 +1257,18 @@ def _build_application_impl(
 
     def _open_dwg_export_manager() -> None:
         """Open the project-linked Drawing Manager through the canonical action route."""
-        workflow = getattr(gridforge_application, "dwg_export_workflow", None)
-        if workflow is None:
-            QMessageBox.warning(
-                window,
-                "DWG Export Not Configured",
-                "The Drawing Manager is available, but the optional DWG export workflow "
-                "has not been activated. Configure the ODA backend, reviewed symbol "
-                "registry and Application-backed SLD/Control snapshot adapters before export.",
-            )
-            return
-        open_manager = create_dwg_export_workflow_handler(
-            workflow,
+        def _export_drawing(request: object) -> None:
+            workflow = getattr(gridforge_application, "dwg_export_workflow", None)
+            if workflow is None:
+                raise RuntimeError(
+                    "The optional DWG export workflow is not activated. Configure the "
+                    "ODA backend, reviewed symbol registry and Application-backed "
+                    "SLD/Control snapshot adapters before exporting."
+                )
+            execute_dwg_export_request(workflow, request)
+
+        open_manager = create_dwg_export_dialog_handler(
+            _export_drawing,
             parent=window,
             application=gridforge_application,
         )
