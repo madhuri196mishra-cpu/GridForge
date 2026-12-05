@@ -59,6 +59,7 @@ from .events import (
     SimpleWireConnectionCreated, SimpleWireConnectionRemoved, JunctionCreated, JunctionRemoved,
 )
 from .project import ProjectContext, ProjectSnapshot
+from .drawing_register import DrawingRegisterSnapshot
 from .project_lifecycle import ProjectLifecycleService
 from .project_transition import ProjectTransitionDecision, ProjectTransitionRequired
 from .recovery import ApplicationRecoveryStatus
@@ -158,6 +159,7 @@ class Application:
         self._sld_activation_diagnostics: tuple[dict[str, Any], ...] = ()
         self._event_bus = event_bus if event_bus is not None else ApplicationEventBus()
         self._project_lifecycle: ProjectLifecycleService | None = None
+        self._drawing_register_snapshot: DrawingRegisterSnapshot | None = None
         self._measurement_lifecycle_service: ProjectLifecycleService | None = None
         self._workspace_dirty_provider: Callable[[], bool] | None = None
         self._draft_network: Any | None = None
@@ -822,7 +824,31 @@ class Application:
         return bool(
             self._revision_service.is_dirty
             or (lifecycle is not None and lifecycle.protection_configuration_dirty)
+            or (lifecycle is not None and lifecycle.drawing_register_dirty)
         )
+
+    @property
+    def drawing_register(self) -> DrawingRegisterSnapshot | None:
+        """Return the immutable Drawing Register snapshot for the active project."""
+        return self._drawing_register_snapshot
+
+    def configure_drawing_register(self, snapshot: DrawingRegisterSnapshot | None) -> None:
+        """Replace Drawing Register state only during composition or lifecycle activation."""
+        if snapshot is not None and not isinstance(snapshot, DrawingRegisterSnapshot):
+            raise TypeError("snapshot must be a DrawingRegisterSnapshot or None.")
+        self._drawing_register_snapshot = snapshot
+
+    def drawing_register_snapshot_for_project(
+        self, project_id: str, generation: int
+    ) -> DrawingRegisterSnapshot:
+        lifecycle = self.project_lifecycle
+        context = lifecycle.context
+        if context is None or context.project_id != project_id or lifecycle.activation_generation != generation:
+            raise RuntimeError("Drawing Register snapshot requested outside its active project generation.")
+        snapshot = self._drawing_register_snapshot
+        if snapshot is None or snapshot.project_id != project_id:
+            raise RuntimeError("Active project Drawing Register is not configured for this project.")
+        return snapshot
     @property
     def revision_service(self) -> RevisionService: return self._revision_service
     @property
