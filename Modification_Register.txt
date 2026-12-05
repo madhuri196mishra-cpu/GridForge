@@ -3204,3 +3204,26 @@ Tracking: PR #19 — Add optional DWG export plugin foundation
   drawing register, unique per-drawing identity/revision transactions,
   production ODA plugin activation and complete SLD/Control adapter
   composition. PR remains OPEN and DRAFT.
+
+
+======================================================================
+GRIDFORGE V2 — CAD PAPER-SPACE TITLE BLOCK RENDERING
+Date: 5 December 2026
+Implementation: madhuri196mishra-cpu/GridForge
+Tracking: PR #19 — Add optional DWG export plugin foundation
+
+- ODA DXF staging now creates a dedicated GRIDFORGE_SHEET paper-space
+  layout when a schema-v2 drawing plan carries DrawingDocumentMetadata.
+- The title block renders project name and ID, drawing number and title,
+  discipline, revision, issue status, sheet size and scale on a dedicated
+  GF-TITLE-BLOCK layer. It does not add title-block geometry to electrical
+  modelspace and therefore does not claim engineering entity identity.
+- Sheet dimensions are selected from the declared ISO A-series sheet size.
+  The paper-space layout is included in the backend geometry round-trip
+  snapshot so the title-block entities are checked during ODA DWG-to-DXF
+  verification.
+- Added focused tests using a fake CAD document/layout boundary for A3,
+  A4 and legacy no-metadata behavior. Tests have not been executed.
+- Not complete: no live ODA conversion or AutoCAD/other-CAD validation
+  has been performed. The paper-space title block still requires review
+  against the final GridForge title-block template and plot configuration.
