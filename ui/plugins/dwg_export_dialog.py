@@ -1,8 +1,8 @@
-"""Presentation-only request dialog for optional CAD/DWG export.
+"""Project-linked Drawing Manager for optional CAD/DWG export.
 
-The dialog collects export intent. It never reads Core, constructs drawing
-plans, launches ODA, or mutates the project. The composition root injects the
-Application-backed workflow callback.
+The manager reads project identity from the Application lifecycle context.
+It collects only drawing-specific document fields; it does not invent client,
+approval, signature, or engineering data and never mutates the project.
 """
 from __future__ import annotations
 
@@ -11,29 +11,21 @@ from pathlib import Path
 from typing import Callable
 
 from ui.core.qt import (
-    QCheckBox,
-    QComboBox,
-    QDialog,
-    QFileDialog,
-    QFormLayout,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QMessageBox,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
+    QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
+from plugins.dwg_export.drawing_plan import DrawingDocumentMetadata
 
 
 @dataclass(frozen=True, slots=True)
 class DWGExportRequest:
-    """Validated user intent; it contains no mutable engineering objects."""
+    """Validated drawing-manager output and immutable export intent."""
 
     drawing_types: tuple[str, ...]
     symbol_profile: str
     output_directory: Path
     file_stem: str
+    document_metadata: DrawingDocumentMetadata
 
     def __post_init__(self) -> None:
         allowed = ("sld", "control")
@@ -46,28 +38,52 @@ class DWGExportRequest:
         if not directory.is_dir():
             raise ValueError("The selected output directory does not exist.")
         stem = self.file_stem.strip() if isinstance(self.file_stem, str) else ""
-        if not stem or stem in {".", ".."} or any(character in stem for character in "/\\:*?\"<>|"):
+        if not stem or stem in {".", ".."} or any(character in stem for character in '/\\:*?"<>|'):
             raise ValueError("Enter a valid file name without a path or extension.")
+        if not isinstance(self.document_metadata, DrawingDocumentMetadata):
+            raise TypeError("A validated drawing document record is required.")
         object.__setattr__(self, "drawing_types", tuple(item for item in allowed if item in types))
         object.__setattr__(self, "output_directory", directory)
         object.__setattr__(self, "file_stem", stem)
 
 
 class DWGExportDialog(QDialog):
-    """Collect a separate-file SLD/Control export request."""
+    """Collect project-linked drawing metadata before starting CAD export."""
 
     def __init__(
         self,
         on_export: Callable[[DWGExportRequest], object],
         *,
+        application: object | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         if not callable(on_export):
-            raise TypeError("on_export must be callable.")
+            raise TypeError("on_export must be callable")
         self._on_export = on_export
-        self.setWindowTitle("CAD / DWG Export")
-        self.setMinimumWidth(480)
+        self.setWindowTitle("Drawing Manager — CAD / DWG Export")
+        self.setMinimumWidth(620)
+
+        context = None
+        if application is not None:
+            lifecycle = getattr(application, "project_lifecycle", None)
+            context = getattr(lifecycle, "context", None)
+        self._project_id = str(getattr(context, "project_id", "") or "").strip()
+        self._project_name = str(getattr(context, "name", "") or "").strip()
+        if not self._project_id or not self._project_name:
+            self._project_id = ""
+            self._project_name = ""
+
+        self._project_name_field = QLineEdit(self._project_name, self)
+        self._project_name_field.setReadOnly(True)
+        self._project_id_field = QLineEdit(self._project_id, self)
+        self._project_id_field.setReadOnly(True)
+        self._project_status = QLabel(
+            "Project identity is read from the active Application project."
+            if self._project_id else
+            "No active project context was supplied. Open a project before exporting.",
+            self,
+        )
 
         self._sld = QCheckBox("Single-line diagram (SLD)", self)
         self._sld.setChecked(True)
@@ -75,24 +91,45 @@ class DWGExportDialog(QDialog):
         self._protection = QCheckBox("Protection schematic — not yet available", self)
         self._protection.setEnabled(False)
         self._profile = QComboBox(self)
-        self._profile.addItem("ANSI / IEEE", "ansi_ieee")
+        self._profile.addItem("ANSI / IEEE (combined convention)", "ansi_ieee")
         self._profile.addItem("IEC 60617", "iec_60617")
+
+        self._drawing_number = QLineEdit(self)
+        self._drawing_number.setPlaceholderText("Required — enter the controlled drawing number")
+        self._title = QLineEdit(self)
+        self._title.setPlaceholderText("Required — enter the drawing title")
+        self._discipline = QLineEdit("Electrical", self)
+        self._revision = QLineEdit("A", self)
+        self._status = QComboBox(self)
+        for value in ("Preliminary", "For Review", "Approved", "As Built"):
+            self._status.addItem(value, value)
+        self._sheet = QComboBox(self)
+        for value in ("A0", "A1", "A2", "A3", "A4"):
+            self._sheet.addItem(value, value)
+        self._sheet.setCurrentText("A3")
+        self._scale = QLineEdit("NTS", self)
+
         self._directory = QLineEdit(self)
         self._directory.setPlaceholderText("Choose an existing output folder")
         self._browse = QPushButton("Browse…", self)
         self._stem = QLineEdit("gridforge_export", self)
-        self._status = QLabel(
-            "SLD and Control are exported as separate DWG files. "
-            "Protection drawing support is still under development.",
-            self,
-        )
-        self._export = QPushButton("Export DWG", self)
+        self._export = QPushButton("Prepare and Export DWG", self)
         self._cancel = QPushButton("Cancel", self)
 
         form = QFormLayout()
+        form.addRow("Project", self._project_name_field)
+        form.addRow("Project ID", self._project_id_field)
+        form.addRow("Project source", self._project_status)
         form.addRow("Drawing types", self._sld)
         form.addRow("", self._control)
         form.addRow("", self._protection)
+        form.addRow("Drawing number", self._drawing_number)
+        form.addRow("Drawing title", self._title)
+        form.addRow("Discipline", self._discipline)
+        form.addRow("Revision", self._revision)
+        form.addRow("Issue status", self._status)
+        form.addRow("Sheet size", self._sheet)
+        form.addRow("Scale", self._scale)
         form.addRow("Symbol convention", self._profile)
         folder_row = QHBoxLayout()
         folder_row.addWidget(self._directory)
@@ -105,35 +142,49 @@ class DWGExportDialog(QDialog):
         buttons.addWidget(self._cancel)
         buttons.addWidget(self._export)
         layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(
+            "Project identity is imported automatically. Complete the drawing-specific fields; "
+            "approval names, signatures, client details and issue dates are not fabricated.",
+            self,
+        ))
         layout.addLayout(form)
-        layout.addWidget(self._status)
         layout.addLayout(buttons)
 
+        self._export.setEnabled(bool(self._project_id))
         self._browse.clicked.connect(self._choose_directory)
         self._export.clicked.connect(self._submit)
         self._cancel.clicked.connect(self.reject)
 
     def _choose_directory(self) -> None:
         selected = QFileDialog.getExistingDirectory(
-            self,
-            "Choose DWG output folder",
-            self._directory.text().strip(),
+            self, "Choose DWG output folder", self._directory.text().strip()
         )
         if selected:
             self._directory.setText(selected)
 
     def _submit(self) -> None:
         selected_types = tuple(
-            drawing_type
-            for drawing_type, checkbox in (("sld", self._sld), ("control", self._control))
-            if checkbox.isChecked()
+            drawing_type for drawing_type, checkbox in
+            (("sld", self._sld), ("control", self._control)) if checkbox.isChecked()
         )
         try:
+            metadata = DrawingDocumentMetadata(
+                project_name=self._project_name,
+                project_id=self._project_id,
+                drawing_number=self._drawing_number.text(),
+                title=self._title.text(),
+                discipline=self._discipline.text(),
+                revision=self._revision.text(),
+                status=str(self._status.currentData()),
+                sheet_size=str(self._sheet.currentData()),
+                scale=self._scale.text(),
+            )
             request = DWGExportRequest(
                 drawing_types=selected_types,
                 symbol_profile=str(self._profile.currentData()),
                 output_directory=Path(self._directory.text().strip()),
                 file_stem=self._stem.text(),
+                document_metadata=metadata,
             )
             self._on_export(request)
         except Exception as exc:
