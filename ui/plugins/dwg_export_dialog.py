@@ -25,7 +25,7 @@ class DWGExportRequest:
     symbol_profile: str
     output_directory: Path
     file_stem: str
-    document_metadata: DrawingDocumentMetadata
+    document_metadata: DrawingDocumentMetadata | None = None
 
     def __post_init__(self) -> None:
         allowed = ("sld", "control")
@@ -40,8 +40,8 @@ class DWGExportRequest:
         stem = self.file_stem.strip() if isinstance(self.file_stem, str) else ""
         if not stem or stem in {".", ".."} or any(character in stem for character in '/\\:*?"<>|'):
             raise ValueError("Enter a valid file name without a path or extension.")
-        if not isinstance(self.document_metadata, DrawingDocumentMetadata):
-            raise TypeError("A validated drawing document record is required.")
+        if self.document_metadata is not None and not isinstance(self.document_metadata, DrawingDocumentMetadata):
+            raise TypeError("document_metadata must be DrawingDocumentMetadata when supplied.")
         object.__setattr__(self, "drawing_types", tuple(item for item in allowed if item in types))
         object.__setattr__(self, "output_directory", directory)
         object.__setattr__(self, "file_stem", stem)
