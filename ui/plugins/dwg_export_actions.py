@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+from uuid import uuid4
 
 from ui.core.action_definition import ActionDefinition
 from ui.core.action_router import UIActionRouter
@@ -126,7 +127,7 @@ def _drawing_register_commit(application: object, request: DWGExportRequest) -> 
             application.append_drawing_revision(current_existing.drawing_id, revision)
         else:
             application.create_drawing_record(
-                drawing_id=str(__import__("uuid").uuid4()),
+                drawing_id=str(uuid4()),
                 drawing_type=drawing_type,
                 drawing_number=metadata.drawing_number,
                 initial_revision=revision,
