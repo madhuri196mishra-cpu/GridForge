@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 
 import pytest
 
@@ -174,3 +175,69 @@ def test_workflow_commits_register_callback_only_after_all_files_publish(tmp_pat
     assert len(committed) == 2
     assert all(item.destination.is_file() for item in committed)
     assert tuple(committed) == results
+
+
+
+def test_workflow_writes_completed_durable_recovery_journal(tmp_path) -> None:
+    workflow = DWGExportWorkflow(lambda kind, _profile: _plan(kind), _export)
+
+    results = workflow.execute(
+        drawing_types=("sld",),
+        symbol_profile="ansi_ieee",
+        output_directory=tmp_path,
+        file_stem="plant_A",
+    )
+
+    journals = list((tmp_path / ".gridforge-export-journal").glob("*.json"))
+    assert len(journals) == 1
+    record = json.loads(journals[0].read_text(encoding="utf-8"))
+    assert record["schema_version"] == 1
+    assert record["project_id"] == "plant-project"
+    assert record["state"] == "COMPLETE"
+    assert record["register_commit_required"] is False
+    assert record["files"][0]["published"] is True
+    assert record["files"][0]["final_name"] == results[0].destination.name
+    assert record["files"][0]["sha256"]
+
+
+def test_workflow_keeps_incomplete_journal_and_blocks_new_exports(tmp_path) -> None:
+    journal_directory = tmp_path / ".gridforge-export-journal"
+    journal_directory.mkdir()
+    pending = journal_directory / "interrupted-export.json"
+    pending.write_text(json.dumps({
+        "schema_version": 1,
+        "state": "FILES_PUBLISHED",
+        "export_id": "interrupted-export",
+        "project_id": "plant-project",
+    }), encoding="utf-8")
+    workflow = DWGExportWorkflow(lambda kind, _profile: _plan(kind), _export)
+
+    with pytest.raises(RuntimeError, match="incomplete export-recovery journal"):
+        workflow.execute(
+            drawing_types=("sld",),
+            symbol_profile="ansi_ieee",
+            output_directory=tmp_path,
+            file_stem="plant_B",
+        )
+
+    assert pending.is_file()
+    assert not (tmp_path / "plant_B_SLD.dwg").exists()
+
+
+def test_workflow_rejects_corrupt_recovery_journal_without_overwriting(tmp_path) -> None:
+    journal_directory = tmp_path / ".gridforge-export-journal"
+    journal_directory.mkdir()
+    corrupt = journal_directory / "corrupt.json"
+    corrupt.write_text("{not-json", encoding="utf-8")
+    workflow = DWGExportWorkflow(lambda kind, _profile: _plan(kind), _export)
+
+    with pytest.raises(RuntimeError, match="Cannot safely inspect"):
+        workflow.execute(
+            drawing_types=("sld",),
+            symbol_profile="ansi_ieee",
+            output_directory=tmp_path,
+            file_stem="plant_C",
+        )
+
+    assert corrupt.is_file()
+    assert not (tmp_path / "plant_C_SLD.dwg").exists()
