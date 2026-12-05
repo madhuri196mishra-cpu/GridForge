@@ -385,6 +385,13 @@ class ProjectLifecycleService:
             raise TypeError("drawing register snapshot provider must be callable or None.")
         self._drawing_register_snapshot_provider = provider
         self._drawing_register_saved_snapshot = None
+        if provider is not None and self._context is not None:
+            initial_snapshot = provider(self._context.project_id, self._activation_generation)
+            if not isinstance(initial_snapshot, DrawingRegisterSnapshot):
+                raise TypeError("Drawing Register snapshot provider must return DrawingRegisterSnapshot.")
+            if initial_snapshot.project_id != self._context.project_id:
+                raise ValueError("Initial Drawing Register snapshot belongs to a different project.")
+            self._drawing_register_saved_snapshot = initial_snapshot
 
     @property
     def drawing_register_dirty(self) -> bool:
