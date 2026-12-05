@@ -74,13 +74,15 @@ def execute_dwg_export_request(workflow: Any, request: DWGExportRequest) -> Any:
     execute = getattr(workflow, "execute", None)
     if not callable(execute):
         raise TypeError("workflow must expose execute()")
-    return execute(
-        drawing_types=request.drawing_types,
-        symbol_profile=request.symbol_profile,
-        output_directory=request.output_directory,
-        file_stem=request.file_stem,
-        document_metadata=request.document_metadata,
-    )
+    arguments = {
+        "drawing_types": request.drawing_types,
+        "symbol_profile": request.symbol_profile,
+        "output_directory": request.output_directory,
+        "file_stem": request.file_stem,
+    }
+    if request.document_metadata is not None:
+        arguments["document_metadata"] = request.document_metadata
+    return execute(**arguments)
 
 
 def create_dwg_export_workflow_handler(
