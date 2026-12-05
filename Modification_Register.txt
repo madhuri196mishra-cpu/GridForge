@@ -3356,3 +3356,19 @@ Tracking: PR #19 — Add optional DWG export plugin foundation
 - Verification: GitHub source fetch-back only. Tests have not been executed;
   no pytest, GUI, startup, ODA conversion, AutoCAD or CI validation is
   claimed.
+
+
+======================================================================
+GRIDFORGE V2 — DWG DRAWING MANAGER APPLICATION HANDOFF
+Date: 5 December 2026
+Tracking: PR #19 — Add optional DWG export plugin foundation
+
+- Corrected the application composition-root export callback to pass the
+  active GridForge Application into execute_dwg_export_request().
+- Without this handoff, the Drawing Manager supplied project-linked metadata
+  but the action adapter received application=None and rejected every
+  metadata-backed export before the DWG workflow could run.
+- The active Application is now available to the adapter for the guarded
+  Drawing Register command; UI remains a presentation/action boundary.
+- Verification: source fetch-back only. Tests, GUI, startup, ODA conversion,
+  AutoCAD interoperability and CI have not been executed.
