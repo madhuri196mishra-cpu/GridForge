@@ -4,7 +4,7 @@ import json
 import pytest
 
 from plugins.dwg_export import (
-    DrawingEntity, DrawingPlan, DrawingPlanValidationError, SymbolProfile,
+    DrawingDocumentMetadata, DrawingEntity, DrawingPlan, DrawingPlanValidationError, SymbolProfile,
     serialize_drawing_plan, validate_drawing_plan,
 )
 
@@ -127,3 +127,61 @@ def test_control_export_plan_preserves_program_identity_without_sld_document_ide
     assert serialized["source_kind"] == "control_program_read_model"
     assert serialized["source_id"] == "ladder-main"
     assert serialized["source_document_id"] is None
+
+
+
+def test_schema_two_serializes_immutable_drawing_document_metadata():
+    metadata = DrawingDocumentMetadata(
+        project_name="Nimbol Plant",
+        project_id="project",
+        drawing_number="GF-EL-SLD-001",
+        title="Plant Single Line Diagram",
+        discipline="Electrical",
+        revision="A",
+        status="Preliminary",
+        sheet_size="A3",
+        scale="NTS",
+    )
+    plan = DrawingPlan(
+        project_id="project",
+        export_id="export",
+        source_revision="r12",
+        symbol_profile=SymbolProfile.ANSI_IEEE,
+        drawing_types=("sld",),
+        entities=(),
+        schema_version=2,
+        document_metadata=metadata,
+    )
+
+    serialized = json.loads(serialize_drawing_plan(plan))
+    assert serialized["document_metadata"] == {
+        "project_name": "Nimbol Plant",
+        "project_id": "project",
+        "drawing_number": "GF-EL-SLD-001",
+        "title": "Plant Single Line Diagram",
+        "discipline": "Electrical",
+        "revision": "A",
+        "status": "Preliminary",
+        "sheet_size": "A3",
+        "scale": "NTS",
+    }
+
+
+def test_drawing_document_metadata_rejects_project_identity_mismatch():
+    metadata = DrawingDocumentMetadata(
+        project_name="Nimbol Plant",
+        project_id="another-project",
+        drawing_number="GF-EL-SLD-001",
+        title="Plant Single Line Diagram",
+    )
+    with pytest.raises(ValueError, match="project_id must match"):
+        DrawingPlan(
+            project_id="project",
+            export_id="export",
+            source_revision="r12",
+            symbol_profile=SymbolProfile.ANSI_IEEE,
+            drawing_types=("sld",),
+            entities=(),
+            schema_version=2,
+            document_metadata=metadata,
+        )
