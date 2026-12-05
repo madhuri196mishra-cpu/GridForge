@@ -36,8 +36,7 @@ def register_dwg_export_action(
         action_id=DWG_EXPORT_ACTION_ID,
         title="CAD / DWG Export…",
         description=(
-            "Export the active electrical project as separate SLD, Control, "
-            "or Protection CAD drawings."
+            "Export the active electrical project as separate SLD and Control CAD drawings."
         ),
         category="CAD Export",
         scope="global",
