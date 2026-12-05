@@ -54,7 +54,7 @@ All rows begin as **NOT AUDITED**. Existing issue references are candidate recon
 
 | ID | Engineer journey / intent | Required user experience and functional outcome | Trace boundary and evidence required | Candidate existing issues | Status |
 |---|---|---|---|---|---|
-| EJ-01 | Create a new project | Clear New/Open/Recent project entry; name, description, units, frequency, standards, base conventions and template; useful initial workspace; recoverable validation | MainWindow/menu/action → project command/service → Application project lifecycle → project identity/configuration → workspace and initial SLD projection | #79; project lifecycle and workspace issues to reconcile | NOT AUDITED |
+| EJ-01 | Create a new project | Clear New/Open/Recent project entry; name, description, units, frequency, standards, base conventions and template; useful initial workspace; recoverable validation | `main.py::_new_project` → `ProjectWorkspaceApplicationAdapter.new_project` → `Application.new_project` → `ProjectLifecycleService.new_project` → `ProjectContext` / fresh Network / SLD presentation → workspace activation and `ProjectWorkspaceChanged`; save/open via Application lifecycle and canonical `.gridforge` package | #255 (new project setup/configuration); #247 (action discoverability); #245/#246 (workspace); #254 | PARTIAL — lifecycle exists; setup workflow/settings missing |
 | EJ-02 | Save, close, reopen and revise project | Explicit save/dirty state; Save/Discard/Cancel; reopen without lost or duplicated engineering state; revision-aware changes | UI lifecycle → Application persistence/lifecycle → canonical package/schema/migration → rehydrated Core/Application state → rebuilt projections | #750 (fork #174); #245; #96; #79 | NOT AUDITED |
 | EJ-03 | Define system structure | Create voltage levels, buses, sources, bus sections, network areas and operating configurations; distinguish project organization from electrical topology | UI editor → immutable command → Application handler/service → Core network/topology and equipment identities → read models | #32; #237; #78 | NOT AUDITED |
 | EJ-04 | Find and place equipment | Searchable categorized library; drag/drop, search-insert and contextual insertion; stable equipment identity; useful preview and creation draft | Equipment Browser/ToolManager/CreationContext → CreationDefinition/Draft → Application prepare/execute → Core equipment/terminals → semantic event/projection | #252; #32; #156; #234 | NOT AUDITED |
@@ -69,6 +69,37 @@ All rows begin as **NOT AUDITED**. Existing issue references are candidate recon
 | EJ-13 | Inspect, compare and interpret results | Result detail, engineering units, warnings, equipment cross-navigation, run comparison, export and stale-result/revision awareness | Result selection → Application read model/archive → result detail/comparison/export UI; preserve study execution identity and provenance | #239; #243; #244; #79 | NOT AUDITED |
 | EJ-14 | Produce engineering deliverables | SLD print/export; schedules and supported reports; consistent project/revision/study references; traceable output and clear export errors | Deliverable UI → Application report/export services → authoritative project/result snapshots → output generation and status | #243; #244; #79 | NOT AUDITED |
 | EJ-15 | Work efficiently across the application | Consistent navigation, contextual commands, command search, workspace persistence, keyboard/focus safety, progress/messages and plugin administration without breaking project context | MainWindow/navigation/Area→Editor→Region → workspace/action registry → Application capabilities → contextual UI projection | #247; #245; #246; #238; #240; #253 | NOT AUDITED |
+
+## 4A. EJ-01 source audit — New Project Creation and Project Lifecycle (2026-12-05)
+
+**Disposition: PARTIAL — canonical lifecycle and persistence foundations exist, but the engineer-facing setup experience is missing from the traced New Project action.**
+
+### Source-backed path
+
+1. `main.py::_new_project()` invokes `project_workspace_adapter.new_project(name="Untitled Project")` and refreshes status. No project-name/configuration dialog is called by this handler.
+2. `ui/workspace/project_workspace_adapter.py::new_project()` resolves the dirty-project transition decision, captures recovery state, configures the canonical SLD presentation transaction, delegates to `Application.new_project()`, restores interaction after pre-commit failure and publishes the workspace change after success.
+3. `core/application/application.py::new_project()` blocks project transitions while studies are active, applies the SAVE/DISCARD/CANCEL contract, runs the project lifecycle transition and publishes `ProjectLoaded` metadata.
+4. `core/application/project_lifecycle.py::new_project()` generates/accepts one project ID, creates `ProjectContext(name, path=None)`, obtains a fresh Network and project presentation, then activates the candidate through the lifecycle activation/rollback boundary.
+5. `ui/workspace/project_workspace_adapter.py::_configure_presentation_transaction()` creates an SLDDocument with the same project ID and registers the canonical presentation contract; workspace activation is coordinated through `ProjectWorkspaceLifecycle` and the existing DocumentManager/ViewManager path.
+6. `core/persistence/project_package.py` defines the canonical `.gridforge` package and suffix. `core/persistence/project_persistence.py` validates/migrates the package, serializes project identity/name, Network, presentations and engineering sub-configurations, and writes a candidate package before replacement. The Application lifecycle coordinates save/load and project activation.
+7. `ui/core/action_catalog.py` defines New/Open/Save/Save As/Close actions and shortcuts; `main.py` registers those routes. This proves action metadata/handler registration, not by itself the exact visible menu/command-finder surface in a running GUI.
+
+### Confirmed gaps / limitations
+
+- New Project creates a generic `Untitled Project` directly; no engineer-facing setup/review step is present in the traced handler path.
+- `ProjectContext` contains only `project_id`, `name` and `path`. The canonical persistence project metadata is `project_id` and `name`; no project-level contract was found in these traced files for frequency, unit system, design-standard profile, base-system conventions or project templates.
+- No project-template selection or optional initial system-definition flow is present in the traced creation path.
+- The action catalog defines project commands, but actual discoverability/surface placement and startup landing/recent-project behavior remain UNVERIFIED in this stage.
+- Project lifecycle/persistence foundations are present; this finding must not be misreported as missing save/load or as evidence of a broken transaction.
+- The full startup-to-workspace activation behavior and all save/reopen runtime behavior remain UNVERIFIED because this was static inspection only.
+
+### Required design direction
+
+Add an engineer-facing, non-blocking New Electrical Project setup experience for identity and engineering conventions (units, frequency, supported standards and base-system conventions), with blank-project support, optional templates and optional initial network scaffolding. Persist settings through a versioned Application-owned project configuration contract and canonical package migration. Preserve the existing single ProjectContext/Network/SLD lifecycle, transactional activation/recovery and SAVE/DISCARD/CANCEL behavior. Do not place engineering truth in UI metadata or create a duplicate project/network owner.
+
+**Issue:** [#255 — Add an engineer-facing new electrical project configuration workflow](https://github.com/madhuri196mishra-cpu/GridForge/issues/255).
+
+**Evidence inspected:** `main.py`; `ui/core/action_catalog.py`; `ui/workspace/project_workspace_adapter.py`; `ui/workspace/project_workspace.py`; `ui/workspace/project.py`; `core/application/application.py`; `core/application/project.py`; `core/application/project_lifecycle.py`; `core/application/bootstrap.py`; `core/application/project_transition.py`; `core/persistence/project_package.py`; `core/persistence/project_persistence.py`; `docs/superpowers/specs/2026-09-04-project-document-workspace-lifecycle-design.md`; `tests/core/application/test_project_lifecycle_r3.py` (read only; not executed).
 
 ## 5. Mandatory trace template for each journey stage
 
@@ -159,6 +190,7 @@ These are known candidate links from the current issue register and recent audit
 | Date | Journey IDs | Work performed | Findings / issue links | Status |
 |---|---|---|---|---|
 | 2026-12-05 | Register baseline | Formalised project fixture, journey stages, architecture invariants, status vocabulary and acceptance scenarios. Reviewed existing master register, prior SLD-to-study/control/protection lifecycle audit, creation workflow report and operator manual for overlap/provenance. | Tracking [#254](https://github.com/madhuri196mishra-cpu/GridForge/issues/254); umbrella [#79](https://github.com/madhuri196mishra-cpu/GridForge/issues/79). | REGISTER ESTABLISHED; source journey audit not yet started |
+| 2026-12-05 | EJ-01 | Traced New Project action → workspace adapter → Application → ProjectLifecycleService → project context/network/presentation; inspected canonical package save/load, project settings metadata, action catalogue and lifecycle test source (not executed). | [#255 — Project setup workflow](https://github.com/madhuri196mishra-cpu/GridForge/issues/255); existing navigation/workspace issues #247/#245/#246. | PARTIAL — lifecycle/persistence foundations exist; setup wizard and project engineering conventions missing from traced path |
 
 ## 11. Evidence discipline and completion rule
 
