@@ -3227,3 +3227,28 @@ Tracking: PR #19 — Add optional DWG export plugin foundation
 - Not complete: no live ODA conversion or AutoCAD/other-CAD validation
   has been performed. The paper-space title block still requires review
   against the final GridForge title-block template and plot configuration.
+
+
+======================================================================
+GRIDFORGE V2 — APPLICATION DRAWING REGISTER CONTRACT
+Date: 5 December 2026
+Implementation: madhuri196mishra-cpu/GridForge
+Tracking: PR #19 — Add optional DWG export plugin foundation
+
+- Added an immutable Application-layer drawing register contract, separate
+  from the DWG plugin and CAD backend.
+- SLD and Control are distinct drawing types with independent stable IDs,
+  drawing numbers and immutable revision histories.
+- Drawing numbers are unique within a project after whitespace
+  normalization and case-folding. Revision IDs are unique per drawing;
+  appending a revision preserves all prior issue metadata.
+- Register snapshots validate project ownership and have an explicit
+  schema-versioned serialization contract.
+- Added focused regression tests for SLD/Control separation, uniqueness,
+  append-only revision history, serialization round-trip and project scope.
+- This commit establishes the domain contract only. It is not yet wired into
+  Application ownership, project lifecycle activation/rollback, canonical
+  project persistence, dirty-state tracking, or the Drawing Manager.
+- Verification: source was committed to the existing PR branch. Tests were
+  authored but not executed; no pytest, CI, GUI, startup or runtime
+  validation is claimed.
