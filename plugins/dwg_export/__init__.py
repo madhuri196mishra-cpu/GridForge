@@ -4,6 +4,7 @@ from .drawing_plan import (
     drawing_plan_to_dict, serialize_drawing_plan,
 )
 from .service import DWGExportService, ExportResult
+from .workflow import DWGExportWorkflow
 from .symbol_registry import SymbolDefinition, SymbolRegistry
 from .symbol_catalogue import (
     SymbolReviewEvidence, build_reviewed_symbol_registry, symbol_geometry_digest,
@@ -25,7 +26,7 @@ from .plugin import DWGExportConfiguration, DWGExportPlugin, PLUGIN_DESCRIPTOR
 
 __all__ = [
     "DrawingEntity", "DrawingPlan", "SymbolProfile", "drawing_plan_to_dict",
-    "serialize_drawing_plan", "DWGExportService", "ExportResult",
+    "serialize_drawing_plan", "DWGExportService", "ExportResult", "DWGExportWorkflow",
     "DrawingPlanValidationError", "validate_drawing_plan", "SymbolDefinition",
     "SymbolRegistry", "SymbolReviewEvidence", "build_reviewed_symbol_registry",
     "symbol_geometry_digest", "convert_sld_catalogue_primitives",
