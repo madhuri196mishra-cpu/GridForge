@@ -189,6 +189,71 @@ class ODAFileConverterBackend:
         )
 
     @staticmethod
+    def _add_drawing_title_block(document: Any, metadata: Any) -> None:
+        """Render the controlled drawing identity in a dedicated paper-space layout."""
+        if metadata is None:
+            return
+        sheet_dimensions = {
+            "A0": (1189.0, 841.0),
+            "A1": (841.0, 594.0),
+            "A2": (594.0, 420.0),
+            "A3": (420.0, 297.0),
+            "A4": (297.0, 210.0),
+        }
+        width, height = sheet_dimensions[metadata.sheet_size]
+        layer_name = "GF-TITLE-BLOCK"
+        if layer_name not in document.layers:
+            document.layers.new(layer_name, dxfattribs={"color": 7})
+        layout_name = "GRIDFORGE_SHEET"
+        if layout_name in document.layouts:
+            raise ValueError(f"Drawing already contains reserved layout {layout_name!r}")
+        layout = document.layouts.new(layout_name)
+        # Paper-space coordinates are millimetres. The title block is kept
+        # separate from engineering modelspace geometry to avoid collisions.
+        left, bottom = 10.0, 10.0
+        block_width = min(180.0, width - 20.0)
+        block_height = 48.0 if metadata.sheet_size != "A4" else 42.0
+        right, top = left + block_width, bottom + block_height
+        vertical = left + block_width * 0.52
+        row_heights = (12.0, 10.0, 9.0, 9.0, block_height - 40.0)
+        for start, end in (
+            ((left, bottom), (right, bottom)),
+            ((left, top), (right, top)),
+            ((left, bottom), (left, top)),
+            ((right, bottom), (right, top)),
+            ((vertical, bottom), (vertical, top)),
+        ):
+            layout.add_line(start, end, dxfattribs={"layer": layer_name})
+        y = top
+        for row_height in row_heights[:-1]:
+            y -= row_height
+            layout.add_line((left, y), (right, y), dxfattribs={"layer": layer_name})
+        layout.add_line((vertical, bottom), (vertical, top), dxfattribs={"layer": layer_name})
+        fields = (
+            ("PROJECT", metadata.project_name, "DRAWING TITLE", metadata.title),
+            ("DRAWING NUMBER", metadata.drawing_number, "REVISION", metadata.revision),
+            ("DISCIPLINE", metadata.discipline, "STATUS", metadata.status),
+            ("SHEET / SCALE", f"{metadata.sheet_size} / {metadata.scale}", "PROJECT ID", metadata.project_id),
+        )
+        cell_y = top - 4.0
+        text_height = 2.2 if metadata.sheet_size == "A4" else 2.5
+        for left_label, left_value, right_label, right_value in fields:
+            layout.add_text(left_label, dxfattribs={
+                "layer": layer_name, "height": 1.5,
+            }).set_placement((left + 2.0, cell_y))
+            layout.add_text(left_value, dxfattribs={
+                "layer": layer_name, "height": text_height,
+            }).set_placement((left + 2.0, cell_y - 3.2))
+            layout.add_text(right_label, dxfattribs={
+                "layer": layer_name, "height": 1.5,
+            }).set_placement((vertical + 2.0, cell_y))
+            layout.add_text(right_value, dxfattribs={
+                "layer": layer_name, "height": text_height,
+            }).set_placement((vertical + 2.0, cell_y - 3.2))
+            cell_y -= 10.0
+        layout.page_setup(size=(width, height), margins=(0, 0, 0, 0), units="mm")
+
+    @staticmethod
     def _utf8_xdata_chunks(
         payload: str, *, max_bytes: int = 240, max_total_bytes: int = 15000,
     ) -> list[str]:
@@ -515,6 +580,15 @@ class ODAFileConverterBackend:
             for layer in document.layers
         ]
         layers.sort(key=lambda record: str(record.get("name", "")).casefold())
+        paper_layouts = [
+            {
+                "name": layout.name,
+                "entities": ordered_entities(layout),
+            }
+            for layout in document.layouts
+            if layout.name.casefold() != "model"
+        ]
+        paper_layouts.sort(key=lambda record: str(record["name"]).casefold())
         return {
             "insunits": document.header.get("$INSUNITS"),
             "layers": layers,
@@ -522,6 +596,7 @@ class ODAFileConverterBackend:
                 document.modelspace(),
                 require_gridforge_identity=bind_modelspace_identity,
             ),
+            "paper_layouts": paper_layouts,
             "blocks": blocks,
         }
 
@@ -718,6 +793,7 @@ class ODAFileConverterBackend:
             doc.header["$PROJECTNAME"] = plan.project_id[:255]
             artifact_manifest = self._build_export_manifest(plan, self._symbols, version)
             manifest_digest = self._attach_export_manifest(doc, artifact_manifest)
+            self._add_drawing_title_block(doc, plan.document_metadata)
             defined_blocks: set[str] = set()
             for entity in plan.entities:
                 if entity.layer not in doc.layers:
