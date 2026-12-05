@@ -99,3 +99,18 @@ def test_dwg_export_request_dispatches_to_workflow_with_separate_plan_options(tm
         "output_directory": tmp_path,
         "file_stem": "plant_A",
     }
+
+
+def test_dwg_export_workflow_action_registers_in_canonical_router() -> None:
+    from ui.plugins.dwg_export_actions import register_dwg_export_workflow_action
+
+    class Workflow:
+        def execute(self, **kwargs):
+            return kwargs
+
+    router = UIActionRouter()
+    action_id = register_dwg_export_workflow_action(router, Workflow())
+
+    assert action_id == DWG_EXPORT_ACTION_ID
+    assert router.has(action_id)
+    assert router.definition(action_id).metadata["workflow"] == "cad_export"
