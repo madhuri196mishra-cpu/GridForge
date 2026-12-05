@@ -9,6 +9,7 @@ from core.application.application import Application
 from core.application.command_manager import CommandManager
 from core.application.drawing_register import DrawingRegisterSnapshot, DrawingRevision
 from core.application.event_bus import ApplicationEventBus
+from core.application.errors import ExecutionError
 from core.application.revision_service import RevisionService
 
 
@@ -80,26 +81,30 @@ def test_application_rejects_drawing_mutation_without_active_project():
     app = _application()
     app._project_lifecycle.context = None
 
-    with pytest.raises(RuntimeError, match="active project is required"):
+    with pytest.raises(ExecutionError) as error:
         app.create_drawing_record(
             drawing_id="sld-1",
             drawing_type="SLD",
             drawing_number="EL-SLD-001",
             initial_revision=_revision(),
         )
+    assert isinstance(error.value.cause, RuntimeError)
+    assert "active project is required" in str(error.value.cause).lower()
 
 
 def test_application_rejects_drawing_mutation_during_save_or_commit():
     app = _application()
     app._save_in_progress = True
 
-    with pytest.raises(RuntimeError, match="persistence is in progress"):
+    with pytest.raises(ExecutionError) as error:
         app.create_drawing_record(
             drawing_id="sld-1",
             drawing_type="SLD",
             drawing_number="EL-SLD-001",
             initial_revision=_revision(),
         )
+    assert isinstance(error.value.cause, RuntimeError)
+    assert "persistence is in progress" in str(error.value.cause)
 
 
 def test_drawing_register_create_participates_in_undo_and_redo():
@@ -141,7 +146,7 @@ def test_drawing_register_revision_undo_and_redo_restore_exact_snapshots():
     assert [item.revision for item in app.drawing_register.records[0].revisions] == ["A", "B"]
 
 
-def test_drawing_register_command_failure_rolls_back_snapshot(monkeypatch):
+def test_drawing_register_command_failure_rolls_back_snapshot():
     app = _application()
     before = app.drawing_register
 
