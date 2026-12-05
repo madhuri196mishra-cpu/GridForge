@@ -75,6 +75,8 @@ def _drawing_register_commit(application: object, request: DWGExportRequest) -> 
     metadata = request.document_metadata
     if metadata is None:
         raise ValueError("Project-linked Drawing Manager metadata is required.")
+    if len(request.drawing_types) != 1:
+        raise ValueError("A single Drawing Register record must correspond to exactly one drawing type.")
     register = getattr(application, "drawing_register", None)
     if register is None or register.project_id != metadata.project_id:
         raise RuntimeError("The active project's Drawing Register is unavailable or out of scope.")
