@@ -66,8 +66,40 @@ def create_dwg_export_dialog_handler(
     return open_dialog
 
 
+def execute_dwg_export_request(workflow: Any, request: DWGExportRequest) -> Any:
+    """Translate the presentation request into the plugin workflow contract."""
+    if not isinstance(request, DWGExportRequest):
+        raise TypeError("request must be a DWGExportRequest")
+    execute = getattr(workflow, "execute", None)
+    if not callable(execute):
+        raise TypeError("workflow must expose execute()")
+    return execute(
+        drawing_types=request.drawing_types,
+        symbol_profile=request.symbol_profile,
+        output_directory=request.output_directory,
+        file_stem=request.file_stem,
+    )
+
+
+def create_dwg_export_workflow_handler(
+    workflow: Any,
+    *,
+    parent: QWidget | None = None,
+) -> Callable[[], Any]:
+    """Bind the plugin workflow to the request dialog for UI composition."""
+    if not callable(getattr(workflow, "execute", None)):
+        raise TypeError("workflow must expose execute()")
+
+    def on_export(request: DWGExportRequest) -> Any:
+        return execute_dwg_export_request(workflow, request)
+
+    return create_dwg_export_dialog_handler(on_export, parent=parent)
+
+
 __all__ = [
     "DWG_EXPORT_ACTION_ID",
     "create_dwg_export_dialog_handler",
+    "create_dwg_export_workflow_handler",
+    "execute_dwg_export_request",
     "register_dwg_export_action",
 ]
