@@ -235,7 +235,7 @@ class DWGExportWorkflow:
                 prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
             )
             temporary_path = Path(temporary_name)
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\\n") as stream:
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
                 json.dump(record, stream, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                 stream.flush()
                 os.fsync(stream.fileno())
