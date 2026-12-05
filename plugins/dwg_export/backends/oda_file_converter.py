@@ -331,6 +331,19 @@ class ODAFileConverterBackend:
             "source_kind": plan.source_kind,
             "source_id": plan.source_id,
             "source_document_id": plan.source_document_id,
+            "drawing_document": (
+                {
+                    "project_name": plan.document_metadata.project_name,
+                    "project_id": plan.document_metadata.project_id,
+                    "drawing_number": plan.document_metadata.drawing_number,
+                    "title": plan.document_metadata.title,
+                    "discipline": plan.document_metadata.discipline,
+                    "revision": plan.document_metadata.revision,
+                    "status": plan.document_metadata.status,
+                    "sheet_size": plan.document_metadata.sheet_size,
+                    "scale": plan.document_metadata.scale,
+                } if plan.document_metadata is not None else None
+            ),
             "drawing_plan_sha256": plan_digest,
             "symbol_profile": plan.symbol_profile.value,
             "symbol_registry_schema_version": symbol_registry.schema_version,
