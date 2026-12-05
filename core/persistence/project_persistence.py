@@ -20,6 +20,7 @@ from typing import Any, Mapping, Sequence
 
 from core.analysis.dynamic_model_association import DynamicMachineModelAssociation
 from core.application.project import ProjectContext
+from core.application.drawing_register import DrawingRegisterSnapshot
 from core.application.revision import ProjectRevision
 from core.application.study import StudyCaseDefinition
 from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
@@ -65,6 +66,7 @@ class LoadedProject:
     protection_presentation: Mapping[str, Any] | None = None
     control_signal_mapping: ControlSignalMapping | None = None
     study_cases: tuple[StudyCaseDefinition, ...] = ()
+    drawing_register: DrawingRegisterSnapshot | None = None
 
 
 class ProjectPersistenceError(RuntimeError):
@@ -197,6 +199,16 @@ class ProjectPersistenceService:
         if len({case.study_id for case in study_cases}) != len(study_cases):
             raise ProjectPersistenceError("Persisted Study Cases contain duplicate study identities.")
 
+        drawing_register_data = project.get("drawings")
+        try:
+            drawing_register = (
+                DrawingRegisterSnapshot.from_dict(drawing_register_data, project_id=project_id)
+                if drawing_register_data is not None
+                else DrawingRegisterSnapshot(project_id=project_id)
+            )
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid persisted Drawing Register: {exc}") from exc
+
         context = ProjectContext(project_id=project_id, name=name, path=package)
         self._validate_project_state(
             context, network, presentation, presentation_collection,
@@ -217,6 +229,7 @@ class ProjectPersistenceService:
             draft_network_collection=draft_network_collection,
             protection_presentation=protection_presentation,
             study_cases=study_cases,
+            drawing_register=drawing_register,
         )
 
     def save(self, context: ProjectContext, network: Network,
@@ -231,7 +244,8 @@ class ProjectPersistenceService:
              draft_network_collection: DraftNetworkCollection | None = None,
              protection_presentation: Mapping[str, Any] | None = None,
              presentation_collection: Mapping[str, Any] | None = None,
-             study_cases: Sequence[StudyCaseDefinition] = ()) -> None:
+             study_cases: Sequence[StudyCaseDefinition] = (),
+             drawing_register: DrawingRegisterSnapshot | None = None) -> None:
         if path is None:
             path = presentation
             presentation = None
@@ -299,6 +313,12 @@ class ProjectPersistenceService:
             raise ProjectPersistenceError("study_cases contains a definition for a different project.")
         if len({item.study_id for item in study_cases}) != len(study_cases):
             raise ProjectPersistenceError("study_cases contains duplicate study identities.")
+
+        if drawing_register is not None:
+            if not isinstance(drawing_register, DrawingRegisterSnapshot):
+                raise TypeError("drawing_register must be a DrawingRegisterSnapshot or None.")
+            if drawing_register.project_id != context.project_id:
+                raise ProjectPersistenceError("Drawing Register project_id does not match the project.")
 
         target = normalize_package_path(path)
         parent = target.parent
@@ -384,6 +404,11 @@ class ProjectPersistenceService:
         if control_signal_mapping is not None:
             project["control_signal_mapping"] = control_signal_mapping.to_dict()
         project["draft_networks"] = canonical_draft_collection.to_dict()
+        project["drawings"] = (
+            drawing_register.to_dict()
+            if drawing_register is not None
+            else DrawingRegisterSnapshot(project_id=context.project_id).to_dict()
+        )
 
         manifest = {"format": "GridForgeProject", "package_version": PACKAGE_VERSION}
         temp_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=parent))
@@ -718,7 +743,7 @@ class ProjectPersistenceService:
         allowed = {
             "schema", "project", "network", "presentations", "dynamic_models",
             "measurement", "control", "control_signal_mapping", "protection", "protection_presentation",
-            "draft_network", "draft_networks", "study_cases",
+            "draft_network", "draft_networks", "study_cases", "drawings",
         }
         unknown = sorted(set(project) - allowed)
         if unknown:
@@ -755,6 +780,13 @@ class ProjectPersistenceService:
             raise ProjectPersistenceError("Canonical simple_wires must be an array.")
         if not isinstance(connectivity.get("phase_domain_nodes"), list) or not isinstance(connectivity.get("phase_domain_connections"), list):
             raise ProjectPersistenceError("Canonical phase-domain conductor graph collections must be arrays.")
+
+        drawing_register = project.get("drawings")
+        if drawing_register is not None:
+            try:
+                DrawingRegisterSnapshot.from_dict(drawing_register, project_id=project_id)
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ProjectPersistenceError(f"Invalid canonical Drawing Register: {exc}") from exc
 
         collection = project.get("presentations")
         if not isinstance(collection, Mapping):
