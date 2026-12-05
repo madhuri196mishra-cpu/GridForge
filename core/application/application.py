@@ -3108,6 +3108,11 @@ class Application:
                 "Protection configuration changed during save; persisted project baseline "
                 "and ProjectSaved event were not updated."
             )
+        if lifecycle.drawing_register_dirty:
+            raise RuntimeError(
+                "Drawing Register changed during save; persisted project baseline "
+                "and ProjectSaved event were not updated."
+            )
 
         self._revision_service.mark_persisted(revision_snapshot)
         self._event_bus.publish(ProjectSaved(metadata={
