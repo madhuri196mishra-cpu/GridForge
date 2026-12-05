@@ -3281,3 +3281,30 @@ Tracking: PR #19 — Add optional DWG export plugin foundation
   regression coverage.
 - Verification: GitHub source fetch-back only. Tests were authored but not
   executed. No pytest, startup, GUI, CI, or runtime validation is claimed.
+
+
+======================================================================
+GRIDFORGE V2 — APPLICATION DRAWING REGISTER OPERATIONS AND MANAGER BINDING
+Date: 5 December 2026
+Tracking: PR #19 — Add optional DWG export plugin foundation
+
+- Added Application.create_drawing_record() and
+  Application.append_drawing_revision() as project-scoped, lock-protected
+  mutation boundaries. They reject calls without an active project and while
+  persistence or an asynchronous network commit is in progress.
+- The Drawing Manager now requires one drawing type per export. SLD and
+  Control use independent drawing numbers and revision histories; a shared
+  metadata record is no longer applied to both.
+- After a successful export workflow, the manager creates a project Drawing
+  Register record or appends a new immutable revision to the existing record
+  identified by drawing number. It rejects cross-type number reuse and
+  duplicate revision identifiers before export.
+- Added Application operation tests for create, append, missing-project
+  rejection, and save-in-progress rejection.
+- Important remaining work: these register operations are not yet represented
+  by CommandManager commands and therefore do not yet participate in the
+  canonical undo/redo history. Export-to-register update is a sequential
+  workflow, not one atomic transaction with the CAD backend. Revision save
+  remains governed by the normal project SAVE operation.
+- Verification: source fetch-back only. Tests authored but not executed.
+  No pytest, GUI, startup, CAD conversion, or CI validation is claimed.
