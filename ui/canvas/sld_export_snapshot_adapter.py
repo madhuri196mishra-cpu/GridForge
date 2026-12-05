@@ -116,7 +116,11 @@ class SLDExportSnapshotCapture:
         revision_before = str(application.revision)
         active_id_before = document_manager.active_document_id
         state_before = active.to_dict()
-        projected = projection.project(model, annotation_blocks=active.annotation_blocks)
+        projected = projection.project(
+            model,
+            annotation_blocks=active.annotation_blocks,
+            layers=active.layers,
+        )
 
         nodes = []
         for node in projected.nodes:
