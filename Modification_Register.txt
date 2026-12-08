@@ -3492,3 +3492,42 @@ Verification:
 - Static comparison with current Subhendu main conversion mapping.
 - Tests added but not executed; no runtime or CI verification is claimed.
 ======================================================================
+======================================================================
+GridForge V2 — WireTool same-equipment endpoint rejection
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: fix/draftnetwork-monotonic-revision-contract-2026-12-08
+PR: #257
+
+Correction:
+- WireTool now rejects a Simple Wire between two terminals owned by the
+  same equipment, during both cursor preview validation and endpoint commit.
+- Owner identity compares equipment family and equipment ID; terminal roles
+  remain distinct and are not treated as separate equipment.
+- Bus attachments are excluded from the same-equipment terminal rule.
+- Expected ApplicationError and ValueError validation failures are presented
+  as actionable wire-preview/status feedback rather than re-raised through
+  the Qt mouse event path.
+- Added focused tests for Core terminals, draft terminals, distinct equipment
+  families sharing a local ID, and Bus attachments.
+
+Master reconciliation / bounded gaps:
+- Duplicate draft endpoint-pair detection (both directions), active draft layer
+  capture, preview owner isolation, and draft route/layer payload were already
+  present in Madhuri and retained.
+- Root's exact terminal snap resolution, ambiguous-terminal fail-closed path,
+  and terminal-marker feedback depend on CanvasHitTarget terminal metadata,
+  SnapSystem exact-terminal methods, and marker interaction-state APIs that
+  are absent from Madhuri's current main baseline. They are not copied as
+  dangling calls.
+- Core Simple Wire command in Madhuri does not yet carry presentation_layer_id;
+  captured layer is currently preserved for draft connections only. Root's
+  command contract extension and downstream layer projection need a separate
+  coordinated reconciliation.
+- Do not claim the full root WireTool parity is complete until these dependent
+  presentation and command contracts are reconciled.
+
+Verification:
+- Static source comparison against Subhendu main.
+- Tests added but not executed. No GUI, runtime, or CI verification claimed.
+======================================================================
