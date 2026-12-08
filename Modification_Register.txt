@@ -3531,3 +3531,48 @@ Verification:
 - Static source comparison against Subhendu main.
 - Tests added but not executed. No GUI, runtime, or CI verification claimed.
 ======================================================================
+======================================================================
+GridForge V2 — Exact terminal hit-testing and ambiguity-safe WireTool acquisition
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: fix/draftnetwork-monotonic-revision-contract-2026-12-08
+PR: #257
+
+Reconciliation:
+- Added canonical terminal hit metadata to CanvasHitTarget, including explicit
+  equipment terminal, DraftNetwork terminal, draft Bus attachment, and
+  ambiguous-terminal outcomes.
+- MouseEventAdapter now enumerates overlapping selectable terminal markers,
+  collapses duplicate projections of the same endpoint, and fails closed when
+  multiple distinct endpoints occupy the pointer hit region.
+- Added zoom-aware viewport endpoint acquisition tolerance.
+- GraphicsView now presents an explicit chooser for ambiguous overlapping
+  terminals; cancelling the chooser does not dispatch a wire command.
+- SnapSystem now provides exact resolution for Core equipment terminals,
+  DraftNetwork equipment terminals, and DraftNetwork Bus attachments. Each
+  resolver requires one unique live visible candidate within tolerance.
+- WireTool consumes explicit terminal hit identity and does not fall back to
+  nearest-point snapping when the canvas marks a terminal hit ambiguous.
+- EquipmentItem now exposes selectable canonical terminal marker children.
+- SymbolPreviewItem now exposes selectable DraftNetwork terminal and Bus
+  attachment marker children.
+- Added focused tests for terminal hit identity, draft type/attachment identity,
+  ambiguity representation, and invalid identity fail-closed behavior.
+
+Architecture:
+- CanvasHitTarget and markers carry presentation identity only.
+- SnapSystem re-resolves the selected endpoint from its live registered source.
+- EndpointIdentityAdapter remains the single presentation-to-Application
+  canonical endpoint conversion boundary.
+- No direct UI-to-Core mutation or topology changes were introduced.
+
+Scope / limitations:
+- Core BusItem attachment acquisition continues through its existing snap
+  candidate contract; explicit marker chooser is implemented for equipment
+  terminals and DraftNetwork Bus attachments.
+- Full visual/interaction verification remains pending.
+
+Verification:
+- Static comparison and source inspection against Subhendu main.
+- Tests added but not executed. No GUI/runtime/CI verification is claimed.
+======================================================================
