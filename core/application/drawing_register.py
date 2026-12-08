@@ -145,7 +145,7 @@ class DrawingRegisterSnapshot:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "project_id", _required_text(self.project_id, "project_id"))
-        if self.schema != DRAWING_REGISTER_SCHEMA:
+        if isinstance(self.schema, bool) or not isinstance(self.schema, int) or self.schema != DRAWING_REGISTER_SCHEMA:
             raise ValueError(f"Unsupported Drawing Register schema: {self.schema!r}.")
         records = tuple(self.records)
         if any(not isinstance(item, DrawingRecord) for item in records):
