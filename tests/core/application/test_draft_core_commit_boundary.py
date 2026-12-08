@@ -144,13 +144,40 @@ def _breaker(draft_id: str) -> DraftEquipment:
     )
 
 
+def _application_for_project(project_id: str, *, symbol_factory=None):
+    """Build an Application with an active, document-scoped SLD project."""
+    app = create_application(Network())
+    initial = SLDDocument(f"{project_id}:initial", project_id=project_id)
+    app.attach_sld_service(SLDService(
+        initial,
+        symbol_presentation_factory=symbol_factory or (
+            lambda element_type: {
+                "symbol_id": f"test-symbol-{element_type}",
+                "definition_id": f"test-definition-{element_type}",
+            }
+        ),
+    ))
+    app.configure_project_presentation_contract(
+        factory=lambda context: SLDDocument(
+            f"{context.project_id}:sld", project_id=context.project_id
+        ),
+        serializer=lambda value: value.to_dict(),
+        deserializer=lambda data: SLDDocument.from_dict(data),
+    )
+    app.new_project("Draft commit regression", project_id=project_id)
+    return app
+
+
 def _commit(app, draft: DraftNetwork):
     app.set_draft_network(draft)
+    document_id = app.presentation.document_id
+    active_draft = app.capture_draft_network_snapshot(document_id)
     return app.execute(
         CommitNetworkCommand(
-            project_id=draft.project_id,
-            activation_generation=draft.activation_generation,
-            draft_network=draft.to_dict(),
+            project_id=active_draft.project_id,
+            activation_generation=active_draft.activation_generation,
+            draft_network=active_draft.to_dict(),
+            document_id=document_id,
         )
     )
 
@@ -245,7 +272,7 @@ def test_creation_intent_matches_canonical_preparer_for_bus_transformer_breaker(
 
 
 def test_commit_prepares_multiple_equipment_deterministically_and_clears_draft():
-    app = create_application(Network())
+    app = _application_for_project("project-1")
     draft = DraftNetwork("project-1", 1)
     draft.add_equipment(_transformer("t2"))
     draft.add_equipment(_bus("b1"))
@@ -268,7 +295,7 @@ def test_commit_prepares_multiple_equipment_deterministically_and_clears_draft()
 
 
 def test_commit_rejects_missing_required_engineering_data_before_core_mutation():
-    app = create_application(Network())
+    app = _application_for_project("project-2")
     draft = DraftNetwork("project-2", 1)
     invalid = _transformer("t-invalid")
     invalid = DraftEquipment(
@@ -291,7 +318,7 @@ def test_commit_rejects_missing_required_engineering_data_before_core_mutation()
 
 
 def test_commit_rejects_core_identity_collision_before_mutation():
-    app = create_application(Network())
+    app = _application_for_project("project-3")
     draft = DraftNetwork("project-3", 1)
     draft.add_equipment(_bus("b1"))
 
@@ -340,7 +367,7 @@ def test_draft_endpoint_translation_maps_draft_bus_and_terminal_to_core_identity
 
 
 def test_commit_undo_restores_draft_and_redo_recommits():
-    app = create_application(Network())
+    app = _application_for_project("project-undo")
     draft = DraftNetwork("project-undo", 1)
     draft.add_equipment(_bus("b1"))
 
@@ -370,25 +397,32 @@ def _route() -> dict:
 
 
 def _commit_with_sld(draft: DraftNetwork):
-    app = create_application(Network())
-    document = SLDDocument("route:sld", project_id=draft.project_id)
-    app.attach_sld_service(SLDService(
-        document,
-        symbol_presentation_factory=lambda element_type: {
+    app = _application_for_project(
+        draft.project_id,
+        symbol_factory=lambda element_type: {
             "symbol_id": f"test-symbol-{element_type}",
             "definition_id": f"test-definition-{element_type}",
         },
-    ))
+    )
+    document = app.presentation
+    if draft.activation_generation != app.project_lifecycle.activation_generation:
+        draft = DraftNetwork.from_dict(
+            draft.to_dict(),
+            project_id=draft.project_id,
+            activation_generation=app.project_lifecycle.activation_generation,
+        )
     app.set_draft_network(draft)
+    active_draft = app.capture_draft_network_snapshot(document.document_id)
     result = app.execute(CommitNetworkCommand(
-        project_id=draft.project_id,
-        activation_generation=draft.activation_generation,
-        draft_network=draft.to_dict(),
+        project_id=active_draft.project_id,
+        activation_generation=active_draft.activation_generation,
+        draft_network=active_draft.to_dict(),
+        document_id=document.document_id,
     ))
     return app, result, document
 
 def test_valid_draft_connection_commits_as_core_simple_wire():
-    app = create_application(Network())
+    app = _application_for_project("project-4")
     draft = DraftNetwork("project-4", 1)
     bus = _bus("b1")
     transformer = _transformer("t1")
