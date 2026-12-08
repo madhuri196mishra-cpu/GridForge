@@ -94,6 +94,13 @@ class ControlDrawingSnapshotAdapter:
         components_by_id = {component.component_id: component for component in read_model.components}
         if len(components_by_id) != len(read_model.components):
             raise RuntimeError("Control program contains duplicate component identities.")
+        for rung in read_model.rungs:
+            missing_components = sorted(set(rung.component_ids) - set(components_by_id))
+            if missing_components:
+                raise RuntimeError(
+                    f"Control rung {rung.rung_id!r} references absent components: "
+                    + ", ".join(missing_components)
+                )
 
         locations: dict[str, tuple[LadderRungReadModel, int]] = {}
         definitions: dict[str, SymbolDefinition] = {}
