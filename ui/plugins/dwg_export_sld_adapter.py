@@ -6,10 +6,10 @@ model, and every symbol/coordinate mapping must be explicitly reviewed.
 """
 from __future__ import annotations
 
-from hashlib import sha256
-from types import MappingProxyType
-from math import cos, radians, sin
 from collections.abc import Mapping
+from hashlib import sha256
+from math import cos, radians, sin
+from types import MappingProxyType
 
 from core.application.read_models import NetworkReadModel
 from plugins.dwg_export.application_adapter import ApplicationDrawingSnapshotAdapter
@@ -279,8 +279,9 @@ class SLDDrawingSnapshotAdapter:
         anchor_x, anchor_y = definition.terminal_anchors[anchor_name]
         if not isinstance(node.presentation, SymbolBase):
             raise TypeError("node presentation must be a SymbolBase.")
-        # LWPOLYLINE endpoints are anchored from the SLD node origin. INSERT
-        # anchor offsets are instead relative to the CAD block base point.
+        # Route endpoints and the transform's symbol-anchor provenance are
+        # both node-origin-relative. The block base-point offset is applied
+        # separately to the INSERT coordinate.
         return self._instance_vector(node.presentation, (anchor_x, anchor_y))
 
     @staticmethod
