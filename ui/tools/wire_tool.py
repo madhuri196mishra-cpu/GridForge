@@ -244,11 +244,56 @@ class WireTool(ToolBase):
         scene_position = self.event_position(event)
         if isinstance(scene_position, (tuple, list)) and len(scene_position) >= 2:
             scene_position = QPointF(float(scene_position[0]), float(scene_position[1]))
-        snap = getattr(self.get_snap_system(), "snap", None)
+        snap_system = self.get_snap_system()
+        presentation_hit = getattr(event, "presentation_hit", None)
+        if presentation_hit is not None:
+            if presentation_hit.kind is CanvasHitKind.AMBIGUOUS_TERMINALS:
+                # Never let nearest-point ordering silently resolve a pointer
+                # hit that the canvas has already identified as ambiguous.
+                return None
+            if presentation_hit.kind is CanvasHitKind.TERMINAL:
+                tolerance = getattr(event, "endpoint_snap_tolerance_scene", None)
+                if presentation_hit.terminal_kind == "equipment_terminal":
+                    exact_snap = getattr(snap_system, "snap_equipment_terminal", None)
+                    if not callable(exact_snap):
+                        raise TypeError("SnapSystem must resolve an explicitly selected equipment terminal.")
+                    return exact_snap(
+                        scene_position,
+                        equipment_id=presentation_hit.equipment_id,
+                        terminal_role=presentation_hit.terminal_role,
+                        terminal_id=presentation_hit.terminal_id,
+                        object_tolerance=tolerance,
+                    )
+                if presentation_hit.terminal_kind == "draft_equipment_terminal":
+                    exact_snap = getattr(snap_system, "snap_draft_terminal", None)
+                    if not callable(exact_snap):
+                        raise TypeError("SnapSystem must resolve an explicitly selected draft terminal.")
+                    return exact_snap(
+                        scene_position,
+                        draft_id=presentation_hit.equipment_id,
+                        equipment_type=presentation_hit.draft_equipment_type,
+                        terminal_role=presentation_hit.terminal_role,
+                        terminal_id=presentation_hit.terminal_id,
+                        object_tolerance=tolerance,
+                    )
+                if presentation_hit.terminal_kind == "draft_bus_attachment":
+                    exact_snap = getattr(snap_system, "snap_draft_bus_attachment", None)
+                    if not callable(exact_snap):
+                        raise TypeError("SnapSystem must resolve an explicitly selected draft Bus attachment.")
+                    return exact_snap(
+                        scene_position,
+                        draft_id=presentation_hit.equipment_id,
+                        attachment_id=presentation_hit.attachment_id,
+                        object_tolerance=tolerance,
+                    )
+        snap = getattr(snap_system, "snap", None)
         if not callable(snap):
             raise TypeError("SnapSystem must provide snap().")
         intent = SnapIntent.WIRE_TARGET if self._preview.source_endpoint is not None else SnapIntent.WIRE_START
-        result = snap(scene_position, allow_grid=False, allow_object=True, intent=intent)
+        result = snap(
+            scene_position, allow_grid=False, allow_object=True, intent=intent,
+            object_tolerance=getattr(event, "endpoint_snap_tolerance_scene", None),
+        )
         if getattr(result, "position", None) is None:
             return None
         return result
