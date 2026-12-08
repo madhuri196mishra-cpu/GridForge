@@ -9,9 +9,13 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field
 from math import isfinite
-import re
 from types import MappingProxyType
 from typing import Any, Mapping
+from uuid import uuid4
+
+from core.model.endpoint_reference import is_canonical_bus_attachment_id
+
+from .diagnostics import DraftValidationDiagnostic
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,10 +51,9 @@ class DraftEndpointReference:
             if self.terminal_role is not None or self.equipment_type is not None:
                 raise ValueError("Draft Bus endpoint cannot carry terminal identity.")
             attachment_id = self.attachment_id.strip()
-            if not re.fullmatch(r"attachment-(?:[0-8])", attachment_id):
+            if not is_canonical_bus_attachment_id(attachment_id):
                 raise ValueError(
-                    "Bus attachment_id must use canonical 'attachment-N' form "
-                    "with an index in the supported range 0..8."
+                    "Bus attachment_id must use canonical non-negative 'attachment-N' form."
                 )
             object.__setattr__(self, "attachment_id", attachment_id)
         else:
@@ -98,8 +101,13 @@ class DraftEndpointReference:
             return TopologyEndpointReference.from_junction(self.object_id)
         if self.is_bus:
             return EndpointReference.bus(self.object_id, self.attachment_id or "")
+        canonical_type = str(self.equipment_type).strip().lower()
+        core_type = {
+            "potential_transformer": "pt",
+            "current_transformer": "ct",
+        }.get(canonical_type, canonical_type)
         return EndpointReference.terminal(
-            equipment_type=EquipmentType(str(self.equipment_type).strip().lower()),
+            equipment_type=EquipmentType(core_type),
             equipment_id=self.object_id,
             terminal_role=self.terminal_role or "",
         )
@@ -249,7 +257,13 @@ class DraftConnection:
         if not isinstance(self.layer_id, str) or not self.layer_id.strip():
             raise ValueError("DraftConnection requires a non-empty presentation layer_id.")
         object.__setattr__(self, "layer_id", self.layer_id.strip())
-        object.__setattr__(self, "connection_kind", str(self.connection_kind).strip().lower())
+        connection_kind = str(self.connection_kind).strip().lower()
+        if connection_kind != "simple_wire":
+            raise ValueError(
+                "DraftConnection represents only a Simple Wire authoring relationship; "
+                "Line and Cable are DraftEquipment assets, not connection kinds."
+            )
+        object.__setattr__(self, "connection_kind", connection_kind)
 
         # Route coordinates are presentation metadata, never electrical
         # endpoints. Canonicalize consecutive duplicate bends at the draft
@@ -328,8 +342,33 @@ class DraftNetwork:
     SCHEMA = 2
     def __init__(self, project_id: str, activation_generation: int):
         if not str(project_id).strip() or int(activation_generation) < 1: raise ValueError("DraftNetwork requires valid project scope.")
-        self.project_id = str(project_id); self.activation_generation = int(activation_generation)
-        self._equipment: dict[str, DraftEquipment] = {}; self._connections: dict[str, DraftConnection] = {}; self.validation_state: dict[str, Any] = {}
+        self.project_id = str(project_id)
+        self.activation_generation = int(activation_generation)
+        self._equipment: dict[str, DraftEquipment] = {}
+        self._connections: dict[str, DraftConnection] = {}
+        self.validation_state: dict[str, Any] = {}
+        # Runtime-only, monotonic authoring version. It is deliberately not
+        # serialized: project activation/generation scopes a newly loaded draft.
+        self._revision = 0
+        self._snapshot_id = uuid4().hex
+
+    @property
+    def revision(self) -> int:
+        """Return the monotonic in-memory version of this DraftNetwork graph."""
+        return self._revision
+
+    @property
+    def snapshot_id(self) -> str:
+        """Return the in-memory identity of this draft snapshot lineage."""
+        return self._snapshot_id
+
+    @property
+    def version_token(self) -> tuple[str, int]:
+        """Return the identity/revision pair used to fence future draft studies."""
+        return self._snapshot_id, self._revision
+
+    def _mark_changed(self) -> None:
+        self._revision += 1
 
     @property
     def equipment(self) -> tuple[DraftEquipment, ...]: return tuple(self._equipment.values())
@@ -339,14 +378,21 @@ class DraftNetwork:
 
     def add_equipment(self, equipment: DraftEquipment) -> None:
         if equipment.draft_id in self._equipment: raise ValueError(f"Draft equipment already exists: {equipment.draft_id}")
-        self._equipment[equipment.draft_id] = equipment; self.validation_state = {}
+        self._equipment[equipment.draft_id] = equipment
+        self.validation_state = {}
+        self._mark_changed()
 
     def update_equipment(self, draft_id: str, **changes: Any) -> DraftEquipment:
         current = self.require_equipment(draft_id); allowed = {"display_name","engineering_data","endpoints","placement","presentation","validation_state","layer_id"}
         unknown = set(changes) - allowed
         if unknown: raise ValueError(f"Unsupported DraftEquipment fields: {sorted(unknown)!r}")
         values = {name: getattr(current, name) for name in ("draft_id","equipment_type","display_name","terminal_contract","engineering_data","endpoints","placement","presentation","validation_state","command_type","id_field","parameter_mapping","endpoint_mapping","required_connection_terminals","parameter_contract","conditional_requirements","command_field_dispositions","layer_id")}
-        values.update(changes); updated = DraftEquipment(**values); self._equipment[draft_id] = updated; self.validation_state = {}; return updated
+        values.update(changes)
+        updated = DraftEquipment(**values)
+        self._equipment[draft_id] = updated
+        self.validation_state = {}
+        self._mark_changed()
+        return updated
 
     def remove_equipment(self, draft_id: str) -> DraftEquipment:
         equipment = self._equipment.pop(draft_id)
@@ -365,6 +411,7 @@ class DraftNetwork:
             ):
                 self._connections.pop(connection_id)
         self.validation_state = {}
+        self._mark_changed()
         return equipment
 
     def _validate_endpoint(self, endpoint: DraftEndpointReference, *, connection_id: str | None = None, network: Any | None = None) -> None:
@@ -400,8 +447,8 @@ class DraftNetwork:
                         f"{prefix}draft Bus endpoint {endpoint.object_id!r} "
                         "does not identify DraftEquipment(type='bus')."
                     )
-                # DraftEndpointReference validates the full canonical
-                # identifier and the established 0..8 index range.
+                # DraftEndpointReference validates the canonical unbounded
+                # non-negative attachment index before draft membership is checked.
                 return
             if endpoint.scope == "core":
                 if network is None:
@@ -442,6 +489,7 @@ class DraftNetwork:
         *,
         replacing_connection_id: str | None = None,
         network: Any | None = None,
+        allow_endpoint_replacement: bool = False,
     ) -> None:
         """Validate a candidate without changing draft state or transaction history.
 
@@ -455,20 +503,46 @@ class DraftNetwork:
         if replacing_connection_id is not None:
             if replacing_connection_id != connection.connection_id or existing is None:
                 raise ValueError("Draft route replacement must target its existing connection identity.")
-            if (
-                existing.source != connection.source
-                or existing.target != connection.target
-                or existing.connection_kind != connection.connection_kind
+            if existing.connection_kind != connection.connection_kind:
+                raise ValueError("Draft connection replacement cannot change connection kind.")
+            if not allow_endpoint_replacement and (
+                existing.source != connection.source or existing.target != connection.target
             ):
-                raise ValueError(
-                    "Draft route replacement cannot change connection endpoints or kind."
-                )
+                raise ValueError("Draft route replacement cannot change connection endpoints.")
         if connection.connection_kind != "simple_wire":
             raise ValueError("Only simple_wire DraftConnection is supported by the canonical authoring contract.")
         self._validate_endpoint(connection.source, connection_id=connection.connection_id, network=network)
         self._validate_endpoint(connection.target, connection_id=connection.connection_id, network=network)
         if connection.source == connection.target:
             raise ValueError(f"{connection.connection_id}: self-connection is invalid.")
+        if (
+            connection.source.is_terminal
+            and connection.target.is_terminal
+            and connection.source.scope == connection.target.scope
+            and connection.source.object_id == connection.target.object_id
+            and connection.source.equipment_type == connection.target.equipment_type
+        ):
+            raise ValueError(
+                f"{connection.connection_id}: a Simple Wire cannot connect two terminals on the same equipment."
+            )
+
+        # Equipment terminals are single-connection endpoints in Core.
+        # Bus attachments and Junctions are shared topology vertices, so only
+        # terminal identities are subject to this occupancy rule. During a
+        # reconnect, ignore the connection being replaced but reject a target
+        # already owned by any other draft wire.
+        for endpoint in (connection.source, connection.target):
+            if not endpoint.is_terminal:
+                continue
+            for existing_connection in self._connections.values():
+                if existing_connection.connection_id == replacing_connection_id:
+                    continue
+                if endpoint in (existing_connection.source, existing_connection.target):
+                    raise ValueError(
+                        f"{connection.connection_id}: terminal endpoint {endpoint!r} "
+                        f"already participates in draft connection "
+                        f"{existing_connection.connection_id!r}."
+                    )
 
         # Reuse the canonical Core electrical-domain policy during draft
         # preflight; never wait until commit to reject measurement-secondary
@@ -502,6 +576,22 @@ class DraftNetwork:
         # cannot leave partially updated draft state.
         self._connections[connection.connection_id] = connection
         self.validation_state = {}
+        self._mark_changed()
+
+    def replace_connection(self, connection: DraftConnection, *, network: Any | None = None) -> DraftConnection:
+        """Atomically replace an immutable draft connection after complete preflight."""
+        if not isinstance(connection, DraftConnection):
+            raise TypeError("connection must be a DraftConnection.")
+        self.validate_connection_candidate(
+            connection,
+            replacing_connection_id=connection.connection_id,
+            network=network,
+            allow_endpoint_replacement=True,
+        )
+        self._connections[connection.connection_id] = connection
+        self.validation_state = {}
+        self._mark_changed()
+        return connection
 
     def update_connection_route(
         self,
@@ -525,51 +615,134 @@ class DraftNetwork:
         )
         self._connections[connection_id] = updated
         self.validation_state = {}
+        self._mark_changed()
         return updated
 
     def remove_connection(self, connection_id: str) -> DraftConnection:
         connection = self._connections.pop(connection_id)
         self.validation_state = {}
+        self._mark_changed()
         return connection
 
-    def validate(self, network: Any | None = None) -> tuple[str, ...]:
-        errors: list[str] = []
+    def _validation_diagnostic(
+        self,
+        *,
+        document_id: str | None,
+        code: str,
+        message: str,
+        **target: Any,
+    ) -> DraftValidationDiagnostic:
+        return DraftValidationDiagnostic(
+            code=code,
+            message=message,
+            document_id=document_id,
+            project_id=self.project_id,
+            activation_generation=self.activation_generation,
+            draft_revision=self.revision,
+            snapshot_id=self.snapshot_id,
+            **target,
+        )
+
+
+    def validation_diagnostics(
+        self,
+        network: Any | None = None,
+        *,
+        document_id: str | None = None,
+    ) -> tuple[DraftValidationDiagnostic, ...]:
+        """Return immutable structural and endpoint diagnostics without mutating draft state."""
+        diagnostics: list[DraftValidationDiagnostic] = []
         seen_pairs: set[tuple[DraftEndpointReference, DraftEndpointReference]] = set()
         for item in self._equipment.values():
             if item.placement is None:
-                errors.append(f"{item.draft_id}: placement is required.")
+                diagnostics.append(self._validation_diagnostic(
+                    document_id=document_id,
+                    code="equipment.placement_missing",
+                    message=f"{item.draft_id}: placement is required.",
+                    equipment_id=item.draft_id,
+                    target_kind="equipment",
+                    corrective_action="Place the equipment on the SLD canvas before committing.",
+                ))
             if len(set(item.terminal_contract)) != len(item.terminal_contract):
-                errors.append(f"{item.draft_id}: duplicate terminal role in contract.")
-            # DraftEquipment.endpoints is legacy acquisition metadata, not
-            # topology. Only DraftConnection endpoints are validated as wiring.
+                diagnostics.append(self._validation_diagnostic(
+                    document_id=document_id,
+                    code="equipment.terminal_contract_duplicate",
+                    message=f"{item.draft_id}: duplicate terminal role in contract.",
+                    equipment_id=item.draft_id,
+                    target_kind="equipment",
+                    corrective_action="Correct the equipment terminal contract before committing.",
+                ))
+
         for item in self._connections.values():
-            try:
-                self._validate_endpoint(
-                    item.source, connection_id=item.connection_id, network=network
-                )
-                self._validate_endpoint(
-                    item.target, connection_id=item.connection_id, network=network
-                )
-            except (KeyError, TypeError, ValueError) as exc:
-                errors.append(str(exc))
+            endpoints_valid = True
+            for side, endpoint in (("source", item.source), ("target", item.target)):
+                try:
+                    self._validate_endpoint(
+                        endpoint, connection_id=item.connection_id, network=network
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    endpoints_valid = False
+                    diagnostics.append(self._validation_diagnostic(
+                        document_id=document_id,
+                        code="connection.endpoint_invalid",
+                        message=str(exc),
+                        connection_id=item.connection_id,
+                        equipment_id=(
+                            endpoint.object_id
+                            if endpoint.is_terminal or endpoint.is_bus else None
+                        ),
+                        endpoint_side=side,
+                        endpoint_scope=endpoint.scope,
+                        endpoint_kind=(
+                            "terminal" if endpoint.is_terminal
+                            else "bus_attachment" if endpoint.is_bus
+                            else None
+                        ),
+                        terminal_role=endpoint.terminal_role if endpoint.is_terminal else None,
+                        attachment_id=endpoint.attachment_id if endpoint.is_bus else None,
+                        target_kind="connection",
+                        corrective_action="Reconnect this wire to a valid, available electrical endpoint.",
+                    ))
+            if not endpoints_valid:
                 continue
+
             pair = self._endpoint_pair_key(item.source, item.target)
             if pair in seen_pairs:
-                errors.append(f"{item.connection_id}: duplicate endpoint pair.")
+                diagnostics.append(self._validation_diagnostic(
+                    document_id=document_id,
+                    code="connection.duplicate_pair",
+                    message=f"{item.connection_id}: duplicate endpoint pair.",
+                    connection_id=item.connection_id,
+                    target_kind="connection",
+                    corrective_action="Remove the duplicate wire or connect a different endpoint pair.",
+                ))
             seen_pairs.add(pair)
             if item.source == item.target:
-                errors.append(f"{item.connection_id}: self-connection is invalid.")
-        self.validation_state = {"errors": tuple(errors), "valid": not errors}
-        return tuple(errors)
+                diagnostics.append(self._validation_diagnostic(
+                    document_id=document_id,
+                    code="connection.self_connection",
+                    message=f"{item.connection_id}: self-connection is invalid.",
+                    connection_id=item.connection_id,
+                    target_kind="connection",
+                    corrective_action="Reconnect the wire between two distinct endpoints.",
+                ))
+        return tuple(diagnostics)
 
-    def validate_required_connections(self) -> tuple[str, ...]:
-        """Validate explicitly required terminal connectivity at commit time."""
-        errors: list[str] = []
+
+    def required_connection_diagnostics(
+        self,
+        *,
+        document_id: str | None = None,
+    ) -> tuple[DraftValidationDiagnostic, ...]:
+        """Return one typed blocker for each required terminal with invalid cardinality."""
+        diagnostics: list[DraftValidationDiagnostic] = []
         for item in self._equipment.values():
             for role in item.required_connection_terminals:
-                matches = 0
+                matches: list[tuple[str, str]] = []
                 for connection in self._connections.values():
-                    for endpoint in (connection.source, connection.target):
+                    if connection.connection_kind != "simple_wire":
+                        continue
+                    for side, endpoint in (("source", connection.source), ("target", connection.target)):
                         if (
                             endpoint.is_terminal
                             and endpoint.scope == "draft"
@@ -577,19 +750,55 @@ class DraftNetwork:
                             and endpoint.equipment_type == item.equipment_type.strip().lower()
                             and endpoint.terminal_role == role
                         ):
-                            matches += 1
-                if matches == 0:
-                    errors.append(
-                        f"{item.draft_id}: required terminal {role!r} is not connected."
-                    )
-                elif matches > 1:
-                    errors.append(
-                        f"{item.draft_id}: required terminal {role!r} has "
-                        f"{matches} connections; exactly one is allowed."
-                    )
-        return tuple(errors)
+                            matches.append((connection.connection_id, side))
+                if not matches:
+                    diagnostics.append(self._validation_diagnostic(
+                        document_id=document_id,
+                        code="terminal.required_missing",
+                        message=f"{item.draft_id}: required terminal {role!r} is not connected.",
+                        equipment_id=item.draft_id,
+                        endpoint_scope="draft",
+                        endpoint_kind="terminal",
+                        terminal_role=role,
+                        target_kind="terminal",
+                        corrective_action="Connect this required terminal with exactly one valid Simple Wire.",
+                    ))
+                elif len(matches) > 1:
+                    diagnostics.append(self._validation_diagnostic(
+                        document_id=document_id,
+                        code="terminal.multiple_connections",
+                        message=(
+                            f"{item.draft_id}: required terminal {role!r} has "
+                            f"{len(matches)} connections; exactly one is allowed."
+                        ),
+                        equipment_id=item.draft_id,
+                        endpoint_scope="draft",
+                        endpoint_kind="terminal",
+                        terminal_role=role,
+                        target_kind="terminal",
+                        corrective_action="Remove duplicate wires so exactly one connection remains on this terminal.",
+                    ))
+        return tuple(diagnostics)
 
-    def clear_after_commit(self) -> None: self._equipment.clear(); self._connections.clear(); self.validation_state = {}
+
+    def validate(self, network: Any | None = None) -> tuple[str, ...]:
+        diagnostics = self.validation_diagnostics(network)
+        errors = tuple(item.message for item in diagnostics)
+        self.validation_state = {"errors": errors, "valid": not errors}
+        return errors
+
+    def validate_required_connections(self) -> tuple[str, ...]:
+        """Compatibility string API backed by the typed required-terminal contract."""
+        return tuple(
+            item.message for item in self.required_connection_diagnostics()
+        )
+
+    def clear_after_commit(self) -> None:
+        if self._equipment or self._connections:
+            self._equipment.clear()
+            self._connections.clear()
+            self.validation_state = {}
+            self._mark_changed()
     def snapshot_state(self) -> tuple[tuple[tuple[str, DraftEquipment], ...], tuple[tuple[str, DraftConnection], ...], dict[str, Any]]:
         """Capture exact immutable draft objects for transaction rollback/undo."""
         return (
@@ -605,6 +814,8 @@ class DraftNetwork:
             tuple[tuple[str, DraftConnection], ...],
             dict[str, Any],
         ],
+        *,
+        expected_replacements: Mapping[str, DraftConnection] | None = None,
     ) -> None:
         """Restore a transaction snapshot without replacing captured objects or overwriting collisions."""
         if not isinstance(snapshot, tuple) or len(snapshot) != 3:
@@ -633,29 +844,63 @@ class DraftNetwork:
                 raise ValueError(
                     f"Cannot restore DraftNetwork equipment {identity!r}: identity is occupied by a different object."
                 )
+        allowed_replacements = dict(expected_replacements or {})
+        if any(
+            key != item.connection_id or key not in connection_snapshot
+            for key, item in allowed_replacements.items()
+        ):
+            raise ValueError("DraftNetwork rollback replacement identities do not match the captured snapshot.")
         for identity, current in self._connections.items():
-            if connection_snapshot.get(identity) is not current:
+            captured = connection_snapshot.get(identity)
+            if captured is not current and allowed_replacements.get(identity) is not current:
                 raise ValueError(
-                    f"Cannot restore DraftNetwork connection {identity!r}: identity is occupied by a different object."
+                    f"Cannot restore DraftNetwork connection {identity!r}: identity is occupied by an unexpected object."
                 )
 
         self._equipment = equipment_snapshot
         self._connections = connection_snapshot
         self.validation_state = deepcopy(dict(validation_state))
+        # Undo/rollback restores content but never rewinds the version observed
+        # by an in-flight draft study.
+        self._mark_changed()
 
     def restore_snapshot(self, snapshot: Mapping[str, Any]) -> None:
-        restored = DraftNetwork.from_dict(snapshot, project_id=self.project_id, activation_generation=self.activation_generation)
-        self._equipment = restored._equipment; self._connections = restored._connections; self.validation_state = restored.validation_state
+        restored = DraftNetwork.from_dict(
+            snapshot,
+            project_id=self.project_id,
+            activation_generation=self.activation_generation,
+            revision=self.revision,
+            snapshot_id=self.snapshot_id,
+        )
+        self._equipment = restored._equipment
+        self._connections = restored._connections
+        self.validation_state = restored.validation_state
+        self._mark_changed()
     def to_dict(self) -> dict[str, Any]: return {"schema": self.SCHEMA, "project_id": self.project_id, "activation_generation": self.activation_generation, "equipment": [x.to_dict() for x in self.equipment], "connections": [x.to_dict() for x in self.connections], "validation_state": deepcopy(self.validation_state)}
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any], *, project_id: str, activation_generation: int) -> "DraftNetwork":
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        project_id: str,
+        activation_generation: int,
+        revision: int = 0,
+        snapshot_id: str | None = None,
+    ) -> "DraftNetwork":
+        if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
+            raise ValueError("DraftNetwork revision must be a non-negative integer.")
+        if snapshot_id is not None and (not isinstance(snapshot_id, str) or not snapshot_id.strip()):
+            raise ValueError("DraftNetwork snapshot_id must be a non-empty string when supplied.")
         if data.get("project_id", project_id) != project_id: raise ValueError("DraftNetwork project_id does not match project metadata.")
         if data.get("activation_generation") is not None and int(data["activation_generation"]) > activation_generation: raise ValueError("DraftNetwork generation is newer than active project generation.")
         draft = cls(project_id, activation_generation)
         for item in data.get("equipment", ()): draft.add_equipment(DraftEquipment.from_dict(item))
         for item in data.get("connections", ()): draft.add_connection(DraftConnection.from_dict(item))
-        draft.validation_state = dict(data.get("validation_state", {})); return draft
+        draft.validation_state = dict(data.get("validation_state", {}))
+        draft._revision = revision
+        draft._snapshot_id = snapshot_id.strip() if snapshot_id is not None else uuid4().hex
+        return draft
 
     @classmethod
     def empty(cls, project_id: str, activation_generation: int) -> "DraftNetwork": return cls(project_id, activation_generation)

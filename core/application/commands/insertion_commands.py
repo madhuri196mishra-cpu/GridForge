@@ -7,12 +7,24 @@
 from __future__ import annotations
 
 from typing import Mapping, Any
+from enum import Enum
 import math
 from uuid import UUID, uuid4
 
 from ..command import Command
+from core.model.endpoint_reference import EndpointReference
 
 INSERT_EQUIPMENT_INTO_CONNECTION = "connectivity.insert_equipment_into_connection"
+ATTACH_VOLTAGE_INSTRUMENT_SHUNT = "connectivity.attach_voltage_instrument_shunt"
+
+
+class PrimaryConnectionArrangement(str, Enum):
+    """Explicit electrical arrangement of a PT/CVT primary measurement."""
+
+    PHASE_TO_PHASE = "PHASE_TO_PHASE"
+    PHASE_TO_NEUTRAL = "PHASE_TO_NEUTRAL"
+    PHASE_TO_EARTH = "PHASE_TO_EARTH"
+
 
 
 class InsertEquipmentIntoConnectionCommand(Command):
@@ -160,7 +172,82 @@ class InsertEquipmentIntoConnectionCommand(Command):
         )
 
 
+
+class AttachVoltageInstrumentShuntCommand(Command):
+    """Attach a new PT/CVT primary across two explicit electrical endpoints."""
+
+    def __init__(
+        self, *, equipment_type: str, primary_endpoint_a: EndpointReference,
+        primary_endpoint_b: EndpointReference, insertion_position: tuple[float, float],
+        creation_parameters: Mapping[str, Any], equipment_id: str | None = None,
+        orientation: float = 0.0, layer_id: str = "default",
+        primary_connection_arrangement: PrimaryConnectionArrangement | str | None = None,
+        primary_conductor_role_a: str | None = None,
+        primary_conductor_role_b: str | None = None,
+        command_id: UUID | None = None, correlation_id: UUID | None = None,
+        causation_id: UUID | None = None,
+    ) -> None:
+        resolved_command_id = command_id or uuid4()
+        normalized_type = str(equipment_type).strip().lower()
+        if normalized_type not in {"potential_transformer", "cvt"}:
+            raise ValueError("Shunt-primary attachment supports only potential_transformer or cvt.")
+        if not isinstance(primary_endpoint_a, EndpointReference) or not isinstance(primary_endpoint_b, EndpointReference):
+            raise TypeError("Both primary endpoints must be canonical EndpointReference values.")
+        if primary_endpoint_a == primary_endpoint_b:
+            raise ValueError("PT/CVT primary endpoints must be two distinct explicit electrical endpoints.")
+        if not isinstance(insertion_position, (tuple, list)) or len(insertion_position) != 2:
+            raise TypeError("insertion_position must contain exactly two coordinates.")
+        coordinates = []
+        for value in insertion_position:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise ValueError("insertion_position coordinates must be finite numbers.")
+            coordinates.append(float(value))
+        if isinstance(orientation, bool) or not isinstance(orientation, (int, float)) or not math.isfinite(float(orientation)):
+            raise ValueError("orientation must be a finite number.")
+        if not isinstance(creation_parameters, Mapping):
+            raise TypeError("creation_parameters must be a mapping.")
+        if primary_connection_arrangement is not None:
+            try:
+                primary_connection_arrangement = PrimaryConnectionArrangement(str(getattr(primary_connection_arrangement, "value", primary_connection_arrangement)).strip().upper())
+            except ValueError as exc:
+                raise ValueError("Unsupported PT/CVT primary connection arrangement.") from exc
+        roles = []
+        for role in (primary_conductor_role_a, primary_conductor_role_b):
+            if role is not None:
+                if not isinstance(role, str) or role.strip().upper() not in {"A", "B", "C", "N"}:
+                    raise ValueError("PT/CVT primary conductor roles must be A, B, C or N.")
+                role = role.strip().upper()
+            roles.append(role)
+        if (
+            (primary_connection_arrangement is None and any(role is not None for role in roles))
+            or (primary_connection_arrangement is not None and any(role is None for role in roles))
+        ):
+            raise ValueError("PT/CVT primary arrangement and both conductor roles must be supplied together.")
+        if primary_connection_arrangement is not None and (roles[0] is None or roles[1] is None or roles[0] == roles[1]):
+            raise ValueError("PT/CVT primary conductor roles must be distinct and complete.")
+        if equipment_id is not None and (not isinstance(equipment_id, str) or not equipment_id.strip()):
+            raise ValueError("equipment_id must be non-empty when supplied.")
+        if not isinstance(layer_id, str) or not layer_id.strip():
+            raise ValueError("layer_id must be non-empty.")
+        resolved_equipment_id = equipment_id.strip() if equipment_id is not None else f"shunt-{resolved_command_id.hex}"
+        super().__init__(
+            command_type=ATTACH_VOLTAGE_INSTRUMENT_SHUNT,
+            payload={
+                "equipment_type": normalized_type, "equipment_id": resolved_equipment_id,
+                "primary_endpoint_a": primary_endpoint_a, "primary_endpoint_b": primary_endpoint_b,
+                "primary_connection_arrangement": primary_connection_arrangement.value if primary_connection_arrangement else None,
+                "primary_conductor_role_a": roles[0], "primary_conductor_role_b": roles[1],
+                "insertion_position": tuple(coordinates), "orientation": float(orientation),
+                "creation_parameters": dict(creation_parameters), "layer_id": layer_id.strip(),
+            },
+            command_id=resolved_command_id, correlation_id=correlation_id, causation_id=causation_id,
+        )
+
+
 __all__ = [
     "INSERT_EQUIPMENT_INTO_CONNECTION",
     "InsertEquipmentIntoConnectionCommand",
+    "ATTACH_VOLTAGE_INSTRUMENT_SHUNT",
+    "AttachVoltageInstrumentShuntCommand",
+    "PrimaryConnectionArrangement",
 ]

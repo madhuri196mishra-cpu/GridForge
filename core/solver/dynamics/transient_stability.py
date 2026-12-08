@@ -16,6 +16,7 @@ import numpy as np
 
 from .dae_solver import AlgebraicNetworkSolution, DAESolution, DAESolver
 from .events import EventExecution, EventManager
+from core.model.conductor import ConductorRole, ConductorThermalModel
 
 
 def _freeze_provenance_value(value: object) -> object:
@@ -139,7 +140,13 @@ class TransientDiscontinuity:
 
 @dataclass(frozen=True, slots=True)
 class TransientStabilityResult:
-    """Immutable coherent time/state/output samples."""
+    """Immutable coherent time/state/output samples.
+
+    Branch currents are complex per-unit values ordered as (from-end, to-end).
+    Switch conduction and availability are exact discrete states at each
+    accepted sample; conductor temperature is intentionally not represented
+    until a physical conductor thermal model is available.
+    """
 
     time: np.ndarray
     states: np.ndarray
@@ -149,6 +156,10 @@ class TransientStabilityResult:
     provenance: Mapping[str, object] = field(default_factory=dict)
     algebraic_quality: tuple[AlgebraicNetworkSolution, ...] = ()
     discontinuities: tuple[TransientDiscontinuity, ...] = ()
+    branch_currents: tuple[Mapping[str, tuple[complex, complex]], ...] = ()
+    switch_states: tuple[Mapping[str, bool], ...] = ()
+    switch_availability_states: tuple[Mapping[str, bool], ...] = ()
+    conductor_temperatures: tuple[Mapping[str, float], ...] = ()
 
     def __post_init__(self) -> None:
         time = np.asarray(self.time, dtype=float).copy()
@@ -199,12 +210,55 @@ class TransientStabilityResult:
             MappingProxyType({str(machine_id): (float(values[0]), float(values[1])) for machine_id, values in sample.items()})
             for sample in self.electrical_powers
         )
+        def freeze_channel_samples(samples: tuple[Mapping[str, object], ...], name: str) -> tuple[Mapping[str, object], ...]:
+            if samples and len(samples) != len(time):
+                raise ValueError(f"Every transient time sample must have one {name} sample.")
+            if any(not isinstance(sample, Mapping) for sample in samples):
+                raise TypeError(f"Transient {name} samples must be mappings.")
+            frozen = tuple(MappingProxyType(dict(sample)) for sample in samples)
+            if frozen:
+                expected = set(frozen[0])
+                for index, sample in enumerate(frozen):
+                    if set(sample) != expected:
+                        raise ValueError(f"Transient {name} identities changed at sample {index}.")
+            return frozen
+        immutable_currents = []
+        for sample in freeze_channel_samples(self.branch_currents, "branch-current"):
+            converted = {}
+            for branch_id, pair in sample.items():
+                if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+                    raise ValueError(f"Transient branch current '{branch_id}' must contain two terminal currents.")
+                values = (complex(pair[0]), complex(pair[1]))
+                if any(not (math.isfinite(value.real) and math.isfinite(value.imag)) for value in values):
+                    raise ValueError(f"Transient branch current '{branch_id}' contains non-finite values.")
+                converted[str(branch_id)] = values
+            immutable_currents.append(MappingProxyType(converted))
+        immutable_switches = freeze_channel_samples(self.switch_states, "switch-state")
+        immutable_availability = freeze_channel_samples(self.switch_availability_states, "switch-availability")
+        for index, sample in enumerate((*immutable_switches, *immutable_availability)):
+            if any(type(value) is not bool for value in sample.values()):
+                raise TypeError(f"Transient switch sample {index} must contain explicit boolean values.")
+        immutable_temperatures = freeze_channel_samples(self.conductor_temperatures, "conductor-temperature")
+        for index, sample in enumerate(immutable_temperatures):
+            for conductor_id, raw in sample.items():
+                value = float(raw)
+                if not math.isfinite(value) or value <= -273.15:
+                    raise ValueError(f"Transient conductor temperature {conductor_id!r} sample {index} is non-physical.")
+        immutable_temperatures = tuple(MappingProxyType({str(key): float(value) for key, value in sample.items()}) for sample in immutable_temperatures)
+        if bool(immutable_switches) != bool(immutable_availability):
+            raise ValueError("Transient switch conduction and availability trajectories must both be present or both be absent.")
+        if immutable_switches and any(set(a) != set(b) for a, b in zip(immutable_switches, immutable_availability)):
+            raise ValueError("Transient switch conduction and availability identities must match at every sample.")
         time.setflags(write=False)
         states.setflags(write=False)
         object.__setattr__(self, "time", time)
         object.__setattr__(self, "states", states)
         object.__setattr__(self, "terminal_voltages", immutable_voltages)
         object.__setattr__(self, "electrical_powers", immutable_powers)
+        object.__setattr__(self, "branch_currents", tuple(immutable_currents))
+        object.__setattr__(self, "switch_states", immutable_switches)
+        object.__setattr__(self, "switch_availability_states", immutable_availability)
+        object.__setattr__(self, "conductor_temperatures", immutable_temperatures)
         object.__setattr__(self, "algebraic_quality", tuple(self.algebraic_quality))
         object.__setattr__(self, "events", events)
         object.__setattr__(self, "discontinuities", discontinuities)
@@ -676,6 +730,12 @@ class TransientStabilitySolver:
     ) -> TransientStabilityResult:
         result_provenance = dict(self.provenance if provenance is None else provenance)
         result_provenance["execution_status"] = str(execution_status)
+        result_provenance["electrical_output_channels"] = {
+            "branch_current": {"unit": "p.u.", "components": ("from_end_complex", "to_end_complex")},
+            "switch_conduction_state": {"unit": "bool", "sampling": "exact_solver_sample"},
+            "switch_availability_state": {"unit": "bool", "sampling": "exact_solver_sample"},
+        }
+        result_provenance["unavailable_physical_channels"] = {}
         result_provenance["trajectory_status"] = (
             "interrupted" if execution_status == "cancelled"
             else ("incomplete" if execution_status in {"failed", "incomplete"} else "completed")
@@ -721,6 +781,19 @@ class TransientStabilitySolver:
             result_provenance["final_detached_network_revision"] = runtime_event_state.topology_revision
             result_provenance["final_switch_states"] = dict(runtime_event_state.breaker_states)
             result_provenance["switch_availability_states"] = dict(runtime_event_state.snapshot.switch_available_states)
+        conductor_temperatures, thermal_unavailable = self._conductor_temperature_trajectory(times, algebraic_quality, discontinuities)
+        if thermal_unavailable:
+            result_provenance["unavailable_physical_channels"]["conductor_temperature"] = dict(thermal_unavailable)
+        result_provenance["unavailable_physical_channels"]["spatial_conductor_temperature_gradient"] = "The current model is lumped and uniform per branch/conductor; axial segmentation and spatially varying ambient/solar inputs are not yet modelled."
+        if conductor_temperatures:
+            result_provenance["thermal_output_channel"] = {
+                "quantity": "conductor_temperature", "unit": "degC",
+                "model": "lumped_per_metre_heat_balance",
+                "temperature_representation": "uniform_per_branch_conductor; not_spatially_resolved",
+                "heat_terms": ("joule_heating", "solar_gain", "convection", "thermal_radiation"),
+                "current_basis": "balanced_positive_sequence_rms_phase_current",
+                "coupling_mode": "one_way_electrical_current_to_thermal; temperature-adjusted resistance is used in the heat balance, but electrical network impedance is not re-solved as conductor temperature changes",
+            }
         return TransientStabilityResult(
             time=np.asarray(times, dtype=float),
             states=np.vstack(states) if states else np.empty((0, self.dae_solver.state_size), dtype=float),
@@ -729,8 +802,118 @@ class TransientStabilitySolver:
             events=tuple(executions),
             algebraic_quality=tuple(algebraic_quality),
             discontinuities=tuple(discontinuities),
+            branch_currents=tuple(dict(item.branch_currents) for item in algebraic_quality),
+            switch_states=tuple(dict(item.switch_states) for item in algebraic_quality),
+            switch_availability_states=tuple(dict(item.switch_availability_states) for item in algebraic_quality),
+            conductor_temperatures=conductor_temperatures,
             provenance=result_provenance,
         )
+
+    def _conductor_temperature_trajectory(self, times: list[float], algebraic_quality: list[AlgebraicNetworkSolution], discontinuities: list[TransientDiscontinuity]) -> tuple[tuple[Mapping[str, float], ...], Mapping[str, str]]:
+        """Integrate temperatures only where conductor data and thermal boundaries are complete."""
+        runtime = getattr(self.dae_solver.network_solver, "__self__", None)
+        event_state = getattr(runtime, "event_state", None)
+        snapshot = getattr(event_state, "snapshot", None)
+        environment = getattr(runtime, "thermal_environment", None)
+        branches = tuple(getattr(snapshot, "branches", ()))
+        transformers = tuple(getattr(snapshot, "transformers", ()))
+        if not branches:
+            reasons = {"scope": "No prepared line/cable conductor inventories are available."}
+            if transformers:
+                reasons["transformers"] = "Transformer winding, oil and hotspot thermal models are not implemented by this conductor heat-balance model."
+            return (), MappingProxyType(reasons)
+        if environment is None:
+            return (), MappingProxyType({"scope": "Thermal environment is not configured; ambient temperature, convection and solar boundary conditions are required."})
+        base_mva = getattr(runtime, "base_mva", None)
+        voltage_bases = getattr(runtime, "bus_voltage_bases_kv", {})
+        if base_mva is None or not voltage_bases:
+            return (), MappingProxyType({"scope": "Power base and bus voltage bases are required to convert per-unit current to RMS amperes."})
+        if len(times) != len(algebraic_quality):
+            raise ValueError("Thermal integration requires exact time/current sample alignment.")
+        enabled: dict[str, tuple[object, float]] = {}
+        unavailable: dict[str, str] = {}
+        if transformers:
+            unavailable["transformers"] = "Transformer winding, oil and hotspot thermal models are not implemented by this conductor heat-balance model."
+        for branch in branches:
+            branch_id = str(branch.branch_id)
+            system = getattr(branch, "conductor_system", None)
+            if system is None:
+                unavailable[branch_id] = "No explicit BranchConductorSystem is attached to this line/cable."
+                continue
+            voltage_base = voltage_bases.get(str(branch.from_bus_id))
+            if voltage_base is None:
+                unavailable[branch_id] = "FROM-bus voltage base is missing."
+                continue
+            current_base_a = float(base_mva) * 1.0e6 / (math.sqrt(3.0) * float(voltage_base) * 1.0e3)
+            phase_conductors = tuple(item for item in system.conductors if item.role in (ConductorRole.PHASE_A, ConductorRole.PHASE_B, ConductorRole.PHASE_C))
+            phase_roles = tuple(item.role for item in phase_conductors)
+            if len(phase_conductors) != 3 or set(phase_roles) != {ConductorRole.PHASE_A, ConductorRole.PHASE_B, ConductorRole.PHASE_C}:
+                unavailable[branch_id] = "Thermal calculation requires exactly one explicit A, B and C phase conductor; parallel bundles require a conductor-current distribution model."
+                continue
+            for conductor in system.conductors:
+                key = f"{branch_id}:{conductor.conductor_id}"
+                if conductor.role not in (ConductorRole.PHASE_A, ConductorRole.PHASE_B, ConductorRole.PHASE_C):
+                    unavailable[key] = "Positive-sequence solver does not calculate neutral, PE, screen or pilot currents."
+                elif conductor.thermal_parameters is None:
+                    unavailable[key] = "Conductor thermal parameters and initial temperature are not configured."
+                else:
+                    enabled[key] = (branch, current_base_a)
+        if not enabled:
+            return (), MappingProxyType(unavailable or {"scope": "No phase conductor has a complete thermal parameter set."})
+        if not times:
+            return (), MappingProxyType({**unavailable, "scope": "No accepted electrical samples are available."})
+        pre_event = {float(item.time): item.pre_algebraic_quality.branch_currents for item in discontinuities if item.pre_algebraic_quality is not None}
+        required_branches = {str(branch.branch_id): branch for branch, _ in enabled.values()}
+        def series_current_pu(quality: AlgebraicNetworkSolution, branch: object) -> float | None:
+            branch_id = str(branch.branch_id)
+            terminal_pair = quality.branch_currents.get(branch_id)
+            if terminal_pair is None:
+                return None
+            vf = quality.bus_voltages.get(str(branch.from_bus_id))
+            vt = quality.bus_voltages.get(str(branch.to_bus_id))
+            if vf is None or vt is None:
+                return None
+            # A zero terminal-current pair is the solver's explicit out-of-service
+            # representation. Otherwise use series current only, excluding the
+            # nominal-pi charging current from conductor Joule heating.
+            if quality.equipment_states:
+                if branch_id not in quality.equipment_states:
+                    return None
+                if not quality.equipment_states[branch_id]:
+                    return 0.0
+            if not quality.equipment_states and abs(complex(terminal_pair[0])) <= 1e-15 and abs(complex(terminal_pair[1])) <= 1e-15:
+                return 0.0
+            impedance = complex(branch.r_pu, branch.x_pu)
+            return abs((complex(vf) - complex(vt)) / impedance)
+        for sample_index, quality in enumerate(algebraic_quality):
+            if any(series_current_pu(quality, branch) is None for branch in required_branches.values()):
+                return (), MappingProxyType({**unavailable, "scope": f"Required bus-voltage/branch-current data are incomplete at solver sample {sample_index}; no temperature trajectory is published."})
+        for event_time, event_currents in pre_event.items():
+            if any(math.isclose(event_time, float(sample_time), rel_tol=0.0, abs_tol=1e-12) for sample_time in times):
+                boundary = next((item.pre_algebraic_quality for item in discontinuities if item.pre_algebraic_quality is not None and math.isclose(float(item.time), event_time, rel_tol=0.0, abs_tol=1e-12)), None)
+                if boundary is None or any(series_current_pu(boundary, branch) is None for branch in required_branches.values()):
+                    return (), MappingProxyType({**unavailable, "scope": f"Pre-event bus-voltage/branch-current data are incomplete at {event_time:g} s; no temperature trajectory is published."})
+        temperatures = {key: float(branch.conductor_system.conductor(key.split(":", 1)[1]).thermal_parameters.initial_temperature_c) for key, (branch, _) in enabled.items()}
+        samples: list[Mapping[str, float]] = [MappingProxyType(dict(temperatures))]
+        for index in range(1, len(times)):
+            duration = float(times[index] - times[index - 1])
+            if duration <= 0.0:
+                raise ValueError("Thermal integration requires strictly increasing sample times.")
+            end_quality = algebraic_quality[index]
+            for event_time in pre_event:
+                if math.isclose(event_time, float(times[index]), rel_tol=0.0, abs_tol=1e-12):
+                    end_quality = next(item.pre_algebraic_quality for item in discontinuities if item.pre_algebraic_quality is not None and math.isclose(float(item.time), event_time, rel_tol=0.0, abs_tol=1e-12))
+                    break
+            start_quality = algebraic_quality[index - 1]
+            for key, (branch, current_base_a) in enabled.items():
+                branch_id, conductor_id = key.split(":", 1)
+                i0 = float(series_current_pu(start_quality, branch)) * current_base_a
+                i1 = float(series_current_pu(end_quality, branch)) * current_base_a
+                current_rms = math.sqrt(max(0.0, 0.5 * (i0 * i0 + i1 * i1)))
+                parameters = branch.conductor_system.conductor(conductor_id).thermal_parameters
+                temperatures[key] = ConductorThermalModel.advance_temperature(parameters, environment, temperatures[key], current_rms, duration)
+            samples.append(MappingProxyType(dict(temperatures)))
+        return tuple(samples), MappingProxyType(unavailable)
 
     def _record(
         self,

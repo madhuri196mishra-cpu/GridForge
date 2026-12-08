@@ -72,3 +72,34 @@ def test_integer_semantic_flags_are_preserved():
     assert semantic.button == 1
     assert semantic.buttons == 3
     assert semantic.modifiers == 0x02000000
+
+def test_fractional_viewport_position_uses_inverse_view_transform():
+    view = _ViewProbe()
+    transform = QTransform()
+    transform.translate(100.0, 200.0)
+    transform.scale(2.0, 3.0)
+    view.viewportTransform = lambda: transform
+    adapter = MouseEventAdapter(view=view, scene=_SceneProbe())
+    position = QPointF(10.25, 20.75)
+
+    actual = adapter._map_to_scene(position)
+    inverse, invertible = transform.inverted()
+
+    assert invertible
+    expected = inverse.map(position)
+    assert actual.x() == expected.x()
+    assert actual.y() == expected.y()
+    assert actual.x() != int(actual.x())
+    assert actual.y() != int(actual.y())
+
+
+def test_fractional_mapping_falls_back_for_legacy_view_without_transform():
+    class LegacyView:
+        def mapToScene(self, position):
+            return QPointF(position.x() + 5.0, position.y() + 7.0)
+
+    adapter = MouseEventAdapter(view=LegacyView(), scene=_SceneProbe())
+    actual = adapter._map_to_scene(QPointF(10.25, 20.75))
+
+    # Legacy mapToScene only accepts integer viewport points.
+    assert actual == QPointF(15.0, 27.0)

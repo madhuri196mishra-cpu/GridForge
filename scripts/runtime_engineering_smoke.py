@@ -84,11 +84,13 @@ def main_smoke() -> None:
         if not draft_buses:
             raise SystemExit("Runtime smoke: placed Bus is absent from DraftNetwork.")
 
+        document_id = application.presentation.document_id
         commit_result = application.execute(
             CommitNetworkCommand(
                 project_id=draft.project_id,
                 activation_generation=draft.activation_generation,
                 draft_network=draft.to_dict(),
+                document_id=document_id,
             )
         )
         if not commit_result.success:

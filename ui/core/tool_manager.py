@@ -14,12 +14,13 @@ snap_system.
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Mapping
 
 _LOGGER = logging.getLogger(__name__)
 
 from ui.creation.creation_context import CreationContext
 from ui.core.qt import QPointF
+from ui.tools.tool_settings import ToolSettings
 
 
 ToolFactory = Callable[..., Any]
@@ -197,9 +198,11 @@ class ToolManager:
         self.creation_context = creation_context or CreationContext()
         self._tool_registry: dict[str, ToolFactory] = {}
         self._tool_instances: dict[str, Any] = {}
+        self._tool_setting_definitions: dict[str, dict[str, Any]] = {}
         self._active_tool_id: str | None = None
         self._active_tool: Any | None = None
         self._interaction_tool: Any | None = None
+        self._suspended_creation_by_document: dict[str, tuple[str, Any, Any]] = {}
         self._disposed = False
 
         bind_controller = getattr(controller, "bind_tool_manager", None)
@@ -295,6 +298,52 @@ class ToolManager:
         self._validate_tool_id(tool_id)
         return self._get_or_create_tool(tool_id)
 
+    def configure_tool_settings(self, definitions: Iterable[Any]) -> None:
+        """Register presentation metadata used to seed each tool's first runtime snapshot."""
+        self._ensure_active()
+        configured: dict[str, dict[str, Any]] = {}
+        for definition in definitions:
+            tool_id = getattr(definition, "tool_id", None)
+            settings = getattr(definition, "settings", None)
+            if not isinstance(tool_id, str) or not tool_id.strip() or not isinstance(settings, Mapping):
+                raise TypeError("tool settings configuration requires ToolDefinition-like values.")
+            if tool_id in configured:
+                raise ValueError(f"Duplicate tool settings definition: {tool_id!r}")
+            configured[tool_id] = dict(settings)
+        self._tool_setting_definitions = configured
+
+    def _apply_initial_tool_settings(self, tool_id: str, tool: Any) -> None:
+        """Apply declared defaults once, before the tool's first activation."""
+        if getattr(tool, "tool_settings", None) is not None:
+            return
+        definitions = self._tool_setting_definitions.get(tool_id, {})
+        if not definitions:
+            return
+        settings = ToolSettings(tool_id, definitions=definitions)
+        apply_settings = getattr(tool, "apply_settings", None)
+        try:
+            if not callable(apply_settings):
+                raise NotImplementedError(
+                    f"Tool {tool_id!r} declares settings but its runtime cannot apply them."
+                )
+            apply_settings(settings)
+        except Exception:
+            # Do not retain a partially initialized runtime instance after a
+            # fail-closed settings application. A later activation must start
+            # from a fresh factory instance.
+            if self._tool_instances.get(tool_id) is tool:
+                self._tool_instances.pop(tool_id, None)
+            self._dispose_tool(tool)
+            raise
+
+    def get_existing_tool_settings(self, tool_id: str) -> ToolSettings | None:
+        """Return retained settings without constructing or activating a tool."""
+        self._ensure_active()
+        self._validate_tool_id(tool_id)
+        instance = self._tool_instances.get(tool_id)
+        settings = getattr(instance, "tool_settings", None) if instance is not None else None
+        return settings if isinstance(settings, ToolSettings) else None
+
     def get_current_tool(self) -> Any | None:
         self._ensure_active()
         return self._active_tool
@@ -310,6 +359,130 @@ class ToolManager:
     @property
     def active_tool_id(self) -> str | None:
         return self.get_current_tool_id()
+
+    def apply_active_tool_settings(self, settings: ToolSettings) -> None:
+        """Apply validated settings to the current runtime without reactivation."""
+        self._ensure_active()
+        if not isinstance(settings, ToolSettings):
+            raise TypeError("settings must be ToolSettings.")
+        if self._active_tool is None or self._active_tool_id is None:
+            raise RuntimeError("No active tool can receive settings.")
+        if settings.tool_id != self._active_tool_id:
+            raise ValueError("settings tool_id does not match the active tool.")
+        apply_settings = getattr(self._active_tool, "apply_settings", None)
+        if not callable(apply_settings):
+            if settings.values:
+                raise NotImplementedError("The active tool does not support settings application.")
+            return
+        apply_settings(settings)
+
+    def suspend_active_creation_for_document_switch(self) -> None:
+        """Preserve the active unplaced CreationDraft before changing SLD documents.
+
+        DraftNetwork owns already-placed equipment. This separate, UI-owned
+        snapshot preserves only the in-progress CreationDraft and its preview
+        identity while another document is activated.
+        """
+        self._ensure_active()
+        presentation = getattr(self.application, "presentation", None)
+        document_id = getattr(presentation, "document_id", None)
+        if self.creation_context.active:
+            if not isinstance(document_id, str) or not document_id.strip():
+                raise RuntimeError(
+                    "Cannot suspend an equipment creation session without an active SLD document identity."
+                )
+            if document_id in self._suspended_creation_by_document:
+                raise RuntimeError(
+                    f"SLD document {document_id!r} already has a suspended creation session."
+                )
+            draft = self.creation_context.snapshot_draft()
+            if draft is None:
+                raise RuntimeError("Active CreationContext did not provide a draft snapshot.")
+            tool_id = self._active_tool_id
+            if not isinstance(tool_id, str) or not tool_id:
+                raise RuntimeError("An active CreationDraft has no owning tool identity.")
+            snapshotter = getattr(self._active_tool, "snapshot_transient_creation_state", None)
+            tool_state = snapshotter() if callable(snapshotter) else None
+            self._suspended_creation_by_document[document_id] = (tool_id, draft, tool_state)
+
+        try:
+            # Let activate() own cancellation and rollback when changing from
+            # an equipment tool. If Select is already active, cancel only its
+            # temporary interaction; a CreationDraft cannot be owned by Select.
+            if self._active_tool_id == "select":
+                if self.creation_context.active:
+                    raise RuntimeError(
+                        "Select cannot own an active equipment CreationDraft during document switching."
+                    )
+                if self._interaction_tool is not None:
+                    self.cancel()
+            else:
+                self.activate("select", cancel_active_creation=True)
+        except BaseException:
+            saved = (
+                self._suspended_creation_by_document.get(document_id)
+                if isinstance(document_id, str) else None
+            )
+            if saved is not None and self._active_tool_id == saved[0] and self.creation_context.active:
+                _tool_id, _draft, tool_state = saved
+                restore_state = getattr(self._active_tool, "restore_transient_creation_state", None)
+                if callable(restore_state):
+                    try:
+                        restore_state(tool_state)
+                        del self._suspended_creation_by_document[document_id]
+                    except BaseException:
+                        _LOGGER.exception(
+                            "Failed to restore placement preview after document-switch guard rollback"
+                        )
+            raise
+
+    def restore_suspended_creation_for_document(self, document_id: str) -> bool:
+        """Restore one document's suspended CreationDraft and placement preview."""
+        self._ensure_active()
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("document_id must be a non-empty string.")
+        saved = self._suspended_creation_by_document.get(document_id)
+        if saved is None:
+            return False
+        if self.creation_context.active or self._interaction_tool is not None:
+            raise RuntimeError(
+                "Cannot restore a suspended CreationDraft while another creation or interaction is active."
+            )
+
+        tool_id, draft, tool_state = saved
+        try:
+            tool = self.activate(tool_id, cancel_active_creation=False)
+            self.creation_context.restore_draft(draft)
+            restore_state = getattr(tool, "restore_transient_creation_state", None)
+            if callable(restore_state):
+                restore_state(tool_state)
+            elif tool_state is not None:
+                raise TypeError(
+                    f"Tool {tool_id!r} cannot restore its captured transient creation state."
+                )
+        except BaseException:
+            # Keep the saved snapshot for a later retry and return the live UI
+            # to a deterministic non-creation tool if restoration partially ran.
+            try:
+                self.activate("select", cancel_active_creation=True)
+            except BaseException:
+                _LOGGER.exception("Failed to return to Select after CreationDraft restore failure")
+            raise
+        del self._suspended_creation_by_document[document_id]
+        return True
+
+    def prune_suspended_creation_documents(self, valid_document_ids: Iterable[str]) -> None:
+        """Discard snapshots whose owning SLD documents have been closed."""
+        self._ensure_active()
+        valid = {item for item in valid_document_ids if isinstance(item, str) and item}
+        for document_id in tuple(self._suspended_creation_by_document):
+            if document_id not in valid:
+                del self._suspended_creation_by_document[document_id]
+
+    def clear_suspended_creation_states(self) -> None:
+        """Discard all in-memory creation snapshots at a project boundary."""
+        self._ensure_active()
+        self._suspended_creation_by_document.clear()
 
     def activate(
         self,
@@ -367,6 +540,8 @@ class ToolManager:
             )
 
         requested_tool = self._get_or_create_tool(tool_id) if tool_id is not None else None
+        if tool_id is not None and requested_tool is not None:
+            self._apply_initial_tool_settings(tool_id, requested_tool)
 
         if previous_tool is not None:
             persist = getattr(previous_tool, "persist_transient_draft", None)
@@ -522,6 +697,9 @@ class ToolManager:
         orientation: float = 0.0,
         equipment_id: str | None = None,
         initial_event: Any | None = None,
+        primary_connection_arrangement: str | None = None,
+        primary_conductor_role_a: str | None = None,
+        primary_conductor_role_b: str | None = None,
     ) -> bool:
         """Temporarily route an equipment drag through ElectricalInsertionTool."""
         self._ensure_active()
@@ -536,6 +714,9 @@ class ToolManager:
             equipment_id=equipment_id,
             creation_parameters=creation_parameters,
             orientation=orientation,
+            primary_connection_arrangement=primary_connection_arrangement,
+            primary_conductor_role_a=primary_conductor_role_a,
+            primary_conductor_role_b=primary_conductor_role_b,
         )
         tool.activate()
         self._interaction_tool = tool

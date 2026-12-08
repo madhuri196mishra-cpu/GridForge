@@ -12,12 +12,14 @@ from typing import Any, Optional, Tuple
 from core.application.commands.simple_wire_commands import CreateSimpleWireConnectionCommand
 from core.application.commands.draft_commands import CreateDraftConnectionCommand
 from core.application.draft.network import DraftEndpointReference
+from core.application.errors import ApplicationError
 
 from ui.connections.connection_preview import ConnectionPreview
 from ui.core.qt import QPointF
 
 from .endpoint_identity_adapter import EndpointIdentityAdapter
 from ui.core.snap_system import SnapIntent, SnapType
+from ui.canvas.canvas_hit import CanvasHitKind
 from .tool_base import ToolBase
 
 
@@ -38,6 +40,7 @@ class WireTool(ToolBase):
         self._preview_layer = preview_layer or getattr(controller, "preview_layer", None)
         self._preview_owner = f"wire-tool:{id(self)}"
         self._wire_layer_id: str | None = None
+        self._wire_marker_states: dict[int, tuple[Any, str]] = {}
 
     @property
     def tool_id(self) -> str:
@@ -74,16 +77,42 @@ class WireTool(ToolBase):
             return False
         if getattr(snap_result, "snap_type", None) is not SnapType.OBJECT:
             return False
-        position = self._position_tuple(snap_result.position)
-        endpoint = self._authoring_endpoint(snap_result)
+        try:
+            position = self._position_tuple(snap_result.position)
+            endpoint = self._authoring_endpoint(snap_result)
+            # Resolve the active layer before mutating preview state. If the
+            # document/layer context is invalid, the user must not be left
+            # with a half-started wire whose source cannot be committed.
+            layer_id = (
+                self._capture_active_layer_id()
+                if self._preview.source_endpoint is None
+                else None
+            )
+        except (TypeError, ValueError) as exc:
+            detail = str(exc).strip() or "The snapped endpoint identity is invalid."
+            self._failure_reason = f"Cannot use this electrical endpoint: {detail}"
+            if self._preview.source_endpoint is not None:
+                self._preview.update_target(
+                    None,
+                    valid=False,
+                    reason=self._failure_reason,
+                )
+                self._update_terminal_marker_feedback(
+                    self._start_snap, snap_result, target_state="invalid_target"
+                )
+                self._show_preview()
+            self._report_feedback(self._failure_reason)
+            return False
+
         if self._preview.source_endpoint is None:
             self._failure_reason = ""
             self._preview.begin(endpoint)
-            self._wire_layer_id = self._capture_active_layer_id()
+            self._wire_layer_id = layer_id
             self._start_snap = snap_result
             self._start_position = position
             self._current_position = position
             self._preview.update_cursor(position)
+            self._update_terminal_marker_feedback(snap_result)
             self._show_preview()
             return True
         self._current_position = position
@@ -91,12 +120,33 @@ class WireTool(ToolBase):
         self._preview.update_target(endpoint, valid=True)
         self._preview.update_cursor(position)
         endpoint_pair = self._preview.get_endpoint_pair()
+        same_equipment = (
+            endpoint_pair is not None
+            and self._same_equipment_terminals(endpoint_pair[0], endpoint_pair[1])
+        )
+        self._update_terminal_marker_feedback(
+            self._start_snap,
+            snap_result,
+            target_state="invalid_target" if same_equipment else "valid_target",
+        )
         if endpoint_pair is None:
             self._preview.update_target(
                 None,
                 valid=False,
                 reason="A source endpoint is required before committing a Simple Wire.",
             )
+            self._show_preview()
+            return False
+
+        if self._same_equipment_terminals(endpoint_pair[0], endpoint_pair[1]):
+            reason = "A Simple Wire cannot connect two terminals on the same equipment. Choose a terminal on another electrical object."
+            self._failure_reason = reason
+            self._preview.update_target(
+                endpoint_pair[1],
+                valid=False,
+                reason=reason,
+            )
+            self._report_feedback(reason)
             self._show_preview()
             return False
         presentation_route = self._route_payload(self._start_position, position)
@@ -108,18 +158,24 @@ class WireTool(ToolBase):
                 target_snap=snap_result,
                 presentation_route=presentation_route,
             )
-        except Exception as exc:
-            # Preserve the original failure for the interaction/error boundary,
-            # but also retain an actionable reason in the live wire preview.
+        except (ApplicationError, ValueError) as exc:
+            # Domain/Application validation failures are normal authoring
+            # outcomes. Keep the source endpoint active and report the reason
+            # in the canvas instead of re-raising through Qt's event handler.
             self._last_command_result = exc
-            self._failure_reason = f"Connection was not created: {type(exc).__name__}: {exc}"
+            detail = str(getattr(exc, "message", "") or exc).strip()
+            self._failure_reason = f"Connection was not created: {detail}"
             self._preview.update_target(
                 endpoint_pair[1],
                 valid=False,
                 reason=self._failure_reason,
             )
+            self._update_terminal_marker_feedback(
+                self._start_snap, snap_result, target_state="invalid_target"
+            )
+            self._report_feedback(self._failure_reason)
             self._show_preview()
-            raise
+            return False
 
         self._last_command_result = result
         if not getattr(result, "success", False):
@@ -133,6 +189,9 @@ class WireTool(ToolBase):
                 endpoint_pair[1],
                 valid=False,
                 reason=self._failure_reason,
+            )
+            self._update_terminal_marker_feedback(
+                self._start_snap, snap_result, target_state="invalid_target"
             )
             self._show_preview()
             return False
@@ -154,6 +213,7 @@ class WireTool(ToolBase):
                 valid=False,
                 reason="Move the cursor onto a stable electrical object endpoint.",
             )
+            self._update_terminal_marker_feedback(self._start_snap)
             self._show_preview()
             return True
 
@@ -171,11 +231,37 @@ class WireTool(ToolBase):
                 valid=False,
                 reason="Move the cursor onto a stable electrical object endpoint.",
             )
+            self._update_terminal_marker_feedback(self._start_snap)
             self._show_preview()
             return True
 
-        endpoint = self._authoring_endpoint(snap_result)
-        self._preview.update_target(endpoint, valid=True)
+        try:
+            endpoint = self._authoring_endpoint(snap_result)
+        except (TypeError, ValueError) as exc:
+            detail = str(exc).strip() or "The snapped endpoint identity is invalid."
+            self._failure_reason = f"Cannot use this electrical endpoint: {detail}"
+            self._preview.update_target(
+                None,
+                valid=False,
+                reason=self._failure_reason,
+            )
+            self._update_terminal_marker_feedback(
+                self._start_snap, snap_result, target_state="invalid_target"
+            )
+            self._report_feedback(self._failure_reason)
+            self._show_preview()
+            return True
+
+        source_endpoint = self._preview.source_endpoint
+        same_equipment = self._same_equipment_terminals(
+            source_endpoint, endpoint
+        )
+        self._preview.update_target(endpoint, valid=not same_equipment)
+        self._update_terminal_marker_feedback(
+            self._start_snap,
+            snap_result,
+            target_state="invalid_target" if same_equipment else "valid_target",
+        )
         self._show_preview()
         return True
 
@@ -211,11 +297,56 @@ class WireTool(ToolBase):
         scene_position = self.event_position(event)
         if isinstance(scene_position, (tuple, list)) and len(scene_position) >= 2:
             scene_position = QPointF(float(scene_position[0]), float(scene_position[1]))
-        snap = getattr(self.get_snap_system(), "snap", None)
+        snap_system = self.get_snap_system()
+        presentation_hit = getattr(event, "presentation_hit", None)
+        if presentation_hit is not None:
+            if presentation_hit.kind is CanvasHitKind.AMBIGUOUS_TERMINALS:
+                # Never let nearest-point ordering silently resolve a pointer
+                # hit that the canvas has already identified as ambiguous.
+                return None
+            if presentation_hit.kind is CanvasHitKind.TERMINAL:
+                tolerance = getattr(event, "endpoint_snap_tolerance_scene", None)
+                if presentation_hit.terminal_kind == "equipment_terminal":
+                    exact_snap = getattr(snap_system, "snap_equipment_terminal", None)
+                    if not callable(exact_snap):
+                        raise TypeError("SnapSystem must resolve an explicitly selected equipment terminal.")
+                    return exact_snap(
+                        scene_position,
+                        equipment_id=presentation_hit.equipment_id,
+                        terminal_role=presentation_hit.terminal_role,
+                        terminal_id=presentation_hit.terminal_id,
+                        object_tolerance=tolerance,
+                    )
+                if presentation_hit.terminal_kind == "draft_equipment_terminal":
+                    exact_snap = getattr(snap_system, "snap_draft_terminal", None)
+                    if not callable(exact_snap):
+                        raise TypeError("SnapSystem must resolve an explicitly selected draft terminal.")
+                    return exact_snap(
+                        scene_position,
+                        draft_id=presentation_hit.equipment_id,
+                        equipment_type=presentation_hit.draft_equipment_type,
+                        terminal_role=presentation_hit.terminal_role,
+                        terminal_id=presentation_hit.terminal_id,
+                        object_tolerance=tolerance,
+                    )
+                if presentation_hit.terminal_kind == "draft_bus_attachment":
+                    exact_snap = getattr(snap_system, "snap_draft_bus_attachment", None)
+                    if not callable(exact_snap):
+                        raise TypeError("SnapSystem must resolve an explicitly selected draft Bus attachment.")
+                    return exact_snap(
+                        scene_position,
+                        draft_id=presentation_hit.equipment_id,
+                        attachment_id=presentation_hit.attachment_id,
+                        object_tolerance=tolerance,
+                    )
+        snap = getattr(snap_system, "snap", None)
         if not callable(snap):
             raise TypeError("SnapSystem must provide snap().")
         intent = SnapIntent.WIRE_TARGET if self._preview.source_endpoint is not None else SnapIntent.WIRE_START
-        result = snap(scene_position, allow_grid=False, allow_object=True, intent=intent)
+        result = snap(
+            scene_position, allow_grid=False, allow_object=True, intent=intent,
+            object_tolerance=getattr(event, "endpoint_snap_tolerance_scene", None),
+        )
         if getattr(result, "position", None) is None:
             return None
         return result
@@ -272,8 +403,35 @@ class WireTool(ToolBase):
                 endpoint_a=endpoint_from,
                 endpoint_b=endpoint_to,
                 presentation_route=presentation_route,
+                presentation_layer_id=self._wire_layer_id or "default",
             )
         return self.execute_command(command)
+
+    @staticmethod
+    def _same_equipment_terminals(endpoint_from: Any, endpoint_to: Any) -> bool:
+        """Return True when both canonical terminal references share an owner.
+
+        Bus attachments and junction endpoints are intentionally excluded.
+        Equipment family is part of identity so equal local IDs in different
+        equipment namespaces are not treated as the same physical equipment.
+        """
+        def owner_identity(endpoint: Any) -> tuple[str, str] | None:
+            if isinstance(endpoint, DraftEndpointReference):
+                if not endpoint.is_terminal:
+                    return None
+                return (str(endpoint.equipment_type).strip().lower(), str(endpoint.object_id))
+            if bool(getattr(endpoint, "is_terminal", False)):
+                equipment_type = getattr(endpoint, "equipment_type", None)
+                equipment_type = getattr(equipment_type, "value", equipment_type)
+                object_id = getattr(endpoint, "object_id", None)
+                if equipment_type is None or object_id is None:
+                    return None
+                return (str(equipment_type).strip().lower(), str(object_id))
+            return None
+
+        source_owner = owner_identity(endpoint_from)
+        target_owner = owner_identity(endpoint_to)
+        return source_owner is not None and source_owner == target_owner
 
     def _capture_active_layer_id(self) -> str:
         """Capture the active document layer when the first wire endpoint is acquired."""
@@ -441,7 +599,115 @@ class WireTool(ToolBase):
             key = event.get("key", key)
         return key in ("Escape", "escape", 0x01000000)
 
+    @staticmethod
+    def _marker_identity(snap_result: Any) -> tuple[str, str] | None:
+        """Return the canonical equipment/terminal-role pair represented by a snap."""
+        if snap_result is None:
+            return None
+        object_id = getattr(snap_result, "object_id", None)
+        terminal_role = getattr(snap_result, "terminal_name", None)
+        if getattr(snap_result, "draft_id", None) is not None:
+            object_id = getattr(snap_result, "draft_id", None)
+            if str(getattr(snap_result, "draft_equipment_type", "")).strip().lower() == "bus":
+                attachment_id = getattr(snap_result, "attachment_id", None)
+                if object_id is None or not isinstance(attachment_id, str) or not attachment_id:
+                    return None
+                return str(object_id).strip(), f"BUS_ATTACHMENT:{attachment_id}"
+            terminal_role = getattr(snap_result, "draft_terminal_role", None)
+        if object_id is None or terminal_role is None:
+            return None
+        equipment_id = str(object_id).strip()
+        role = str(terminal_role).strip()
+        if not equipment_id or not role:
+            return None
+        return equipment_id, role
+
+    def _find_terminal_markers(self, snap_result: Any) -> tuple[Any, ...]:
+        """Resolve only existing UI marker items; never synthesize endpoint geometry."""
+        identity = self._marker_identity(snap_result)
+        if identity is None:
+            return ()
+        scene_getter = getattr(self.get_snap_system(), "get_scene", None)
+        if not callable(scene_getter):
+            return ()
+        try:
+            scene = scene_getter()
+            items_getter = getattr(scene, "items", None)
+            if not callable(items_getter):
+                return ()
+            equipment_id, terminal_role = identity
+            if terminal_role.startswith("BUS_ATTACHMENT:"):
+                attachment_id = terminal_role.split(":", 1)[1]
+                return tuple(
+                    item for item in items_getter()
+                    if getattr(item, "terminal_selection_kind", None) == "draft_bus_attachment"
+                    and str(getattr(item, "draft_id", "")) == equipment_id
+                    and str(getattr(item, "attachment_id", "")) == attachment_id
+                )
+            expected_kind = "draft_equipment_terminal" if any(
+                getattr(item, "terminal_selection_kind", None) == "draft_equipment_terminal"
+                and str(getattr(item, "draft_id", "")) == equipment_id
+                and str(getattr(item, "terminal_role", "")) == terminal_role
+                for item in items_getter()
+            ) else "equipment_terminal"
+            return tuple(
+                item for item in items_getter()
+                if getattr(item, "terminal_selection_kind", None) == expected_kind
+                and str(getattr(item, "equipment_id", "")) == equipment_id
+                and str(getattr(item, "terminal_role", "")) == terminal_role
+            )
+        except (RuntimeError, TypeError, ValueError, AttributeError):
+            return ()
+
+    def _set_terminal_marker_state(self, marker: Any, state: str) -> None:
+        setter = getattr(marker, "set_interaction_state", None)
+        if not callable(setter):
+            return
+        try:
+            setter(state)
+            self._wire_marker_states[id(marker)] = (marker, state)
+        except (RuntimeError, TypeError, ValueError):
+            # A marker can be destroyed during a scene refresh. Feedback is
+            # transient and must never interrupt the authoritative wire command.
+            return
+
+    def _clear_terminal_marker_feedback(self) -> None:
+        previous = tuple(self._wire_marker_states.values())
+        self._wire_marker_states.clear()
+        for marker, _state in previous:
+            setter = getattr(marker, "set_interaction_state", None)
+            if not callable(setter):
+                continue
+            try:
+                setter("normal")
+            except (RuntimeError, TypeError, ValueError):
+                continue
+
+    def _update_terminal_marker_feedback(
+        self,
+        source_snap: Any,
+        target_snap: Any = None,
+        *,
+        target_state: str = "valid_target",
+    ) -> None:
+        """Project transient source/target states onto existing presentation markers."""
+        self._clear_terminal_marker_feedback()
+        source_markers = self._find_terminal_markers(source_snap)
+        target_markers = self._find_terminal_markers(target_snap)
+        if len(source_markers) > 1:
+            for marker in source_markers:
+                self._set_terminal_marker_state(marker, "ambiguous")
+        elif source_markers:
+            self._set_terminal_marker_state(source_markers[0], "source")
+
+        if len(target_markers) > 1:
+            for marker in target_markers:
+                self._set_terminal_marker_state(marker, "ambiguous")
+        elif target_markers:
+            self._set_terminal_marker_state(target_markers[0], target_state)
+
     def _clear_state(self) -> None:
+        self._clear_terminal_marker_feedback()
         if self._preview_layer is not None:
             clear_owner = getattr(self._preview_layer, "clear_owner", None)
             if callable(clear_owner):

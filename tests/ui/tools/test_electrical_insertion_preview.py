@@ -165,3 +165,73 @@ def test_insertion_preview_owner_is_cleared_on_cancel_and_deactivation(qapp):
     assert layer.items[tool._preview_owner]
     tool.on_deactivate()
     assert tool._preview_owner not in layer.items
+
+
+def _ct_definition():
+    return SymbolDefinition(
+        symbol_id="preview-current-transformer",
+        display_name="Preview Current Transformer",
+        width=56.0,
+        height=40.0,
+        terminal_anchors={"P1": (-28.0, -10.0), "P2": (28.0, -10.0), "S1": (-28.0, 10.0), "S2": (28.0, 10.0)},
+        primitives=({"kind": "circle", "cx": 0, "cy": 0, "r": 12},),
+    )
+
+
+def test_current_transformer_series_preview_uses_only_primary_terminal_anchors(qapp):
+    definition = _ct_definition()
+    layer = FakePreviewLayer()
+    tool = ElectricalInsertionTool(
+        controller=SimpleNamespace(),
+        application=object(),
+        selection_manager=object(),
+        snap_system=object(),
+        preview_layer=layer,
+        symbol_registry=FakeSymbolRegistry(definition),
+    )
+    tool.begin("current_transformer", orientation=0.0)
+    target = {
+        "closest_point": (50.0, 20.0),
+        "source": (0.0, 20.0),
+        "target": (100.0, 20.0),
+        "route": ((25.0, 20.0), (75.0, 20.0)),
+        "segment_index": 1,
+    }
+
+    tool._show_preview(target)
+
+    items = layer.items[tool._preview_owner]
+    markers = [item for item in items if isinstance(item, QGraphicsEllipseItem)]
+    symbols = [item for item in items if isinstance(item, SymbolPreviewItem)]
+    assert len(markers) == 2
+    assert len(symbols) == 1
+    assert {
+        (round(item.rect().center().x(), 6), round(item.rect().center().y(), 6))
+        for item in markers
+    } == {(22.0, 10.0), (78.0, 10.0)}
+
+
+def test_current_transformer_insertion_feedback_explains_series_and_secondary_boundary(qapp):
+    tool = ElectricalInsertionTool(
+        controller=SimpleNamespace(),
+        application=object(),
+        selection_manager=object(),
+        snap_system=object(),
+    )
+    tool.begin("current_transformer")
+    message = tool._success_feedback("CT-001")
+    assert "P1-P2" in message
+    assert "S1/S2" in message
+    assert "measurement wiring" in message
+
+
+def test_breaker_insertion_feedback_explains_connection_split(qapp):
+    tool = ElectricalInsertionTool(
+        controller=SimpleNamespace(),
+        application=object(),
+        selection_manager=object(),
+        snap_system=object(),
+    )
+    tool.begin("breaker")
+    message = tool._success_feedback("CB-001")
+    assert "two independently addressable connections" in message

@@ -25,6 +25,8 @@ class CanvasHitKind(str, Enum):
     NODE = "node"
     CONNECTION = "connection"
     SIMPLE_WIRE_SEGMENT = "simple_wire_segment"
+    TERMINAL = "terminal"
+    AMBIGUOUS_TERMINALS = "ambiguous_terminals"
 
 @dataclass(frozen=True, slots=True)
 class CanvasHitTarget:
@@ -42,6 +44,13 @@ class CanvasHitTarget:
     target_point: Point | None = None
     route_points: RoutePoints = ()
     route_ownership: str | None = None
+    terminal_kind: str | None = None
+    equipment_id: str | None = None
+    terminal_id: str | None = None
+    terminal_role: str | None = None
+    attachment_id: str | None = None
+    draft_equipment_type: str | None = None
+    terminal_candidates: tuple["CanvasHitTarget", ...] = ()
 
     @classmethod
     def none(cls) -> "CanvasHitTarget":
@@ -54,6 +63,99 @@ class CanvasHitTarget:
         if object_id is None:
             return cls.none()
         return cls(kind=CanvasHitKind.NODE, object_id=object_id, presentation_id=str(object_id) if isinstance(object_id, str) else None)
+
+    @classmethod
+    def terminal(
+        cls,
+        object_id: Any,
+        terminal_kind: str,
+        *,
+        equipment_id: str | None = None,
+        terminal_id: str | None = None,
+        terminal_role: str | None = None,
+        attachment_id: str | None = None,
+        draft_equipment_type: str | None = None,
+    ) -> "CanvasHitTarget":
+        """Create a selectable canonical terminal or draft Bus attachment hit."""
+        supported = {
+            "terminal_block", "terminal_point", "equipment_terminal",
+            "draft_equipment_terminal", "draft_bus_attachment",
+        }
+        if terminal_kind not in supported:
+            return cls.none()
+        if terminal_kind == "equipment_terminal":
+            if (
+                not isinstance(equipment_id, str) or not equipment_id
+                or not isinstance(terminal_role, str) or not terminal_role
+                or object_id != (equipment_id, terminal_role)
+            ):
+                return cls.none()
+            presentation_id = None
+        elif terminal_kind == "draft_equipment_terminal":
+            if (
+                not isinstance(equipment_id, str) or not equipment_id
+                or not isinstance(terminal_role, str) or not terminal_role
+                or not isinstance(terminal_id, str) or not terminal_id
+                or not isinstance(draft_equipment_type, str) or not draft_equipment_type
+                or object_id != (equipment_id, "DRAFT_TERMINAL", terminal_role)
+            ):
+                return cls.none()
+            presentation_id = None
+        elif terminal_kind == "draft_bus_attachment":
+            if (
+                not isinstance(equipment_id, str) or not equipment_id
+                or not isinstance(attachment_id, str) or not attachment_id
+                or str(draft_equipment_type).strip().lower() != "bus"
+                or object_id != (equipment_id, "DRAFT_BUS_ATTACHMENT", attachment_id)
+            ):
+                return cls.none()
+            presentation_id = None
+        else:
+            if not isinstance(object_id, str) or not object_id:
+                return cls.none()
+            presentation_id = object_id
+        return cls(
+            kind=CanvasHitKind.TERMINAL,
+            object_id=object_id,
+            presentation_id=presentation_id,
+            terminal_kind=terminal_kind,
+            equipment_id=equipment_id,
+            terminal_id=terminal_id,
+            terminal_role=terminal_role,
+            attachment_id=attachment_id,
+            draft_equipment_type=draft_equipment_type,
+        )
+
+    @classmethod
+    def ambiguous_terminals(cls, candidates: tuple["CanvasHitTarget", ...]) -> "CanvasHitTarget":
+        """Represent overlapping canonical terminal/attachment markers without z-order choice."""
+        normalized = tuple(candidates)
+        supported = {
+            "equipment_terminal", "draft_equipment_terminal", "draft_bus_attachment",
+        }
+        if len(normalized) < 2 or any(
+            not isinstance(candidate, cls)
+            or candidate.kind is not CanvasHitKind.TERMINAL
+            or candidate.terminal_kind not in supported
+            for candidate in normalized
+        ):
+            return cls.none()
+        identities = {
+            (
+                candidate.terminal_kind,
+                candidate.equipment_id,
+                candidate.terminal_role,
+                candidate.attachment_id,
+            )
+            for candidate in normalized
+        }
+        if len(identities) < 2:
+            return normalized[0] if normalized else cls.none()
+        return cls(
+            kind=CanvasHitKind.AMBIGUOUS_TERMINALS,
+            terminal_kind="electrical_endpoint",
+            terminal_candidates=normalized,
+        )
 
     @classmethod
     def connection(cls, *, object_id: Any, presentation_id: str | None, core_connection_id: str | None) -> "CanvasHitTarget":

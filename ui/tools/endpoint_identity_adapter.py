@@ -147,10 +147,12 @@ class EndpointIdentityAdapter:
 
         terminal_id = getattr(result, "terminal_id", None)
         terminal_name = getattr(result, "terminal_name", None)
-        if not isinstance(terminal_id, str) or not terminal_id.strip():
-            raise ValueError("Terminal snap identity requires a stable presentation terminal_id.")
         if not isinstance(terminal_name, str) or not terminal_name.strip():
             raise ValueError("Terminal snap identity requires a canonical terminal role.")
+        if terminal_id is not None and (
+            not isinstance(terminal_id, str) or not terminal_id.strip()
+        ):
+            raise ValueError("Optional presentation terminal_id must be a non-empty string when supplied.")
 
         endpoint_reference = getattr(source, "endpoint_reference", None)
         if endpoint_reference is not None:
@@ -194,13 +196,13 @@ class EndpointIdentityAdapter:
             for terminal in terminals
             if terminal.equipment_id == str(object_id)
             and terminal.terminal_name == str(terminal_name)
-            and terminal.terminal_id == str(terminal_id)
+            and (terminal_id is None or terminal.terminal_id == str(terminal_id))
         ]
         if len(matches) != 1:
             raise ValueError(
                 "Terminal snap identity must resolve to exactly one presentation terminal: "
-                f"equipment_id={object_id!r}, terminal_id={terminal_id!r}, "
-                f"terminal_role={terminal_name!r}, matches={len(matches)}."
+                f"equipment_id={object_id!r}, terminal_role={terminal_name!r}, "
+                f"matches={len(matches)}."
             )
 
         if endpoint_reference is not None:

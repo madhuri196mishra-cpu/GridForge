@@ -192,7 +192,16 @@ class CanvasPlugin:
             present = getattr(surface, "present_composite_document", None)
             if not callable(present):
                 raise RuntimeError("Canonical SLDCanvasSurface cannot present a composite SLD document.")
-            snapshot = present(document, draft_snapshot)
+            sld_controller = getattr(self._composition, "sld_controller", None)
+            wiring_projection = None
+            wiring_reader = getattr(sld_controller, "read_instrumentation_wiring_projection", None)
+            if callable(wiring_reader):
+                wiring_projection = wiring_reader()
+            snapshot = present(
+                document,
+                draft_snapshot,
+                instrumentation_wiring=wiring_projection,
+            )
         self._sld_canvas_snapshot = snapshot
         return snapshot
 
@@ -219,6 +228,35 @@ class CanvasPlugin:
         if self._sld_canvas_render_system is None:
             return ()
         return self._sld_canvas_render_system.render_diagnostics
+
+    @property
+    def sld_performance_metrics(self) -> dict[str, dict[str, object]]:
+        """Expose the latest projection and renderer timings for SLD profiling.
+
+        The values are snapshots of the most recent completed operations. This
+        accessor performs no projection, scene mutation, or timing work itself.
+        """
+        composition = self._composition
+        projection = getattr(composition, "sld_canvas_projection", None)
+        renderer = self._sld_canvas_render_system
+        view = getattr(composition, "view", None)
+        return {
+            "projection": (
+                projection.last_project_metrics
+                if isinstance(projection, SLDCanvasProjection)
+                else {}
+            ),
+            "renderer": (
+                renderer.last_sync_metrics
+                if isinstance(renderer, SLDCanvasRenderSystem)
+                else {}
+            ),
+            "viewport": (
+                view.last_view_metrics
+                if callable(getattr(view, "last_view_metrics", None))
+                else {}
+            ),
+        }
 
     @property
     def widget(self) -> Optional[QWidget]:

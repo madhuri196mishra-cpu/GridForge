@@ -294,6 +294,8 @@ __all__ = [
     "PerUnitSystem",
     "CTMeasurementAssociation",
     "CTMeasurementAssociationResolver",
+    "VoltageInstrumentMeasurementAssociation",
+    "VoltageInstrumentMeasurementAssociationResolver",
 ]
 
 
@@ -315,6 +317,11 @@ from .physical_conductor_topology import (
 from .ct_measurement_association import (
     CTMeasurementAssociation,
     CTMeasurementAssociationResolver,
+)
+
+from .voltage_instrument_measurement_association import (
+    VoltageInstrumentMeasurementAssociation,
+    VoltageInstrumentMeasurementAssociationResolver,
 )
 
 from .phase_domain_conductor_network import (

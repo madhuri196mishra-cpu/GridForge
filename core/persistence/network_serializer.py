@@ -26,7 +26,7 @@ _COLLECTIONS = (
     "buses", "grids", "generators", "synchronous_machines", "loads", "motors", "shunts",
     "capacitors", "reactors", "solar", "batteries", "current_transformers",
     "capacitive_voltage_transformers", "potential_transformers", "relays", "lines", "cables",
-    "transformers", "breakers", "switches", "disconnectors", "fuses",
+    "transformers", "breakers", "switches", "disconnectors", "fuses", "rtds", "thermocouples",
 )
 
 def serialize_network(network: Network) -> dict[str, Any]:

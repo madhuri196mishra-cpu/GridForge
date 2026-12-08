@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
+from typing import Mapping
+
+from core.model.conductor import ConductorThermalEnvironment
 
 from core.solver.dynamics.multimachine import MultiMachineSystem
 
@@ -13,15 +16,24 @@ from .transient_network import TransientNetworkSolver
 class TransientNetworkRuntime:
     """Expose the current detached event-state network through the DAE callback."""
 
-    def __init__(self, event_state: TransientEventState, machine_system: MultiMachineSystem) -> None:
+    def __init__(self, event_state: TransientEventState, machine_system: MultiMachineSystem, *, thermal_environment: ConductorThermalEnvironment | None = None, base_mva: float | None = None, bus_voltage_bases_kv: Mapping[str, float] | None = None) -> None:
         if not isinstance(event_state, TransientEventState):
             raise TypeError("event_state must be TransientEventState.")
         if not isinstance(machine_system, MultiMachineSystem):
             raise TypeError("machine_system must be MultiMachineSystem.")
         self.event_state = event_state
         self.machine_system = machine_system
+        if thermal_environment is not None and not isinstance(thermal_environment, ConductorThermalEnvironment):
+            raise TypeError('thermal_environment must be ConductorThermalEnvironment or None.')
+        self.thermal_environment = thermal_environment
+        self.base_mva = None if base_mva is None else float(base_mva)
+        if self.base_mva is not None and (not np.isfinite(self.base_mva) or self.base_mva <= 0.0):
+            raise ValueError('Transient runtime base_mva must be positive and finite.')
+        self.bus_voltage_bases_kv = {str(k): float(v) for k, v in (bus_voltage_bases_kv or {}).items()}
+        if any(not np.isfinite(v) or v <= 0.0 for v in self.bus_voltage_bases_kv.values()):
+            raise ValueError('Transient runtime voltage bases must be positive and finite.')
 
-    def solve(self, state: np.ndarray, time: float) -> dict[str, complex]:
+    def solve(self, state: np.ndarray, time: float):
         detached = self.event_state.detached_view()
         return TransientNetworkSolver(detached, self.machine_system).solve(state, time)
 
@@ -37,6 +49,11 @@ class TransientNetworkRuntime:
             "activation_generation": snapshot.activation_generation,
             "source_revision": snapshot.source_revision,
             "topology_revision_at_start": snapshot.topology_revision,
+            "conductor_thermal_environment": None if self.thermal_environment is None else {
+                "ambient_temperature_c": self.thermal_environment.ambient_temperature_c,
+                "convective_heat_transfer_w_m2_c": self.thermal_environment.convective_heat_transfer_w_m2_c,
+                "solar_irradiance_w_m2": self.thermal_environment.solar_irradiance_w_m2,
+            },
             "machine_connections": {
                 machine_id: {
                     "switching_path": path,

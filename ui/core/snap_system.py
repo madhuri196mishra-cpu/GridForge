@@ -119,6 +119,7 @@ from typing import Any, Optional
 from ui.core.qt import QPointF
 from ui.items.bus_item import BusItem
 from ui.items.equipment_item import EquipmentItem
+from ui.core.spatial_index_2d import UniformGridSpatialIndex2D
 
 
 # ============================================================
@@ -296,7 +297,11 @@ class SnapSystem:
         # registers realized electrical graphics here; snapping never invents
         # candidates from unrelated scene geometry.
         self._registered_items: dict[int, Any] = {}
-        self._movement_callbacks: dict[int, tuple[Any, Any]] = {}
+        self._movement_callbacks: dict[int, tuple[tuple[Any, Any], ...]] = {}
+        self._registration_order: dict[int, int] = {}
+        self._next_registration_order = 0
+        self._spatial_index = UniformGridSpatialIndex2D()
+        self._spatial_indexed_keys: set[int] = set()
         self._last_result: SnapResult | None = None
 
         self._disposed = False
@@ -484,11 +489,56 @@ class SnapSystem:
             self.refresh_item(item)
             return
         self._registered_items[item_key] = item
-        movement_signal = getattr(item, "position_changed", None)
-        if movement_signal is not None and callable(getattr(movement_signal, "connect", None)):
+        self._registration_order[item_key] = self._next_registration_order
+        self._next_registration_order += 1
+        self._refresh_spatial_entry(item)
+        connected: list[tuple[Any, Any]] = []
+        for signal_name in ("position_changed", "geometry_changed"):
+            movement_signal = getattr(item, signal_name, None)
+            if movement_signal is None or not callable(getattr(movement_signal, "connect", None)):
+                continue
             callback = lambda *_args, _item=item: self.refresh_item(_item)
             movement_signal.connect(callback)
-            self._movement_callbacks[item_key] = (movement_signal, callback)
+            connected.append((movement_signal, callback))
+        if connected:
+            self._movement_callbacks[item_key] = tuple(connected)
+
+    def _is_attached_to_active_scene(self, item: Any) -> bool:
+        """Return whether an item still has a live wrapper attached to this scene."""
+        try:
+            scene_getter = getattr(item, "scene", None)
+            if not callable(scene_getter):
+                return True
+            return scene_getter() is self.scene
+        except (ReferenceError, RuntimeError):
+            # A deleted Qt wrapper may fail while resolving either the method
+            # descriptor or the underlying C++ scene object.
+            return False
+
+    @staticmethod
+    def _is_effectively_visible(item: Any) -> bool:
+        """Return whether a registered graphics item is visible in the active scene.
+
+        Layer visibility is presentation state. Keep hidden items registered so
+        they can become eligible again when a layer is shown, but never allow
+        invisible geometry to participate in electrical endpoint snapping.
+        """
+        visible_to = getattr(item, "isVisibleTo", None)
+        if callable(visible_to):
+            try:
+                return bool(visible_to(None))
+            except TypeError:
+                # Some Qt bindings expose isVisibleTo with a stricter overload.
+                pass
+            except (ReferenceError, RuntimeError):
+                return False
+        is_visible = getattr(item, "isVisible", None)
+        if callable(is_visible):
+            try:
+                return bool(is_visible())
+            except (ReferenceError, RuntimeError):
+                return False
+        return True
 
     def unregister_item(self, item: Any) -> None:
         """Remove one realized item from the canonical snap candidate registry."""
@@ -496,9 +546,8 @@ class SnapSystem:
         if item is None:
             return
         item_key = id(item)
-        callback_entry = self._movement_callbacks.pop(item_key, None)
-        if callback_entry is not None:
-            signal, callback = callback_entry
+        callback_entries = self._movement_callbacks.pop(item_key, ())
+        for signal, callback in callback_entries:
             disconnect = getattr(signal, "disconnect", None)
             if callable(disconnect):
                 try:
@@ -506,6 +555,9 @@ class SnapSystem:
                 except (TypeError, RuntimeError):
                     pass
         self._registered_items.pop(item_key, None)
+        self._registration_order.pop(item_key, None)
+        self._spatial_index.remove(item_key)
+        self._spatial_indexed_keys.discard(item_key)
 
     def refresh_item(self, item: Any) -> None:
         """Refresh one registered item after graphical movement or geometry changes."""
@@ -515,13 +567,65 @@ class SnapSystem:
         if id(item) not in self._registered_items:
             self.register_item(item)
             return
-        if self.scene is not None and callable(getattr(item, "scene", None)) and item.scene() is not self.scene:
+        if self.scene is not None and not self._is_attached_to_active_scene(item):
             self.unregister_item(item)
             return
-        # Anchor positions are read from the item at snap time, so refresh
-        # deliberately updates registration identity rather than copying stale
-        # coordinates into a second geometry store.
         self._registered_items[id(item)] = item
+        self._refresh_spatial_entry(item)
+
+    def _refresh_spatial_entry(self, item: Any) -> None:
+        """Update the broad-phase bounds for a canonical Bus/equipment item."""
+        item_key = id(item)
+        if not isinstance(item, (BusItem, EquipmentItem)):
+            self._spatial_index.remove(item_key)
+            self._spatial_indexed_keys.discard(item_key)
+            return
+        bounds_getter = getattr(item, "sceneBoundingRect", None)
+        if not callable(bounds_getter):
+            self._spatial_index.remove(item_key)
+            self._spatial_indexed_keys.discard(item_key)
+            return
+        bounds = bounds_getter()
+        left = float(bounds.left())
+        top = float(bounds.top())
+        right = float(bounds.right())
+        bottom = float(bounds.bottom())
+        # Include the exact scene-space snap anchors as well as the symbol
+        # bounds. Some electrical terminal anchors intentionally sit just
+        # outside the painted symbol outline.
+        for candidate in self._get_item_snap_points(item):
+            position = candidate.get("position") if isinstance(candidate, dict) else candidate
+            self._validate_point(position, "object snap candidate position")
+            px, py = float(position.x()), float(position.y())
+            left, top = min(left, px), min(top, py)
+            right, bottom = max(right, px), max(bottom, py)
+        self._spatial_index.insert(item_key, (left, top, right - left, bottom - top))
+        self._spatial_indexed_keys.add(item_key)
+
+    def _candidate_items_for_snap(self, scene_pos: Any, *, allow_item_hit: bool, tolerance: float | None = None) -> tuple[Any, ...]:
+        """Return nearby candidates in their original deterministic registration order."""
+        if allow_item_hit:
+            # A wire-start click inside a symbol may select its nearest terminal
+            # even when that terminal lies farther than snap tolerance.
+            candidate_keys = set(self._registered_items)
+        else:
+            x, y = float(scene_pos.x()), float(scene_pos.y())
+            tolerance = float(self.tolerance if tolerance is None else tolerance)
+            candidate_keys = self._spatial_index.query(
+                (x - tolerance, y - tolerance, tolerance * 2.0, tolerance * 2.0)
+            )
+            candidate_keys.update(
+                set(self._registered_items).difference(self._spatial_indexed_keys)
+            )
+        ordered_keys = sorted(
+            (
+                key for key in candidate_keys
+                if key in self._registered_items
+                and self._is_effectively_visible(self._registered_items[key])
+            ),
+            key=self._registration_order.__getitem__,
+        )
+        return tuple(self._registered_items[key] for key in ordered_keys)
 
     def clear_candidates(self) -> None:
         """Clear all presentation snap candidates without touching the scene."""
@@ -535,6 +639,199 @@ class SnapSystem:
         """Return the current canonical presentation candidate sources."""
         return tuple(self._registered_items.values())
 
+    def snap_equipment_terminal(
+        self,
+        scene_pos: Any,
+        *,
+        equipment_id: str,
+        terminal_role: str,
+        terminal_id: str | None = None,
+        object_tolerance: float | None = None,
+    ) -> SnapResult | None:
+        """Resolve one explicitly selected equipment terminal without nearest-point reselection.
+
+        The canonical endpoint key is equipment_id + terminal_role. The
+        presentation terminal_id, when supplied, is an additional consistency
+        check only; it is never promoted into electrical endpoint identity.
+        """
+        self._ensure_active()
+        self._validate_point(scene_pos, "scene_pos")
+        if not isinstance(equipment_id, str) or not equipment_id.strip():
+            raise ValueError("equipment_id must be a non-empty string.")
+        if not isinstance(terminal_role, str) or not terminal_role.strip():
+            raise ValueError("terminal_role must be a non-empty string.")
+        if terminal_id is not None and (
+            not isinstance(terminal_id, str) or not terminal_id.strip()
+        ):
+            raise ValueError("terminal_id must be a non-empty string when supplied.")
+
+        tolerance = self.tolerance if object_tolerance is None else float(object_tolerance)
+        self._validate_tolerance(tolerance)
+        matches: list[tuple[Any, Any, str | None, str]] = []
+        for item in tuple(self._registered_items.values()):
+            if not isinstance(item, EquipmentItem):
+                continue
+            if str(getattr(item, "object_id", "")) != equipment_id:
+                continue
+            if not self._is_attached_to_active_scene(item):
+                self.unregister_item(item)
+                continue
+            if not self._is_effectively_visible(item):
+                continue
+            for candidate in self._get_item_snap_points(item):
+                (
+                    position, object_id, candidate_terminal_id, candidate_role,
+                    _bus_id, _attachment_id, _draft_id, _draft_role,
+                    _draft_equipment_type,
+                ) = self._normalize_candidate(candidate, item)
+                if str(object_id) != equipment_id or str(candidate_role) != terminal_role:
+                    continue
+                matches.append((item, position, candidate_terminal_id, candidate_role))
+
+        # Missing or duplicate canonical terminal declarations are not
+        # resolved by registration order or presentation terminal IDs.
+        if len(matches) != 1:
+            return None
+        item, position, candidate_terminal_id, candidate_role = matches[0]
+        if terminal_id is not None and str(candidate_terminal_id) != terminal_id:
+            return None
+        distance = self._distance(scene_pos, position)
+        if distance > tolerance:
+            return None
+        return SnapResult(
+            position=QPointF(float(position.x()), float(position.y())),
+            snap_type=SnapType.OBJECT,
+            object_id=equipment_id,
+            source=item,
+            terminal_id=candidate_terminal_id,
+            terminal_name=candidate_role,
+            distance=distance,
+        )
+
+    def snap_draft_terminal(
+        self,
+        scene_pos: Any,
+        *,
+        draft_id: str,
+        equipment_type: str,
+        terminal_role: str,
+        terminal_id: str | None = None,
+        object_tolerance: float | None = None,
+    ) -> SnapResult | None:
+        """Resolve one exact terminal on an uncommitted DraftNetwork presentation."""
+        self._ensure_active()
+        self._validate_point(scene_pos, "scene_pos")
+        for value, name in ((draft_id, "draft_id"), (equipment_type, "equipment_type"), (terminal_role, "terminal_role")):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string.")
+        if terminal_id is not None and (not isinstance(terminal_id, str) or not terminal_id.strip()):
+            raise ValueError("terminal_id must be non-empty when supplied.")
+        tolerance = self.tolerance if object_tolerance is None else float(object_tolerance)
+        self._validate_tolerance(tolerance)
+        matches = []
+        for item in tuple(self._registered_items.values()):
+            if not bool(getattr(item, "is_draft_presentation", False)):
+                continue
+            if str(getattr(item, "object_id", "")) != draft_id:
+                continue
+            if str(getattr(item, "_element_type", "")).strip().lower() != equipment_type.strip().lower():
+                continue
+            if not self._is_attached_to_active_scene(item):
+                self.unregister_item(item)
+                continue
+            if not self._is_effectively_visible(item):
+                continue
+            for candidate in self._get_item_snap_points(item):
+                normalized = self._normalize_candidate(candidate, item)
+                position, object_id, candidate_id, candidate_role, _bus_id, _attachment_id, candidate_draft, draft_role, draft_type = normalized
+                if (
+                    str(object_id) != draft_id
+                    or str(candidate_draft) != draft_id
+                    or str(candidate_role) != terminal_role
+                    or str(draft_role) != terminal_role
+                    or str(draft_type).strip().lower() != equipment_type.strip().lower()
+                ):
+                    continue
+                if terminal_id is not None and str(candidate_id) != terminal_id:
+                    continue
+                matches.append((item, position, candidate_id, candidate_role))
+        if len(matches) != 1:
+            return None
+        item, position, candidate_id, candidate_role = matches[0]
+        distance = self._distance(scene_pos, position)
+        if distance > tolerance:
+            return None
+        return SnapResult(
+            position=QPointF(float(position.x()), float(position.y())),
+            snap_type=SnapType.OBJECT,
+            object_id=draft_id,
+            source=item,
+            terminal_id=candidate_id,
+            terminal_name=candidate_role,
+            draft_id=draft_id,
+            draft_terminal_role=candidate_role,
+            draft_equipment_type=equipment_type.strip().lower(),
+            distance=distance,
+        )
+
+    def snap_draft_bus_attachment(
+        self,
+        scene_pos: Any,
+        *,
+        draft_id: str,
+        attachment_id: str,
+        object_tolerance: float | None = None,
+    ) -> SnapResult | None:
+        """Resolve one exact attachment on an uncommitted DraftNetwork Bus."""
+        self._ensure_active()
+        self._validate_point(scene_pos, "scene_pos")
+        for value, name in ((draft_id, "draft_id"), (attachment_id, "attachment_id")):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string.")
+        tolerance = self.tolerance if object_tolerance is None else float(object_tolerance)
+        self._validate_tolerance(tolerance)
+        matches = []
+        for item in tuple(self._registered_items.values()):
+            if not bool(getattr(item, "is_draft_presentation", False)):
+                continue
+            if str(getattr(item, "object_id", "")) != draft_id:
+                continue
+            if str(getattr(item, "_element_type", "")).strip().lower() != "bus":
+                continue
+            if not self._is_attached_to_active_scene(item):
+                self.unregister_item(item)
+                continue
+            if not self._is_effectively_visible(item):
+                continue
+            for candidate in self._get_item_snap_points(item):
+                normalized = self._normalize_candidate(candidate, item)
+                position, object_id, _terminal_id, _terminal_name, bus_id, candidate_attachment, candidate_draft, _draft_role, draft_type = normalized
+                if (
+                    str(object_id) == draft_id
+                    and str(bus_id) == draft_id
+                    and str(candidate_draft) == draft_id
+                    and str(candidate_attachment) == attachment_id
+                    and str(draft_type).strip().lower() == "bus"
+                ):
+                    matches.append((item, position, candidate_attachment))
+        if len(matches) != 1:
+            return None
+        item, position, candidate_attachment = matches[0]
+        distance = self._distance(scene_pos, position)
+        if distance > tolerance:
+            return None
+        return SnapResult(
+            position=QPointF(float(position.x()), float(position.y())),
+            snap_type=SnapType.OBJECT,
+            object_id=draft_id,
+            source=item,
+            bus_id=draft_id,
+            attachment_id=candidate_attachment,
+            draft_id=draft_id,
+            draft_equipment_type="bus",
+            distance=distance,
+        )
+
     # ========================================================
     # MAIN SNAP API
     # ========================================================
@@ -546,6 +843,7 @@ class SnapSystem:
         allow_grid: Optional[bool] = None,
         allow_object: Optional[bool] = None,
         intent: SnapIntent | str | None = None,
+        object_tolerance: float | None = None,
     ) -> SnapResult:
         """
         Resolve the best snap candidate for a scene position.
@@ -588,6 +886,9 @@ class SnapSystem:
             raise TypeError(
                 "intent must be a SnapIntent, a supported string, or None."
             )
+        resolved_object_tolerance = self.tolerance if object_tolerance is None else float(object_tolerance)
+        self._validate_tolerance(resolved_object_tolerance)
+
         use_grid = self._resolve_bool_override(
             allow_grid,
             self.grid_enabled,
@@ -614,7 +915,9 @@ class SnapSystem:
         if use_object:
             object_result = (
                 self._find_object_snap(
-                    scene_pos
+                    scene_pos,
+                    allow_item_hit=resolved_intent in {SnapIntent.WIRE_START, SnapIntent.WIRE_TARGET},
+                    tolerance=resolved_object_tolerance,
                 )
             )
 
@@ -663,6 +966,118 @@ class SnapSystem:
         result = candidates[0][3]
         self._last_result = result
         return result
+
+    # --------------------------------------------------------
+
+    def snap_stable(
+        self,
+        scene_pos: Any,
+        *,
+        previous_result: SnapResult | None = None,
+        allow_grid: Optional[bool] = None,
+        allow_object: Optional[bool] = None,
+        intent: SnapIntent | str | None = SnapIntent.PLACE,
+        hysteresis: float | None = None,
+    ) -> SnapResult:
+        """Resolve a placement snap while resisting terminal-boundary chatter.
+
+        The previous object target is retained only while that exact canonical
+        endpoint is still registered, remains within the normal snap tolerance,
+        and no competing target is closer by more than the hysteresis margin.
+        This is presentation interaction state; it never changes endpoint IDs
+        or Core connectivity.
+        """
+        self._ensure_active()
+        self._validate_point(scene_pos, "scene_pos")
+        if hysteresis is None:
+            margin = min(2.0, self.tolerance * 0.2)
+        else:
+            self._validate_tolerance(hysteresis)
+            margin = float(hysteresis)
+            if margin > self.tolerance:
+                raise ValueError("hysteresis must not exceed the configured snap tolerance.")
+
+        current = self.snap(
+            scene_pos,
+            allow_grid=allow_grid,
+            allow_object=allow_object,
+            intent=intent,
+        )
+        is_placement_intent = (
+            intent is SnapIntent.PLACE
+            or isinstance(intent, str) and intent.strip().lower() == SnapIntent.PLACE.value
+        )
+        if (
+            not is_placement_intent
+            or previous_result is None
+            or previous_result.snap_type is not SnapType.OBJECT
+            or not self.object_enabled
+            or (allow_object is False)
+            or (allow_grid is not False and self.grid_priority > self.object_priority
+                and current.snap_type is SnapType.GRID)
+        ):
+            return current
+
+        previous = self._find_matching_registered_snap(scene_pos, previous_result)
+        if previous is None or previous.distance > self.tolerance:
+            return current
+        if current.snap_type is SnapType.OBJECT and self._same_snap_target(current, previous):
+            return current
+        if current.snap_type is SnapType.OBJECT and current.distance + margin < previous.distance:
+            return current
+
+        # A NONE result includes an exact tie between distinct endpoints. Keep
+        # the still-valid prior endpoint through that tie instead of dropping
+        # the preview snap for a single pointer event.
+        self._last_result = previous
+        return previous
+
+    def _find_matching_registered_snap(
+        self,
+        scene_pos: Any,
+        previous_result: SnapResult,
+    ) -> SnapResult | None:
+        """Re-resolve a previous endpoint from its live registered source."""
+        source = previous_result.source
+        if source is None or self._registered_items.get(id(source)) is not source:
+            return None
+        if not self._is_attached_to_active_scene(source):
+            self.unregister_item(source)
+            return None
+        if not self._is_effectively_visible(source):
+            return None
+        for candidate in self._get_item_snap_points(source):
+            values = self._normalize_candidate(candidate, source)
+            position, object_id, terminal_id, terminal_name, bus_id, attachment_id, draft_id, draft_role, draft_type = values
+            resolved = SnapResult(
+                position=QPointF(float(position.x()), float(position.y())),
+                snap_type=SnapType.OBJECT,
+                object_id=object_id,
+                source=source,
+                terminal_id=terminal_id,
+                terminal_name=terminal_name,
+                bus_id=bus_id,
+                attachment_id=attachment_id,
+                draft_id=draft_id,
+                draft_terminal_role=draft_role,
+                draft_equipment_type=draft_type,
+                distance=self._distance(scene_pos, position),
+            )
+            if self._same_snap_target(previous_result, resolved):
+                return resolved
+        return None
+
+    @staticmethod
+    def _same_snap_target(left: SnapResult, right: SnapResult) -> bool:
+        """Compare canonical endpoint identity, not coordinates or visual proximity."""
+        return left.source is right.source and all(
+            str(getattr(left, field)) == str(getattr(right, field))
+            for field in (
+                "object_id", "terminal_id", "terminal_name", "bus_id",
+                "attachment_id", "draft_id", "draft_terminal_role",
+                "draft_equipment_type",
+            )
+        )
 
     # --------------------------------------------------------
 
@@ -782,90 +1197,118 @@ class SnapSystem:
     def _find_object_snap(
         self,
         scene_pos: Any,
+        *,
+        allow_item_hit: bool = False,
+        tolerance: float | None = None,
     ) -> Optional[SnapResult]:
         """
         Find the nearest valid object snap candidate.
 
-        Candidate order is explicitly preserved so equal-distance
-        candidates resolve deterministically.
+        For wire authoring only, a click inside a realized electrical symbol
+        may resolve to that symbol's nearest declared terminal/Bus attachment.
+        The hit test is performed against the item's own presentation shape;
+        it never promotes arbitrary scene geometry into an electrical endpoint.
         """
-
         if self.scene is None:
             return None
+        effective_tolerance = self.tolerance if tolerance is None else float(tolerance)
+        self._validate_tolerance(effective_tolerance)
 
         best: Optional[tuple[float, int, SnapResult]] = None
-        # Equal-distance candidates with different electrical endpoint
-        # identities are ambiguous. Never let discovery order silently pick
-        # a terminal/Bus attachment at a geometric midpoint.
         ambiguous_best = False
         candidate_order = 0
+        valid_candidates: list[tuple[float, int, SnapResult]] = []
+        hit_fallback_candidates: list[tuple[float, int, SnapResult]] = []
 
-        # The renderer-owned registry is the sole electrical snap discovery
-        # path. This keeps snapping bound to the same active SLD scene that
-        # realizes the equipment and prevents hidden/duplicate snap objects.
-        for item in tuple(self._registered_items.values()):
-            if callable(getattr(item, "scene", None)) and item.scene() is not self.scene:
+        for item in self._candidate_items_for_snap(scene_pos, allow_item_hit=allow_item_hit, tolerance=effective_tolerance):
+            if not self._is_attached_to_active_scene(item):
+                # Do not merely skip stale snap anchors: retaining the item
+                # also retains its movement callback and terminal identity.
+                self.unregister_item(item)
                 continue
-            candidates = (
-                self._get_item_snap_points(
-                    item
-                )
-            )
+            if not self._is_effectively_visible(item):
+                continue
 
-            for candidate in candidates:
+            item_candidates: list[tuple[float, int, SnapResult]] = []
+            for candidate in self._get_item_snap_points(item):
                 position, object_id, terminal_id, terminal_name, bus_id, attachment_id, draft_id, draft_terminal_role, draft_equipment_type = self._normalize_candidate(candidate, item)
-
-                distance = self._distance(
-                    scene_pos,
-                    position,
+                distance = self._distance(scene_pos, position)
+                result = SnapResult(
+                    position=QPointF(float(position.x()), float(position.y())),
+                    snap_type=SnapType.OBJECT,
+                    object_id=object_id,
+                    source=item,
+                    terminal_id=terminal_id,
+                    terminal_name=terminal_name,
+                    bus_id=bus_id,
+                    attachment_id=attachment_id,
+                    draft_id=draft_id,
+                    draft_terminal_role=draft_terminal_role,
+                    draft_equipment_type=draft_equipment_type,
+                    distance=distance,
                 )
-
-                if distance <= self.tolerance:
-                    result = SnapResult(
-                        position=QPointF(
-                            float(position.x()),
-                            float(position.y()),
-                        ),
-                        snap_type=SnapType.OBJECT,
-                        object_id=object_id,
-                        source=item,
-                        terminal_id=terminal_id,
-                        terminal_name=terminal_name,
-                        bus_id=bus_id,
-                        attachment_id=attachment_id,
-                        draft_id=draft_id,
-                        draft_terminal_role=draft_terminal_role,
-                        draft_equipment_type=draft_equipment_type,
-                        distance=distance,
-                    )
-
-                    candidate_key = (
-                        distance,
-                        candidate_order,
-                    )
-
-                    if best is None or distance < best[0] - 1e-9:
-                        best = (distance, candidate_order, result)
-                        ambiguous_best = False
-                    elif abs(distance - best[0]) <= 1e-9:
-                        previous = best[2]
-                        same_endpoint = (
-                            str(previous.object_id) == str(result.object_id)
-                            and str(previous.terminal_id) == str(result.terminal_id)
-                            and str(previous.terminal_name) == str(result.terminal_name)
-                            and str(previous.bus_id) == str(result.bus_id)
-                            and str(previous.attachment_id) == str(result.attachment_id)
-                            and str(previous.draft_id) == str(result.draft_id)
-                            and str(previous.draft_terminal_role) == str(result.draft_terminal_role)
-                        )
-                        if not same_endpoint:
-                            ambiguous_best = True
-
+                item_candidates.append((distance, candidate_order, result))
                 candidate_order += 1
+
+            eligible = [entry for entry in item_candidates if entry[0] <= effective_tolerance]
+            # Preserve every equally-near Bus attachment. Distinct attachment
+            # identities are distinct electrical endpoints; the shared resolver
+            # below must reject an equal-distance tie rather than choosing by
+            # discovery order.
+            valid_candidates.extend(eligible)
+
+            if allow_item_hit and item_candidates:
+                contains = getattr(item, "contains", None)
+                map_from_scene = getattr(item, "mapFromScene", None)
+                if callable(contains) and callable(map_from_scene):
+                    local_position = map_from_scene(scene_pos)
+                    try:
+                        hit_shape = bool(contains(local_position))
+                    except (TypeError, ValueError, RuntimeError):
+                        hit_shape = False
+                else:
+                    hit_shape = False
+            else:
+                hit_shape = False
+
+            # Clicking a symbol body remains a fallback authoring gesture,
+            # not a priority override. A real Bus attachment or equipment
+            # terminal inside tolerance must win when it is closer.
+            if hit_shape and not eligible:
+                nearest_distance = min(entry[0] for entry in item_candidates)
+                nearest = [
+                    entry for entry in item_candidates
+                    if abs(entry[0] - nearest_distance) <= 1e-9
+                ]
+                # Keep all tied Bus attachment candidates visible to the
+                # shared identity resolver in symbol-body fallback as well.
+                hit_fallback_candidates.extend(nearest)
+
+        # Compare all in-tolerance canonical endpoints by distance. Use a
+        # symbol-body nearest-terminal fallback only when no endpoint anywhere
+        # is within tolerance; this prevents overlapping breaker geometry from
+        # masking a closer Bus attachment during Bus–Breaker–Bus authoring.
+        selected_candidates = valid_candidates or hit_fallback_candidates
+        for distance, order, result in selected_candidates:
+            if best is None or distance < best[0] - 1e-9:
+                best = (distance, order, result)
+                ambiguous_best = False
+            elif abs(distance - best[0]) <= 1e-9:
+                previous = best[2]
+                same_endpoint = (
+                    str(previous.object_id) == str(result.object_id)
+                    and str(previous.terminal_id) == str(result.terminal_id)
+                    and str(previous.terminal_name) == str(result.terminal_name)
+                    and str(previous.bus_id) == str(result.bus_id)
+                    and str(previous.attachment_id) == str(result.attachment_id)
+                    and str(previous.draft_id) == str(result.draft_id)
+                    and str(previous.draft_terminal_role) == str(result.draft_terminal_role)
+                )
+                if not same_endpoint:
+                    ambiguous_best = True
 
         if best is None or ambiguous_best:
             return None
-
         return best[2]
 
     # --------------------------------------------------------
@@ -981,9 +1424,15 @@ class SnapSystem:
                 raise ValueError(
                     "Equipment snap candidate identity must match its registered EquipmentItem."
                 )
-            if terminal_id is None or terminal_name is None:
+            if not isinstance(terminal_name, str) or not terminal_name.strip():
                 raise ValueError(
-                    "Equipment snap candidates require terminal_id and terminal_name."
+                    "Equipment snap candidates require a canonical terminal_name."
+                )
+            if terminal_id is not None and (
+                not isinstance(terminal_id, str) or not terminal_id.strip()
+            ):
+                raise ValueError(
+                    "Optional presentation terminal_id must be a non-empty string when supplied."
                 )
         elif bool(getattr(item, "is_draft_presentation", False)):
             source_draft_id = getattr(item, "object_id", None)
@@ -1432,18 +1881,21 @@ class SnapSystem:
         # registry. Clearing only the dictionaries leaves signal connections
         # alive on long-lived graphics items and can retain this service or
         # invoke refresh_item() after disposal.
-        for item_key, callback_entry in tuple(self._movement_callbacks.items()):
-            signal, callback = callback_entry
-            disconnect = getattr(signal, "disconnect", None)
-            if callable(disconnect):
-                try:
-                    disconnect(callback)
-                except (TypeError, RuntimeError):
-                    # A deleted Qt sender or an already-disconnected signal
-                    # needs no further cleanup.
-                    pass
+        for item_key, callback_entries in tuple(self._movement_callbacks.items()):
+            for signal, callback in callback_entries:
+                disconnect = getattr(signal, "disconnect", None)
+                if callable(disconnect):
+                    try:
+                        disconnect(callback)
+                    except (TypeError, RuntimeError):
+                        # A deleted Qt sender or an already-disconnected signal
+                        # needs no further cleanup.
+                        pass
             self._movement_callbacks.pop(item_key, None)
         self._registered_items.clear()
+        self._registration_order.clear()
+        self._spatial_index = UniformGridSpatialIndex2D()
+        self._spatial_indexed_keys.clear()
         self._last_result = None
         self.grid_system = None
         self.scene = None

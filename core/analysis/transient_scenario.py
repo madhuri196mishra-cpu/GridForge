@@ -61,52 +61,82 @@ class PowerFlowOperatingPointSnapshot:
     ybus_fingerprint: str = ""
 
     def __post_init__(self) -> None:
-        if not self.snapshot_id or not self.project_id:
+        if not isinstance(self.snapshot_id, str) or not self.snapshot_id.strip():
             raise ValueError("Power Flow operating-point snapshot identity is required.")
+        if not isinstance(self.project_id, str) or not self.project_id.strip():
+            raise ValueError("Power Flow operating-point project identity is required.")
         if isinstance(self.activation_generation, bool) or not isinstance(self.activation_generation, int) or self.activation_generation < 1:
-            raise ValueError("Power Flow activation generation must be positive.")
+            raise ValueError("Power Flow activation generation must be a positive integer.")
+        if not isinstance(self.source_revision, (tuple, list)):
+            raise ValueError("Power Flow source revision must contain four non-negative integers.")
         revision = tuple(self.source_revision)
         if len(revision) != 4 or any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in revision):
             raise ValueError("Power Flow source revision must contain four non-negative integers.")
         if isinstance(self.topology_revision, bool) or not isinstance(self.topology_revision, int) or self.topology_revision < 0:
-            raise ValueError("Power Flow topology revision must be non-negative.")
+            raise ValueError("Power Flow topology revision must be a non-negative integer.")
+        if not isinstance(self.bus_ids, (tuple, list)):
+            raise ValueError("Power Flow Bus identities must be an ordered sequence.")
         buses = tuple(self.bus_ids)
-        if not buses or len(set(buses)) != len(buses):
-            raise ValueError("Power Flow operating point requires unique Bus identities.")
-        vm = tuple(float(v) for v in self.solved_voltage_magnitudes)
-        va = tuple(float(v) for v in self.solved_voltage_angles)
+        if not buses or any(not isinstance(bus_id, str) or not bus_id.strip() for bus_id in buses) or len(set(buses)) != len(buses):
+            raise ValueError("Power Flow operating point requires unique non-empty Bus identities.")
+        def numeric_sequence(values: Any, *, field_name: str, positive: bool = False) -> tuple[float, ...]:
+            if not isinstance(values, (tuple, list)):
+                raise ValueError(f"{field_name} must be an ordered numeric sequence.")
+            result = []
+            for value in values:
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError(f"{field_name} must contain numeric values.")
+                try:
+                    number = float(value)
+                except (OverflowError, ValueError) as exc:
+                    raise ValueError(f"{field_name} value is outside the supported numeric range.") from exc
+                if not math.isfinite(number) or (positive and number <= 0.0):
+                    raise ValueError(f"{field_name} contains an invalid numeric value.")
+                result.append(number)
+            return tuple(result)
+        vm = numeric_sequence(self.solved_voltage_magnitudes, field_name="Solved voltage magnitudes", positive=True)
+        va = numeric_sequence(self.solved_voltage_angles, field_name="Solved voltage angles")
         if len(vm) != len(buses) or len(va) != len(buses):
             raise ValueError("Power Flow solved voltage arrays must match the canonical Bus ordering.")
-        if any(not math.isfinite(v) or v <= 0.0 for v in vm) or any(not math.isfinite(v) for v in va):
-            raise ValueError("Power Flow solved voltages must be finite and voltage magnitudes positive.")
         if isinstance(self.solver_iterations, bool) or not isinstance(self.solver_iterations, int) or self.solver_iterations < 0:
             raise ValueError("Power Flow solver iteration count must be a non-negative integer.")
-        error = float(self.solver_error)
-        history = tuple(float(value) for value in self.solver_history)
-        if not math.isfinite(error):
-            raise ValueError("Successful Power Flow solver error evidence must be finite.")
-        if any(not math.isfinite(value) for value in history):
-            raise ValueError("Power Flow solver history must contain finite values.")
+        error_values = numeric_sequence((self.solver_error,), field_name="Solver error")
+        history = numeric_sequence(self.solver_history, field_name="Solver history")
         if not isinstance(self.solver_message, str):
             raise TypeError("Power Flow solver message must be a string.")
-        object.__setattr__(self, "solver_error", error)
-        object.__setattr__(self, "solver_history", history)
-        object.__setattr__(self, "pv_to_pq_transitions", tuple(_freeze(item) for item in self.pv_to_pq_transitions))
-        base = float(self.base_mva)
-        frequency = float(self.nominal_frequency_hz)
-        if not math.isfinite(base) or base <= 0 or not math.isfinite(frequency) or frequency <= 0:
-            raise ValueError("Power Flow base MVA and nominal frequency must be positive and finite.")
-        bases = {str(k): float(v) for k, v in self.bus_voltage_bases_kv.items()}
-        if set(bases) != set(buses) or any(not math.isfinite(v) or v <= 0 for v in bases.values()):
+        if not isinstance(self.pv_to_pq_transitions, (tuple, list)) or any(
+            not isinstance(item, Mapping) for item in self.pv_to_pq_transitions
+        ):
+            raise TypeError("PV-to-PQ transition evidence must be a sequence of mappings.")
+        if not isinstance(self.input_data, Mapping) or not isinstance(self.network_model, Mapping):
+            raise TypeError("Power Flow input_data and network_model evidence must be mappings.")
+        base = numeric_sequence((self.base_mva,), field_name="Base MVA", positive=True)[0]
+        frequency = numeric_sequence((self.nominal_frequency_hz,), field_name="Nominal frequency", positive=True)[0]
+        if not isinstance(self.bus_voltage_bases_kv, Mapping):
+            raise TypeError("Power Flow voltage bases must be a mapping.")
+        if any(not isinstance(key, str) for key in self.bus_voltage_bases_kv):
+            raise TypeError("Power Flow voltage-base keys must be strings.")
+        bases = {
+            key: numeric_sequence((value,), field_name="Bus voltage base", positive=True)[0]
+            for key, value in self.bus_voltage_bases_kv.items()
+        }
+        if set(bases) != set(buses):
             raise ValueError("Power Flow voltage bases must cover every Bus with positive finite values.")
-        if len(self.canonical_topology_fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in self.canonical_topology_fingerprint):
+        if not isinstance(self.canonical_topology_fingerprint, str) or len(self.canonical_topology_fingerprint) != 64 or any(
+            ch not in "0123456789abcdef" for ch in self.canonical_topology_fingerprint
+        ):
             raise ValueError("Canonical topology fingerprint must be a lowercase SHA-256 digest.")
+        if not isinstance(self.ybus_fingerprint, str):
+            raise TypeError("YBus fingerprint must be a string.")
         if self.ybus_fingerprint and (len(self.ybus_fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in self.ybus_fingerprint)):
             raise ValueError("YBus fingerprint must be a lowercase SHA-256 digest.")
         object.__setattr__(self, "source_revision", revision)
         object.__setattr__(self, "bus_ids", buses)
         object.__setattr__(self, "solved_voltage_magnitudes", vm)
         object.__setattr__(self, "solved_voltage_angles", va)
+        object.__setattr__(self, "solver_error", error_values[0])
+        object.__setattr__(self, "solver_history", history)
+        object.__setattr__(self, "pv_to_pq_transitions", tuple(_freeze(item) for item in self.pv_to_pq_transitions))
         object.__setattr__(self, "base_mva", base)
         object.__setattr__(self, "nominal_frequency_hz", frequency)
         object.__setattr__(self, "bus_voltage_bases_kv", _freeze(bases))
@@ -157,7 +187,12 @@ class TransientEventScenarioItem:
             raise ValueError("Scenario event_id must be non-empty.")
         if not isinstance(self.event_type, str) or not self.event_type.strip():
             raise ValueError("Scenario event_type must be non-empty.")
-        time = float(self.time)
+        if isinstance(self.time, bool) or not isinstance(self.time, (int, float)):
+            raise TypeError("Scenario event time must be numeric.")
+        try:
+            time = float(self.time)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("Scenario event time is outside the supported numeric range.") from exc
         if not math.isfinite(time) or time < 0:
             raise ValueError("Scenario event time must be finite and non-negative.")
         if isinstance(self.priority, bool) or not isinstance(self.priority, int):
@@ -200,7 +235,7 @@ class TransientEventScenario:
         ids = tuple(item.event_id for item in events)
         if len(ids) != len(set(ids)):
             raise ValueError("Transient scenario event identities must be unique.")
-        if isinstance(self.schema_version, bool) or self.schema_version != 1:
+        if isinstance(self.schema_version, bool) or not isinstance(self.schema_version, int) or self.schema_version != 1:
             raise ValueError("Unsupported transient scenario schema version.")
         object.__setattr__(self, "events", tuple(sorted(events, key=lambda item: (item.time, item.priority, item.event_id))))
 

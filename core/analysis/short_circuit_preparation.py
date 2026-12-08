@@ -96,6 +96,15 @@ class ShortCircuitPreparation:
             if len(set(bus_ids)) != len(bus_ids):
                 raise ValueError("TopologySnapshot bus IDs must be unique for Short Circuit preparation.")
             bus_index = self._resolve_fault_bus_index(fault_bus, bus_ids)
+            if (
+                phase_domain_case is not None
+                or phase_domain_sources is not None
+                or phase_domain_faults is not None
+            ):
+                from core.analysis.phase_domain_source_preparation import (
+                    require_supported_inverter_source_inventory,
+                )
+                require_supported_inverter_source_inventory(network)
             if phase_domain_sources is not None or phase_domain_faults is not None:
                 if phase_domain_case is not None:
                     raise ValueError("Supply either phase_domain_case or explicit phase_domain_sources/faults.")

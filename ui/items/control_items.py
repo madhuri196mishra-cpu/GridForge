@@ -184,8 +184,15 @@ class InterlockItem(ControlLogicItem):
         super().__init__(object_id, "interlock", **kwargs)
 
 
+class UndervoltageComparatorItem(ControlLogicItem):
+    """Dedicated projection identifying voltage pickup comparison semantics."""
+
+    def __init__(self, object_id: str, **kwargs):
+        super().__init__(object_id, "undervoltage_comparator", **kwargs)
+
+
 __all__ = [
     "ControlLogicItem", "NOContactItem", "NCContactItem", "ANDGateItem", "ORGateItem",
     "NOTGateItem", "XORGateItem", "CoilItem", "SetCoilItem", "ResetCoilItem",
-    "TimerItem", "LatchItem", "InterlockItem", "ControlPortDirection", "ControlPortPresentation",
+    "TimerItem", "LatchItem", "InterlockItem", "UndervoltageComparatorItem", "ControlPortDirection", "ControlPortPresentation",
 ]

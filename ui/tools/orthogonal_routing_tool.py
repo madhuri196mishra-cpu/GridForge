@@ -16,7 +16,7 @@ from __future__ import annotations
 from time import perf_counter
 from typing import Any
 
-from ui.connections.connection_router import ConnectionRouter
+from ui.connections.connection_router import ConnectionRouter, ExistingRoute
 from ui.core.qt import QColor, QGraphicsPathItem, QPainterPath, QPen, QPointF, QTimer, Qt
 
 from .wire_tool import WireTool
@@ -205,6 +205,10 @@ class OrthogonalRoutingTool(WireTool):
         excluded_ids = {value for value in (source_id, target_id) if value}
         try:
             obstacles, existing_routes = self._routing_context(excluded_ids)
+            source_endpoint = self._authoring_endpoint(self._start_snap)
+            target_endpoint = self._authoring_endpoint(target_snap) if target_snap is not None else None
+            source_identity = self._endpoint_payload(source_endpoint)
+            target_identity = self._endpoint_payload(target_endpoint)
             clearance = self.CLEARANCE_PIXELS / self._view_scale()
             signature = (
                 self._start_position,
@@ -212,7 +216,9 @@ class OrthogonalRoutingTool(WireTool):
                 target_position,
                 target_id,
                 tuple(obstacles),
-                tuple(existing_routes),
+                tuple((route.points, repr(route.source_endpoint_identity), repr(route.target_endpoint_identity)) for route in existing_routes),
+                repr(source_identity),
+                repr(target_identity),
                 clearance,
             )
             if signature == self._last_route_signature:
@@ -223,26 +229,28 @@ class OrthogonalRoutingTool(WireTool):
                 target_position,
                 obstacles=obstacles,
                 existing_routes=existing_routes,
+                source_endpoint_identity=source_identity,
+                target_endpoint_identity=target_identity,
                 clearance=clearance,
                 route_clearance=self.ROUTE_CLEARANCE_PIXELS / self._view_scale(),
             ).points
         except (TypeError, ValueError, RuntimeError) as exc:
             self._route_valid = False
             self._route_points = ()
-            self._failure_reason = f"No orthogonal route: {exc}"
+            self._failure_reason = f"No orthogonal route: {exc}. Unverified crossings are blocked; connect through a canonical terminal or bus attachment."
             return False
         self._route_valid = True
         self._failure_reason = ""
         return True
 
-    def _routing_context(self, excluded_ids: set[str]) -> tuple[list[tuple[float, float, float, float]], list[tuple[tuple[float, float], ...]]]:
+    def _routing_context(self, excluded_ids: set[str]) -> tuple[list[tuple[float, float, float, float]], list[ExistingRoute]]:
         layer = self._preview_layer
         scene_getter = getattr(layer, "get_scene", None)
         scene = scene_getter() if callable(scene_getter) else getattr(layer, "scene", None)
         if scene is None or not callable(getattr(scene, "items", None)):
             raise RuntimeError("Orthogonal routing requires the active SLD scene through PreviewLayer.")
         obstacles: list[tuple[float, float, float, float]] = []
-        existing_routes: list[tuple[tuple[float, float], ...]] = []
+        existing_routes: list[ExistingRoute] = []
         seen_routes: set[int] = set()
         for item in tuple(scene.items()):
             if item is None:
@@ -263,9 +271,16 @@ class OrthogonalRoutingTool(WireTool):
                         self._scene_point(item, point) for point in tuple(route_getter())
                     ) + (self._scene_point(item, target),)
                     if len(points) >= 2:
-                        existing_routes.append(points)
-                except (AttributeError, TypeError, ValueError, RuntimeError):
-                    continue
+                        existing_routes.append(ExistingRoute(
+                            points=points,
+                            source_endpoint_identity=self._endpoint_payload(getattr(item, "source_endpoint", None)),
+                            target_endpoint_identity=self._endpoint_payload(getattr(item, "target_endpoint", None)),
+                        ))
+                except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
+                    # Never omit an existing route we could not inspect.
+                    raise RuntimeError(
+                        "Cannot verify an existing SLD route; orthogonal routing is blocked."
+                    ) from exc
                 continue
             parent_getter = getattr(item, "parentItem", None)
             if callable(parent_getter) and parent_getter() is not None:
@@ -284,6 +299,17 @@ class OrthogonalRoutingTool(WireTool):
             if rect[2] > rect[0] and rect[3] > rect[1]:
                 obstacles.append(rect)
         return obstacles, existing_routes
+
+    @staticmethod
+    def _endpoint_payload(endpoint: Any) -> dict[str, Any] | None:
+        """Return a canonical endpoint descriptor, never a scene-coordinate key."""
+        if endpoint is None:
+            return None
+        converter = getattr(endpoint, "to_dict", None) or getattr(endpoint, "to_mapping", None)
+        if not callable(converter):
+            return None
+        payload = converter()
+        return dict(payload) if callable(getattr(payload, "items", None)) else None
 
     @staticmethod
     def _scene_point(item: Any, point: Any) -> tuple[float, float]:

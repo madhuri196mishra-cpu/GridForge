@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from core.model.endpoint_reference import is_canonical_bus_attachment_id
 from ui.core.qt import (
     QBrush,
     QGraphicsItem,
@@ -54,6 +55,7 @@ class BusItem(BaseItem):
     DEFAULT_LINE_WIDTH = 1.5
 
     position_changed = Signal(object)
+    geometry_changed = Signal()
 
     def __init__(
         self,
@@ -127,6 +129,8 @@ class BusItem(BaseItem):
         ):
             self._validate_point(value, "position")
             self.position_changed.emit(QPointF(value.x(), value.y()))
+        elif change == QGraphicsItem.GraphicsItemChange.ItemTransformHasChanged:
+            self.geometry_changed.emit()
         return result
 
     @property
@@ -145,19 +149,17 @@ class BusItem(BaseItem):
         self._end = QPointF(float(end.x()), float(end.y()))
         self._validate_bus_span()
         self.update()
+        self.geometry_changed.emit()
 
     def set_orientation(self, angle_deg: float) -> None:
         self.setRotation(float(angle_deg))
 
     def attachment_position(self, attachment_id: str) -> QPointF:
-        if not isinstance(attachment_id, str) or not attachment_id:
-            raise ValueError("attachment_id must be a non-empty string")
-        try:
-            index = int(attachment_id.rsplit("-", 1)[1])
-        except (ValueError, IndexError) as exc:
-            raise ValueError("attachment_id must use the canonical 'attachment-N' form") from exc
-        if index < 0:
-            raise ValueError("attachment index must be non-negative")
+        if not is_canonical_bus_attachment_id(attachment_id):
+            raise ValueError(
+                "attachment_id must use the canonical non-negative 'attachment-N' form"
+            )
+        index = int(attachment_id.removeprefix("attachment-"))
         if index >= self._attachment_count:
             raise ValueError(f"attachment index {index} is outside the configured range")
         span = self._end - self._start
@@ -236,6 +238,7 @@ class BusItem(BaseItem):
         self.prepareGeometryChange()
         self._radius = radius
         self.update()
+        self.geometry_changed.emit()
 
     def get_radius(self) -> float:
         """Return visual Bus radius."""

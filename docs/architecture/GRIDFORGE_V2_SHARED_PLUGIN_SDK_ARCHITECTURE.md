@@ -325,3 +325,16 @@ The automatically triggered startup-verification workflow found that importing `
 The same workflow's DraftNetwork regression job failed on a missing `canonical_contract` argument and invalid current-transformer measurement-terminal definitions. Direct SHA comparison confirms `core/application/creation_schema.py`, `core/application/bootstrap.py`, and `tests/core/application/test_draft_core_commit_boundary.py` are byte-for-byte the same on `main` and this branch. Those failures predate this PR branch's changes and are not changed here; they require a separate focused correction rather than an unrelated mutation inside the SDK PR.
 
 Verification boundary: workflow logs establish the observed failures. The package/source correction has been committed but must be checked by the next automatic workflow run. Do not claim the workflow passes until a new run confirms it.
+
+
+## 11. Plugin execution trust boundary (Issue #751)
+
+The current `EngineeringPluginHost` is an in-process lifecycle owner only; it is not a sandbox and provides no security isolation. Python plugin code executes with the privileges of the GridForge process. The frozen `EngineeringPluginContext` and its `MappingProxyType` wrappers provide only shallow container-level protection: referenced services remain live objects and `context.application` exposes the canonical Application instance. Python private attributes, descriptor validation, JSON Schema, and capability naming are not security boundaries against executable Python code.
+
+**V2 policy:** only reviewed and trusted plugins may be activated in-process. The current Motor Dynamics plugin remains supported under this trusted-plugin policy. Do not remove its Application/context compatibility surface as an isolated hardening change.
+
+**Untrusted extension policy:** unsupported until a process boundary is implemented. Issue [#836](https://github.com/SubhenduMishra29/GridForge/issues/836) tracks the separate-process container. Its contract must expose only narrow, versioned, schema-validated messages over IPC/RPC; it must not serialize or pass live Application, Core Network, registry, command-manager, or service objects into the child. Process supervision, termination, time/resource limits, bounded messages, identity/authorization, and failure telemetry must be designed as part of that work. A subprocess wrapper without a constrained protocol is not sufficient.
+
+The specific legacy `BESS_SYSTEM` / `numerical_model_class` execution path cited in issue #751 was not found in the audited current-main source and is not treated as an established active attack path. The confirmed issue is the broader trust-boundary limitation of the in-process engineering host.
+
+Disposition: issue #751 remains open for the separate-process isolation implementation and review. This amendment makes the current trust contract explicit; it does not claim that hostile plugins are isolated or that process sandboxing has been delivered.

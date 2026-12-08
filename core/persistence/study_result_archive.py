@@ -6,7 +6,11 @@ activation provenance, without modifying the canonical .gridforge package.
 
 Schema v1 remains readable with its historical generic-dataclass mapping
 semantics. Schema v2 adds allowlisted transient result/event reconstruction;
-schema v3 adds typed detached event-transition reconstruction.
+schema v3 adds typed detached event-transition reconstruction, schema v4 adds
+typed discontinuities, schema v5 adds typed study extensions, schema v6 adds
+sample-aligned transient branch-current and switch-state channels, schema v7
+adds conductor-temperature channels, and schema v8 adds per-sample equipment
+service states. Each schema version has an explicit decoder compatibility rule.
 """
 
 from __future__ import annotations
@@ -28,6 +32,10 @@ import numpy as np
 
 from core.application.revision import ProjectRevision
 from core.application.study import StudyResult
+from core.analysis.transient_scenario import (
+    PowerFlowOperatingPointSnapshot,
+    TransientEventScenarioItem,
+)
 from core.solver.power_flow.result import PowerFlowResult
 from core.solver.dynamics.events import EventExecution, EventTransition
 from core.solver.dynamics.dae_solver import AlgebraicNetworkSolution
@@ -47,11 +55,29 @@ from core.solver.short_circuit.result import (
 
 
 ARCHIVE_FORMAT = "GridForgeStudyResult"
-ARCHIVE_SCHEMA_VERSION = 4
+ARCHIVE_SCHEMA_VERSION = 9
 
 
 class StudyResultArchiveError(RuntimeError):
     """Raised when a Study Result archive cannot be written or restored."""
+
+
+def _validate_saved_at(value: Any) -> str:
+    """Validate the persisted ISO-8601 timestamp without coercing its JSON type.
+
+    Naive ISO timestamps remain accepted for historical compatibility; the
+    Application read projection interprets them as UTC. New writes are always
+    timezone-aware UTC timestamps.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise StudyResultArchiveError("Study Result saved_at must be a non-empty ISO-8601 timestamp string.")
+    if len(value) < 19 or value[10:11] not in {"T", "t", " "}:
+        raise StudyResultArchiveError("Study Result saved_at must include an ISO-8601 date and time.")
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00").replace("z", "+00:00"))
+    except ValueError as exc:
+        raise StudyResultArchiveError("Study Result saved_at is not a valid ISO-8601 timestamp.") from exc
+    return value
 
 
 class StudyResultArchiveCommitUncertain(StudyResultArchiveError):
@@ -80,8 +106,7 @@ class ArchivedStudyResult:
     def __post_init__(self) -> None:
         if not isinstance(self.record_id, UUID):
             raise TypeError("record_id must be a UUID.")
-        if not isinstance(self.saved_at, str) or not self.saved_at.strip():
-            raise ValueError("saved_at must be a non-empty ISO timestamp.")
+        _validate_saved_at(self.saved_at)
         if not isinstance(self.result, StudyResult):
             raise TypeError("result must be a StudyResult.")
 
@@ -137,19 +162,32 @@ _SOLVER_ENUM_TYPES = {
 
 
 def _validate_transient_input_manifest(provenance: Any) -> None:
-    """Validate the versioned operating-point and event-intent archive contract."""
+    """Decode and validate transient input evidence using canonical value contracts."""
     if not isinstance(provenance, Mapping):
         raise StudyResultArchiveError("Transient result provenance must be a mapping.")
     operating_point = provenance.get("power_flow_operating_point")
     event_scenario = provenance.get("event_scenario")
     if operating_point is None and event_scenario is None:
         return  # Historical solver-only records remain readable.
-    if operating_point is not None and not isinstance(operating_point, Mapping):
-        raise StudyResultArchiveError("Transient Power Flow operating-point manifest must be an object.")
-    if event_scenario is not None and not isinstance(event_scenario, Mapping):
-        raise StudyResultArchiveError("Transient event-scenario manifest must be an object.")
+
+    def require_number(value: Any, *, field_name: str, positive: bool = False) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise StudyResultArchiveError(f"Transient {field_name} must be numeric.")
+        try:
+            number = float(value)
+        except (OverflowError, ValueError) as exc:
+            raise StudyResultArchiveError(
+                f"Transient {field_name} is outside the supported numeric range."
+            ) from exc
+        if not math.isfinite(number) or (positive and number <= 0.0):
+            qualifier = "positive and finite" if positive else "finite"
+            raise StudyResultArchiveError(f"Transient {field_name} must be {qualifier}.")
+        return number
+
     if operating_point is not None:
-        required_operating_point = {
+        if not isinstance(operating_point, Mapping):
+            raise StudyResultArchiveError("Transient Power Flow operating-point manifest must be an object.")
+        required = {
             "schema_version", "snapshot_id", "project_id", "activation_generation",
             "source_revision", "topology_revision", "bus_ids", "input_data",
             "solved_voltage_magnitudes", "solved_voltage_angles", "solver_iterations",
@@ -157,60 +195,67 @@ def _validate_transient_input_manifest(provenance: Any) -> None:
             "base_mva", "bus_voltage_bases_kv", "nominal_frequency_hz",
             "canonical_topology_fingerprint", "network_model", "ybus_fingerprint",
         }
-        if set(operating_point) != required_operating_point or operating_point.get("schema_version") != 1:
-            raise StudyResultArchiveError("Transient Power Flow operating-point manifest has an unsupported schema.")
-        revision = operating_point.get("source_revision")
-        buses = operating_point.get("bus_ids")
-        vm = operating_point.get("solved_voltage_magnitudes")
-        va = operating_point.get("solved_voltage_angles")
-        if not isinstance(revision, (tuple, list)) or len(revision) != 4 or any(
-            isinstance(item, bool) or not isinstance(item, int) or item < 0 for item in revision
-        ):
-            raise StudyResultArchiveError("Transient operating-point source revision is invalid.")
-        if not isinstance(buses, (tuple, list)) or not buses or len(set(buses)) != len(buses):
-            raise StudyResultArchiveError("Transient operating-point Bus identities are invalid.")
-        if not isinstance(vm, (tuple, list)) or not isinstance(va, (tuple, list)) or len(vm) != len(buses) or len(va) != len(buses):
-            raise StudyResultArchiveError("Transient operating-point solved voltages do not match Bus ordering.")
-        if not isinstance(operating_point.get("input_data"), Mapping) or not isinstance(operating_point.get("network_model"), Mapping):
-            raise StudyResultArchiveError("Transient operating-point numerical input evidence is malformed.")
-        if not isinstance(operating_point.get("bus_voltage_bases_kv"), Mapping):
-            raise StudyResultArchiveError("Transient operating-point voltage-base evidence is malformed.")
-        if set(operating_point["bus_voltage_bases_kv"]) != set(buses):
-            raise StudyResultArchiveError("Transient operating-point voltage bases do not cover its Bus identities.")
-    if event_scenario is not None:
-        if not isinstance(event_scenario, Mapping) or set(event_scenario) != {"schema_version", "start_time", "end_time", "dt", "events"} or event_scenario.get("schema_version") != 1:
-            raise StudyResultArchiveError("Transient event-scenario manifest has an unsupported schema.")
+        if set(operating_point) != required:
+            raise StudyResultArchiveError(
+                "Transient Power Flow operating-point manifest has missing or unknown fields."
+            )
+        schema_version = operating_point["schema_version"]
+        if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != 1:
+            raise StudyResultArchiveError("Unsupported transient Power Flow operating-point schema.")
         try:
-            start, end, step = (float(event_scenario[key]) for key in ("start_time", "end_time", "dt"))
-        except (TypeError, ValueError, KeyError) as exc:
-            raise StudyResultArchiveError("Transient event-scenario simulation window is malformed.") from exc
-        if not all(math.isfinite(value) for value in (start, end, step)) or start < 0.0 or end <= start or step <= 0.0:
+            # The canonical immutable input type owns the shared value contract.
+            PowerFlowOperatingPointSnapshot(**{
+                key: value for key, value in operating_point.items()
+                if key != "schema_version"
+            })
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise StudyResultArchiveError(
+                f"Transient Power Flow operating-point evidence violates its canonical contract: {exc}"
+            ) from exc
+
+    if event_scenario is not None:
+        if not isinstance(event_scenario, Mapping) or set(event_scenario) != {
+            "schema_version", "start_time", "end_time", "dt", "events"
+        }:
+            raise StudyResultArchiveError(
+                "Transient event-scenario manifest has missing or unknown fields."
+            )
+        schema_version = event_scenario["schema_version"]
+        if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version != 1:
+            raise StudyResultArchiveError("Unsupported transient event-scenario schema.")
+        start = require_number(event_scenario["start_time"], field_name="event-scenario start time")
+        end = require_number(event_scenario["end_time"], field_name="event-scenario end time")
+        require_number(event_scenario["dt"], field_name="event-scenario time step", positive=True)
+        if start < 0.0 or end <= start:
             raise StudyResultArchiveError("Transient event-scenario simulation window is invalid.")
-        events = event_scenario.get("events")
+        events = event_scenario["events"]
         if not isinstance(events, (tuple, list)):
             raise StudyResultArchiveError("Transient event-scenario events must be an ordered sequence.")
-        event_ids = []
-        ordering = []
-        required_event = {"event_id", "event_type", "time", "priority", "enabled", "description", "metadata", "operation"}
+        event_ids: list[str] = []
+        ordering: list[tuple[float, int, str]] = []
+        required_event = {
+            "event_id", "event_type", "time", "priority", "enabled",
+            "description", "metadata", "operation",
+        }
         for event in events:
             if not isinstance(event, Mapping) or set(event) != required_event:
-                raise StudyResultArchiveError("Transient event-scenario entry has missing or unknown fields.")
-            if not isinstance(event["event_id"], str) or not event["event_id"].strip():
-                raise StudyResultArchiveError("Transient event-scenario identity is invalid.")
-            if not isinstance(event["event_type"], str) or not event["event_type"].strip():
-                raise StudyResultArchiveError("Transient event-scenario type is invalid.")
-            if isinstance(event["time"], bool) or not isinstance(event["time"], (int, float)) or not math.isfinite(float(event["time"])) or event["time"] < 0:
-                raise StudyResultArchiveError("Transient event-scenario time is invalid.")
-            if isinstance(event["priority"], bool) or not isinstance(event["priority"], int) or type(event["enabled"]) is not bool:
-                raise StudyResultArchiveError("Transient event-scenario priority or enabled state is invalid.")
-            if not isinstance(event["description"], str) or not isinstance(event["metadata"], Mapping):
-                raise StudyResultArchiveError("Transient event-scenario descriptive metadata is invalid.")
-            if event["operation"] is not None and not isinstance(event["operation"], Mapping):
-                raise StudyResultArchiveError("Transient event-scenario operation is invalid.")
-            event_ids.append(event["event_id"])
-            ordering.append((float(event["time"]), event["priority"], event["event_id"]))
+                raise StudyResultArchiveError(
+                    "Transient event-scenario entry has missing or unknown fields."
+                )
+            try:
+                item = TransientEventScenarioItem(**event)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise StudyResultArchiveError(
+                    f"Transient event-scenario entry violates its canonical contract: {exc}"
+                ) from exc
+            if item.time < start or item.time > end:
+                raise StudyResultArchiveError("Transient event time lies outside the simulation window.")
+            event_ids.append(item.event_id)
+            ordering.append((item.time, item.priority, item.event_id))
         if len(event_ids) != len(set(event_ids)) or ordering != sorted(ordering):
-            raise StudyResultArchiveError("Transient event-scenario identities or deterministic ordering are invalid.")
+            raise StudyResultArchiveError(
+                "Transient event-scenario identities or deterministic ordering are invalid."
+            )
 
 
 def _encode_value(value: Any) -> Any:
@@ -287,6 +332,96 @@ def _encode_value(value: Any) -> Any:
     )
 
 
+
+def _decode_ndarray(value: Mapping[str, Any], *, schema_version: int) -> np.ndarray:
+    """Rebuild an ndarray only when every decoded scalar is losslessly representable."""
+    try:
+        if not isinstance(value["dtype"], str) or not value["dtype"]:
+            raise ValueError("array dtype must be a non-empty string")
+        dtype = np.dtype(value["dtype"])
+        shape_data = value["shape"]
+        if dtype.kind not in "biufc" or dtype.hasobject:
+            raise ValueError("unsupported numeric dtype")
+        if not isinstance(shape_data, list) or any(
+            isinstance(item, bool) or not isinstance(item, int) or item < 0
+            for item in shape_data
+        ):
+            raise ValueError("invalid array shape")
+        shape = tuple(shape_data)
+        decoded_data = _decode_value(value["data"], schema_version=schema_version)
+
+        def nested_shape(item: Any) -> tuple[int, ...]:
+            if not isinstance(item, (tuple, list)):
+                return ()
+            if not item:
+                return (0,)
+            child_shapes = tuple(nested_shape(child) for child in item)
+            if any(child_shape != child_shapes[0] for child_shape in child_shapes[1:]):
+                raise ValueError("ragged ndarray data")
+            return (len(item),) + child_shapes[0]
+
+        def flatten(item: Any):
+            if isinstance(item, (tuple, list)):
+                for child in item:
+                    yield from flatten(child)
+            else:
+                yield item
+
+        expected_count = math.prod(shape)
+        if expected_count == 0:
+            first_zero = shape.index(0)
+            expected_prefix = shape[: first_zero + 1]
+            if nested_shape(decoded_data) != expected_prefix:
+                raise ValueError("empty ndarray data does not match its declared shape")
+            return np.empty(shape, dtype=dtype)
+
+        if nested_shape(decoded_data) != shape:
+            raise ValueError("ndarray data shape does not match its declared shape")
+        scalars = tuple(flatten(decoded_data))
+        if len(scalars) != expected_count:
+            raise ValueError("ndarray data element count does not match its declared shape")
+
+        if dtype.kind == "b":
+            if any(type(item) is not bool for item in scalars):
+                raise ValueError("boolean ndarray data must contain only boolean values")
+        elif dtype.kind in "iu":
+            limits = np.iinfo(dtype)
+            for item in scalars:
+                if isinstance(item, bool) or not isinstance(item, int):
+                    raise ValueError("integer ndarray data must contain integer values")
+                if item < limits.min or item > limits.max:
+                    raise ValueError("integer ndarray value is outside the declared dtype range")
+        elif dtype.kind == "f":
+            # Float arrays preserve the archive's explicit NaN/infinity tags;
+            # finite values must remain exactly representable in the declared dtype.
+            for item in scalars:
+                if isinstance(item, bool) or not isinstance(item, (int, float)):
+                    raise ValueError("floating ndarray data must contain real numeric values")
+                try:
+                    converted = float(np.asarray(item, dtype=dtype).item())
+                    original = float(item)
+                except (OverflowError, TypeError, ValueError) as exc:
+                    raise ValueError("floating ndarray value cannot be represented by its dtype") from exc
+                if math.isnan(original):
+                    if not math.isnan(converted):
+                        raise ValueError("floating ndarray NaN value changed during conversion")
+                elif converted != original:
+                    raise ValueError("floating ndarray value would change during dtype conversion")
+        elif dtype.kind == "c":
+            for item in scalars:
+                if not isinstance(item, complex):
+                    raise ValueError("complex ndarray data must contain complex values")
+                converted = complex(np.asarray(item, dtype=dtype).item())
+                if converted.real != item.real or converted.imag != item.imag:
+                    raise ValueError("complex ndarray value would change during dtype conversion")
+
+        return np.asarray(scalars, dtype=dtype).reshape(shape)
+    except StudyResultArchiveError:
+        raise
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise StudyResultArchiveError(f"Persisted NumPy ndarray payload is invalid: {exc}") from exc
+
+
 def _decode_value(value: Any, *, schema_version: int = 1) -> Any:
     if isinstance(value, list):
         return tuple(_decode_value(item, schema_version=schema_version) for item in value)
@@ -323,22 +458,7 @@ def _decode_value(value: Any, *, schema_version: int = 1) -> Any:
             raise StudyResultArchiveError("NumPy ndarray tags require Study Result archive schema v2.")
         if set(value) != {"$type", "dtype", "shape", "data"}:
             raise StudyResultArchiveError("Persisted NumPy ndarray tag contains missing or unknown fields.")
-        try:
-            dtype = np.dtype(value["dtype"])
-            shape_data = value["shape"]
-            if dtype.kind not in "biufc" or dtype.hasobject:
-                raise ValueError("unsupported numeric dtype")
-            if not isinstance(shape_data, list) or any(
-                isinstance(item, bool) or not isinstance(item, int) or item < 0
-                for item in shape_data
-            ):
-                raise ValueError("invalid array shape")
-            decoded_data = _decode_value(value["data"], schema_version=schema_version)
-            array = np.asarray(decoded_data, dtype=dtype)
-            array = array.reshape(tuple(shape_data))
-            return array
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise StudyResultArchiveError(f"Persisted NumPy ndarray payload is invalid: {exc}") from exc
+        return _decode_ndarray(value, schema_version=schema_version)
     if kind == "float" and set(value) == {"$type", "value"}:
         special = value["value"]
         if special == "nan":
@@ -349,7 +469,13 @@ def _decode_value(value: Any, *, schema_version: int = 1) -> Any:
             return float("-inf")
         raise StudyResultArchiveError("Persisted non-finite float tag is invalid.")
     if kind == "complex" and set(value) == {"$type", "real", "imag"}:
-        real, imag = float(value["real"]), float(value["imag"])
+        components = (value["real"], value["imag"])
+        if any(isinstance(item, bool) or not isinstance(item, (int, float)) for item in components):
+            raise StudyResultArchiveError("Persisted complex components must be numeric.")
+        try:
+            real, imag = (float(item) for item in components)
+        except (OverflowError, ValueError) as exc:
+            raise StudyResultArchiveError("Persisted complex component is outside the supported numeric range.") from exc
         if not math.isfinite(real) or not math.isfinite(imag):
             raise StudyResultArchiveError("Persisted complex value is not finite.")
         return complex(real, imag)
@@ -382,6 +508,10 @@ def _decode_value(value: Any, *, schema_version: int = 1) -> Any:
             if solution_type is None:
                 raise StudyResultArchiveError("Persisted algebraic network solution type is not allowlisted.")
             allowed_fields = {item.name for item in fields(solution_type)}
+            if schema_version < 6:
+                decoded_fields.setdefault("branch_currents", {})
+                decoded_fields.setdefault("switch_states", {})
+                decoded_fields.setdefault("switch_availability_states", {})
             if set(decoded_fields) != allowed_fields:
                 raise StudyResultArchiveError(
                     "Persisted AlgebraicNetworkSolution fields do not match its canonical contract."
@@ -452,10 +582,17 @@ def _decode_value(value: Any, *, schema_version: int = 1) -> Any:
             if result_type is None:
                 raise StudyResultArchiveError("Persisted solver result type is not allowlisted.")
             allowed_fields = {item.name for item in fields(result_type)}
-            if result_type is TransientStabilityResult and schema_version < 4:
-                legacy_fields = allowed_fields - {"discontinuities"}
-                if set(decoded_fields) == legacy_fields:
-                    decoded_fields["discontinuities"] = ()
+            if result_type is AlgebraicNetworkSolution and schema_version < 8:
+                decoded_fields.setdefault("equipment_states", {})
+            if result_type is TransientStabilityResult:
+                if schema_version < 4:
+                    decoded_fields.setdefault("discontinuities", ())
+                if schema_version < 6:
+                    decoded_fields.setdefault("branch_currents", ())
+                    decoded_fields.setdefault("switch_states", ())
+                    decoded_fields.setdefault("switch_availability_states", ())
+                if schema_version < 7:
+                    decoded_fields.setdefault("conductor_temperatures", ())
             if set(decoded_fields) != allowed_fields:
                 raise StudyResultArchiveError(
                     f"Persisted {result_type.__name__} fields do not match its versioned canonical contract."
@@ -550,6 +687,9 @@ class StudyResultArchive:
             "topology_revision": revision.topology_revision,
             "presentation_revision": revision.presentation_revision,
             "persisted_revision": revision.persisted_revision,
+            "instrumentation_revision": revision.instrumentation_revision,
+            "protection_equipment_revision": revision.protection_equipment_revision,
+            "protection_configuration_revision": revision.protection_configuration_revision,
         }
 
     @classmethod
@@ -564,6 +704,9 @@ class StudyResultArchive:
             "value": _encode_value(result.value),
             "message": result.message,
             "metadata": _encode_value(result.metadata),
+            "draft_document_id": result.draft_document_id,
+            "draft_snapshot_id": result.draft_snapshot_id,
+            "draft_revision": result.draft_revision,
         }
 
     def save(self, result: StudyResult) -> ArchivedStudyResult:
@@ -633,14 +776,29 @@ class StudyResultArchive:
             if envelope.get("format") != ARCHIVE_FORMAT:
                 raise StudyResultArchiveError("Unsupported Study Result archive format.")
             schema_version = envelope.get("schema_version")
-            if isinstance(schema_version, bool) or not isinstance(schema_version, int) or schema_version not in {1, 2, 3, 4}:
+            if (
+                isinstance(schema_version, bool)
+                or not isinstance(schema_version, int)
+                or schema_version < 1
+                or schema_version > ARCHIVE_SCHEMA_VERSION
+            ):
                 raise StudyResultArchiveError(
                     f"Unsupported Study Result archive schema: {schema_version!r}."
                 )
+            saved_at = _validate_saved_at(envelope.get("saved_at"))
             payload = envelope.get("payload")
             if not isinstance(payload, Mapping):
                 raise StudyResultArchiveError("Study Result archive payload must be an object.")
-            if set(payload) != {"study_id", "project_id", "activation_generation", "source_revision", "study_type", "status", "value", "message", "metadata"}:
+            legacy_payload_fields = {
+                "study_id", "project_id", "activation_generation", "source_revision",
+                "study_type", "status", "value", "message", "metadata",
+            }
+            expected_payload_fields = (
+                legacy_payload_fields
+                if schema_version < 5
+                else legacy_payload_fields | {"draft_document_id", "draft_snapshot_id", "draft_revision"}
+            )
+            if set(payload) != expected_payload_fields:
                 raise StudyResultArchiveError("Study Result archive payload contains missing or unknown fields.")
             unsigned = {key: envelope[key] for key in ("format", "schema_version", "record_id", "saved_at", "payload")}
             expected_digest = hashlib.sha256(_canonical_json(unsigned)).hexdigest()
@@ -654,26 +812,73 @@ class StudyResultArchive:
             generation = payload["activation_generation"]
             if isinstance(generation, bool) or not isinstance(generation, int) or generation < 1:
                 raise StudyResultArchiveError("Persisted Study Result activation generation is invalid.")
+            study_type = payload["study_type"]
+            if not isinstance(study_type, str) or not study_type.strip():
+                raise StudyResultArchiveError("Persisted Study Result study type must be a non-empty string.")
+            status = payload["status"]
+            if not isinstance(status, str) or status not in {"completed", "failed", "cancelled"}:
+                raise StudyResultArchiveError("Persisted Study Result status is invalid.")
+            message = payload.get("message", "")
+            if not isinstance(message, str):
+                raise StudyResultArchiveError("Persisted Study Result message must be a string.")
+            study_id_value = payload["study_id"]
+            if not isinstance(study_id_value, str) or not study_id_value.strip():
+                raise StudyResultArchiveError("Persisted Study Result identity must be a UUID string.")
+            try:
+                study_id = UUID(study_id_value)
+            except (ValueError, AttributeError) as exc:
+                raise StudyResultArchiveError("Persisted Study Result identity is not a valid UUID.") from exc
             revision_data = payload["source_revision"]
+            historical_revision_fields = {
+                "model_revision", "topology_revision",
+                "presentation_revision", "persisted_revision",
+            }
+            current_revision_fields = historical_revision_fields | {
+                "instrumentation_revision",
+                "protection_equipment_revision",
+                "protection_configuration_revision",
+            }
+            revision_fields = (
+                historical_revision_fields
+                if schema_version < 9
+                else current_revision_fields
+            )
+            if not isinstance(revision_data, Mapping) or set(revision_data) != revision_fields:
+                raise StudyResultArchiveError("Persisted Study Result source revision is malformed.")
+            for field_name, revision_value in revision_data.items():
+                if (
+                    isinstance(revision_value, bool)
+                    or not isinstance(revision_value, int)
+                    or revision_value < 0
+                ):
+                    raise StudyResultArchiveError(
+                        f"Persisted Study Result {field_name} must be a non-negative integer."
+                    )
             revision = ProjectRevision(
                 model_revision=revision_data["model_revision"],
                 topology_revision=revision_data["topology_revision"],
                 presentation_revision=revision_data["presentation_revision"],
                 persisted_revision=revision_data["persisted_revision"],
+                instrumentation_revision=revision_data.get("instrumentation_revision", 0),
+                protection_equipment_revision=revision_data.get("protection_equipment_revision", 0),
+                protection_configuration_revision=revision_data.get("protection_configuration_revision", 0),
             )
             metadata = _decode_value(payload.get("metadata", {}), schema_version=schema_version)
             if not isinstance(metadata, Mapping):
                 raise StudyResultArchiveError("Restored Study Result metadata must be an object.")
             result = StudyResult(
-                study_id=UUID(str(payload["study_id"])),
-                project_id=str(project_id),
+                study_id=study_id,
+                project_id=project_id,
                 activation_generation=generation,
                 source_revision=revision,
-                study_type=str(payload["study_type"]),
-                status=str(payload["status"]),
+                study_type=study_type,
+                status=status,
                 value=_decode_value(payload.get("value"), schema_version=schema_version),
-                message=str(payload.get("message", "")),
+                message=message,
                 metadata=metadata,
+                draft_document_id=payload.get("draft_document_id"),
+                draft_snapshot_id=payload.get("draft_snapshot_id"),
+                draft_revision=payload.get("draft_revision"),
             )
             record_id = UUID(str(envelope["record_id"]))
             if path.name != f"{result.study_id}.{record_id}.json":
@@ -682,7 +887,7 @@ class StudyResultArchive:
                 raise StudyResultArchiveError("Study Result archive directory does not match activation provenance.")
             return ArchivedStudyResult(
                 record_id=record_id,
-                saved_at=str(envelope["saved_at"]),
+                saved_at=saved_at,
                 result=result,
             )
         except StudyResultArchiveError:

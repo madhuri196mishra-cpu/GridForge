@@ -78,6 +78,7 @@ def delete_selected_simple_wire(application: Any, selected_id: str) -> Any:
             endpoint_a=endpoint_a,
             endpoint_b=endpoint_b,
             presentation_route=connection.route.to_dict(),
+            presentation_layer_id=connection.layer_id,
         )
     )
 

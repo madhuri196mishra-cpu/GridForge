@@ -24,6 +24,9 @@ from core.protection.protection_measurement_binding import ProtectionMeasurement
 from core.solver.short_circuit.result import ContributionStatus, ShortCircuitResult
 
 
+_CBCT_MEMBER_CONVERSION_TOKEN = object()
+
+
 @dataclass(frozen=True, slots=True)
 class ProtectionScenarioMeasurementSample:
     """Immutable secondary-side measurement produced for one study scenario."""
@@ -70,6 +73,39 @@ class ProtectionScenarioMeasurementAdapter:
         if not isinstance(self._generation, MeasurementGeneration):
             raise TypeError("generation must be a MeasurementGeneration.")
 
+    @staticmethod
+    def _validate_phase_channel(
+        binding: ProtectionMeasurementBinding,
+        channel: MeasurementChannel,
+        *,
+        cbct_member_token: object | None = None,
+    ) -> None:
+        """Reject a CT binding whose declared phase differs from its channel."""
+        if cbct_member_token is _CBCT_MEMBER_CONVERSION_TOKEN:
+            return
+        declared = binding.phase_or_sequence.strip().upper()
+        aliases = {
+            "IA": "A", "IB": "B", "IC": "C",
+            "I1": "POSITIVE_SEQUENCE",
+            "I2": "NEGATIVE_SEQUENCE",
+            "I0": "ZERO_SEQUENCE",
+        }
+        expected_phase = aliases.get(declared, declared)
+        channel_phase = getattr(channel.phase, "value", channel.phase)
+        if expected_phase not in {
+            "A", "B", "C", "N",
+            "POSITIVE_SEQUENCE", "NEGATIVE_SEQUENCE", "ZERO_SEQUENCE",
+        }:
+            raise ValueError(
+                f"Protection CT binding phase {binding.phase_or_sequence!r} "
+                "has no canonical MeasurementChannel phase mapping."
+            )
+        if channel_phase != expected_phase:
+            raise ValueError(
+                f"Protection CT binding phase {binding.phase_or_sequence!r} "
+                f"does not match MeasurementChannel phase {channel_phase!r}."
+            )
+
     def convert_physical_conductor_ct_sample(
         self,
         *,
@@ -82,7 +118,28 @@ class ProtectionScenarioMeasurementAdapter:
         conductor_id: str,
         positive_current_direction: str,
     ) -> ProtectionScenarioMeasurementSample:
-        """Convert one explicitly configured physical conductor current to CT secondary A."""
+        """Convert a phase-isolated physical conductor CT sample."""
+        return self._convert_physical_conductor_ct_sample(
+            scenario_id=scenario_id, binding=binding, result=result,
+            instrument=instrument, channel=channel, ct_association=ct_association,
+            conductor_id=conductor_id,
+            positive_current_direction=positive_current_direction,
+        )
+
+    def _convert_physical_conductor_ct_sample(
+        self,
+        *,
+        scenario_id: str,
+        binding: ProtectionMeasurementBinding,
+        result: ShortCircuitResult,
+        instrument: Any,
+        channel: MeasurementChannel,
+        ct_association: CTMeasurementAssociation,
+        conductor_id: str,
+        positive_current_direction: str,
+        _cbct_member_token: object | None = None,
+    ) -> ProtectionScenarioMeasurementSample:
+        """Internal converter; CBCT bypass is reserved for validated aggregation."""
         if not isinstance(binding, ProtectionMeasurementBinding):
             raise TypeError("binding must be a ProtectionMeasurementBinding.")
         if not isinstance(result, ShortCircuitResult):
@@ -124,6 +181,7 @@ class ProtectionScenarioMeasurementAdapter:
             raise ValueError("Binding instrument identity does not match the supplied CT.")
         if binding.channel_id != channel.id:
             raise ValueError("Binding channel identity does not match the supplied MeasurementChannel.")
+        self._validate_phase_channel(binding, channel, cbct_member_token=_cbct_member_token)
         endpoint = binding.source_endpoint_reference
         if not isinstance(endpoint, EndpointReference) or not endpoint.is_terminal:
             raise ValueError("Physical conductor CT requires an explicit equipment-terminal endpoint.")
@@ -284,11 +342,12 @@ class ProtectionScenarioMeasurementAdapter:
                 phase_or_sequence=item.phase_or_sequence,
                 result_quantity=f"conductor_currents.{item.conductor_id}",
             )
-            samples.append(self.convert_physical_conductor_ct_sample(
+            samples.append(self._convert_physical_conductor_ct_sample(
                 scenario_id=scenario_id, binding=member_binding, result=result,
                 instrument=instrument, channel=channel, ct_association=ct_association,
                 conductor_id=item.conductor_id,
                 positive_current_direction=item.positive_current_direction,
+                _cbct_member_token=_CBCT_MEMBER_CONVERSION_TOKEN,
             ))
         if len({(x.provenance.get("topology_revision"), x.provenance.get("measurement_bus_id")) for x in samples}) != 1:
             raise ValueError("CBCT enclosed conductor records do not share one topology revision and measurement Bus.")

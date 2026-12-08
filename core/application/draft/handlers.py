@@ -14,7 +14,8 @@ from core.network import TopologyEndpointReference
 from ..creation import CreationCommitIntent, CreationCommandPreparer, validate_creation_contract_metadata
 from ..results import ApplicationResult
 from ..services.simple_wire_service import SimpleWireConnectionService
-from .network import DraftConnection, DraftEquipment, DraftNetwork
+from .network import DraftConnection, DraftEndpointReference, DraftEquipment, DraftNetwork
+from .diagnostics import DraftNetworkValidationError, DraftValidationDiagnostic
 
 
 def _thaw_payload(value: Any) -> Any:
@@ -58,6 +59,7 @@ class DraftCommandHandlers:
             "draft.create_connection": self.add_connection,
             "draft.remove_connection": self.remove_connection,
             "draft.update_connection_route": self.update_connection_route,
+            "draft.reconnect_connection": self.reconnect_connection,
             "draft.paste_selection": self.paste_selection,
         }
 
@@ -136,6 +138,90 @@ class DraftCommandHandlers:
         )
         return ApplicationResult.success_result(
             value={"connection_id": updated.connection_id}
+        )
+
+    def reconnect_connection(self, command, context, transaction):
+        """Preflight and replace one endpoint while retaining route/layer/identity."""
+        draft = self._draft(command)
+        payload = command.payload
+        connection_id = str(payload["connection_id"])
+        current = next(
+            (item for item in draft.connections if item.connection_id == connection_id),
+            None,
+        )
+        if current is None:
+            raise KeyError(f"Unknown draft connection: {connection_id}")
+        expected_source = DraftEndpointReference.from_value(_thaw_payload(payload["expected_source"]))
+        expected_target = DraftEndpointReference.from_value(_thaw_payload(payload["expected_target"]))
+        replacement_endpoint = DraftEndpointReference.from_value(_thaw_payload(payload["replacement_endpoint"]))
+        if current.source != expected_source or current.target != expected_target:
+            raise ValueError(
+                f"{connection_id}: reconnect rejected because the selected wire endpoints changed."
+            )
+        expected_project_id = str(payload.get("project_id", "")).strip()
+        expected_generation = payload.get("activation_generation")
+        if (
+            not expected_project_id
+            or expected_project_id != draft.project_id
+            or isinstance(expected_generation, bool)
+            or not isinstance(expected_generation, int)
+            or expected_generation != draft.activation_generation
+        ):
+            raise RuntimeError(
+                "Draft reconnect rejected because the captured project activation generation is stale."
+            )
+        end = str(payload.get("end", ""))
+        if end not in {"source", "target"}:
+            raise ValueError("Draft reconnect end must be 'source' or 'target'.")
+        old_endpoint = current.source if end == "source" else current.target
+        if replacement_endpoint == old_endpoint:
+            raise ValueError("Draft reconnect replacement endpoint must differ from the existing endpoint.")
+        source = replacement_endpoint if end == "source" else current.source
+        target = replacement_endpoint if end == "target" else current.target
+        candidate = DraftConnection(
+            connection_id=current.connection_id,
+            source=source,
+            target=target,
+            connection_kind=current.connection_kind,
+            route=dict(current.route),
+            validation_state={},
+            layer_id=current.layer_id,
+        )
+        network = getattr(context, "network", None)
+        if network is None and any(
+            endpoint.scope == "core"
+            for endpoint in (current.source, current.target, replacement_endpoint)
+        ):
+            raise RuntimeError(
+                "Draft reconnect requires the active Core Network to validate Core endpoint membership."
+            )
+        draft.validate_connection_candidate(
+            candidate,
+            replacing_connection_id=connection_id,
+            network=network,
+            allow_endpoint_replacement=True,
+        )
+        # Replacement is atomic. Register the inverse with the exact new
+        # immutable object as the only permitted occupant of this identity;
+        # rollback must still reject unrelated concurrent identity changes.
+        snapshot = draft.snapshot_state()
+        updated = draft.replace_connection(candidate, network=network)
+        transaction.record_undo(
+            lambda snapshot=snapshot, updated=updated, draft=draft:
+                draft.restore_state(
+                    snapshot,
+                    expected_replacements={updated.connection_id: updated},
+                )
+        )
+        return ApplicationResult.success_result(
+            value={"connection_id": updated.connection_id},
+            message=f"Draft wire {connection_id} reconnected at its {end} end.",
+            metadata={
+                "connection_id": connection_id,
+                "reconnected_end": end,
+                "route_preserved": True,
+                "layer_id": updated.layer_id,
+            },
         )
 
     def remove_connection(self, command, context, transaction):
@@ -305,187 +391,434 @@ class CommitNetworkHandler:
         return resolved
 
     @staticmethod
-    def _validate_connection_terminal_compatibility(snapshot, canonical_contracts, registry):
-        """Reject Simple Wire endpoints not approved by trusted terminal contracts.
+    def _validation_diagnostic(
+        snapshot,
+        document_id: str | None,
+        code: str,
+        message: str,
+        **target: Any,
+    ) -> DraftValidationDiagnostic:
+        return DraftValidationDiagnostic(
+            code=code,
+            message=message,
+            document_id=document_id,
+            project_id=snapshot.project_id,
+            activation_generation=snapshot.activation_generation,
+            draft_revision=snapshot.revision,
+            snapshot_id=snapshot.snapshot_id,
+            **target,
+        )
 
-        Terminal inventories describe physical terminals; they do not imply that
-        every terminal participates in ordinary electrical topology. CT/PT/CVT
-        measurement-secondary terminals must use measurement/acquisition workflows.
-        """
+    @classmethod
+
+    def _validate_connection_terminal_compatibility(
+        cls,
+        snapshot,
+        canonical_contracts,
+        registry,
+        document_id: str | None,
+    ) -> tuple[DraftValidationDiagnostic, ...]:
+        """Return identity-bearing diagnostics for non-connectable Simple Wire terminals."""
         draft_by_id = {item.draft_id: item for item in snapshot.equipment}
+        diagnostics: list[DraftValidationDiagnostic] = []
         for connection in snapshot.connections:
             if connection.connection_kind != "simple_wire":
-                raise ValueError(
-                    f"{connection.connection_id}: unsupported connection kind "
-                    f"{connection.connection_kind!r}."
-                )
-            for endpoint in (connection.source, connection.target):
+                diagnostics.append(cls._validation_diagnostic(
+                    snapshot,
+                    document_id,
+                    "connection.kind_unsupported",
+                    f"{connection.connection_id}: unsupported connection kind {connection.connection_kind!r}.",
+                    connection_id=connection.connection_id,
+                    target_kind="connection",
+                    corrective_action="Use the supported Simple Wire connection workflow.",
+                ))
+                continue
+            for side, endpoint in (("source", connection.source), ("target", connection.target)):
                 if not endpoint.is_terminal:
                     continue
+                item = None
                 if endpoint.scope == "draft":
                     item = draft_by_id.get(endpoint.object_id)
                     if item is None:
-                        raise ValueError(
-                            f"{connection.connection_id}: terminal endpoint references "
-                            f"unknown draft equipment {endpoint.object_id!r}."
-                        )
+                        diagnostics.append(cls._validation_diagnostic(
+                            snapshot,
+                            document_id,
+                            "connection.endpoint_draft_equipment_missing",
+                            f"{connection.connection_id}: terminal endpoint references unknown draft equipment {endpoint.object_id!r}.",
+                            connection_id=connection.connection_id,
+                            equipment_id=endpoint.object_id,
+                            endpoint_side=side,
+                            endpoint_scope="draft",
+                            endpoint_kind="terminal",
+                            terminal_role=endpoint.terminal_role,
+                            target_kind="connection",
+                            corrective_action="Reconnect the wire to an existing draft equipment terminal.",
+                        ))
+                        continue
                     if str(item.equipment_type).strip().lower() != endpoint.equipment_type:
-                        raise ValueError(
-                            f"{connection.connection_id}: endpoint equipment type does "
-                            "not match its canonical draft equipment."
-                        )
-                    contract = canonical_contracts[item.draft_id]
+                        diagnostics.append(cls._validation_diagnostic(
+                            snapshot,
+                            document_id,
+                            "connection.endpoint_equipment_type_mismatch",
+                            f"{connection.connection_id}: endpoint equipment type does not match its canonical draft equipment.",
+                            connection_id=connection.connection_id,
+                            equipment_id=item.draft_id,
+                            endpoint_side=side,
+                            endpoint_scope="draft",
+                            endpoint_kind="terminal",
+                            terminal_role=endpoint.terminal_role,
+                            target_kind="connection",
+                            corrective_action="Reconnect the wire to the canonical terminal for this equipment.",
+                        ))
+                        continue
+                    contract = canonical_contracts.get(item.draft_id)
                 else:
-                    contract = registry.resolve(endpoint.equipment_type or "")
+                    try:
+                        contract = registry.resolve(endpoint.equipment_type or "")
+                    except (KeyError, TypeError, ValueError) as exc:
+                        diagnostics.append(cls._validation_diagnostic(
+                            snapshot,
+                            document_id,
+                            "connection.core_terminal_contract_unavailable",
+                            f"{connection.connection_id}: cannot resolve the trusted terminal contract for {endpoint.equipment_type!r}: {exc}",
+                            connection_id=connection.connection_id,
+                            equipment_id=endpoint.object_id,
+                            endpoint_side=side,
+                            endpoint_scope="core",
+                            endpoint_kind="terminal",
+                            terminal_role=endpoint.terminal_role,
+                            target_kind="connection",
+                            corrective_action="Refresh the Core equipment reference and reconnect the wire to a valid terminal.",
+                        ))
+                        continue
 
+                if contract is None:
+                    diagnostics.append(cls._validation_diagnostic(
+                        snapshot,
+                        document_id,
+                        "connection.terminal_contract_unavailable",
+                        f"{connection.connection_id}: no canonical creation contract is available for terminal {endpoint.equipment_type}.{endpoint.terminal_role}.",
+                        connection_id=connection.connection_id,
+                        equipment_id=endpoint.object_id,
+                        endpoint_side=side,
+                        endpoint_scope=endpoint.scope,
+                        endpoint_kind="terminal",
+                        terminal_role=endpoint.terminal_role,
+                        target_kind="connection",
+                        corrective_action="Refresh the equipment contract and reconnect this wire.",
+                    ))
+                    continue
                 requirements = contract.get("terminal_requirements", ())
                 requirement = next(
-                    (record for record in requirements
-                     if record.get("terminal_name") == endpoint.terminal_role),
+                    (
+                        record for record in requirements
+                        if record.get("terminal_name") == endpoint.terminal_role
+                    ),
                     None,
                 )
                 if requirement is None:
-                    raise ValueError(
-                        f"{connection.connection_id}: terminal "
-                        f"{endpoint.equipment_type}.{endpoint.terminal_role} is not "
-                        "present in the trusted canonical creation contract."
-                    )
+                    diagnostics.append(cls._validation_diagnostic(
+                        snapshot,
+                        document_id,
+                        "connection.terminal_not_in_contract",
+                        f"{connection.connection_id}: terminal {endpoint.equipment_type}.{endpoint.terminal_role} is not present in the trusted canonical creation contract.",
+                        connection_id=connection.connection_id,
+                        equipment_id=endpoint.object_id,
+                        endpoint_side=side,
+                        endpoint_scope=endpoint.scope,
+                        endpoint_kind="terminal",
+                        terminal_role=endpoint.terminal_role,
+                        target_kind="connection",
+                        corrective_action="Choose a terminal exposed by the canonical equipment contract.",
+                    ))
+                    continue
                 allowed = set(requirement.get("allowed_connection_types", ()))
                 if not ({"electrical", "simple_wire"} & allowed):
-                    raise ValueError(
-                        f"{connection.connection_id}: terminal "
-                        f"{endpoint.equipment_type}.{endpoint.terminal_role} does not "
-                        "permit ordinary electrical Simple Wire connections; use the "
-                        "dedicated measurement/acquisition workflow where applicable."
-                    )
+                    diagnostics.append(cls._validation_diagnostic(
+                        snapshot,
+                        document_id,
+                        "connection.terminal_incompatible",
+                        f"{connection.connection_id}: terminal {endpoint.equipment_type}.{endpoint.terminal_role} does not permit ordinary electrical Simple Wire connections; use the dedicated measurement/acquisition workflow where applicable.",
+                        connection_id=connection.connection_id,
+                        equipment_id=endpoint.object_id,
+                        endpoint_side=side,
+                        endpoint_scope=endpoint.scope,
+                        endpoint_kind="terminal",
+                        terminal_role=endpoint.terminal_role,
+                        target_kind="terminal",
+                        corrective_action="Use the dedicated measurement/acquisition wiring workflow for this terminal.",
+                    ))
+        return tuple(diagnostics)
 
     def __call__(self, command, context, transaction):
         payload = command.payload
         document_id = payload.get("document_id")
         if not isinstance(document_id, str) or not document_id.strip():
-            raise ValueError("CommitNetworkCommand requires a captured document_id.")
+            raise DraftNetworkValidationError((DraftValidationDiagnostic(
+                code="draft.document_identity_missing",
+                message="CommitNetworkCommand requires a captured document_id.",
+                project_id=str(payload.get("project_id") or "") or None,
+                corrective_action="Activate the intended SLD document and retry the commit.",
+            ),))
         active_draft = self._draft_provider(document_id)
         if active_draft is None:
-            raise RuntimeError("Application DraftNetwork is not active.")
+            raise DraftNetworkValidationError((DraftValidationDiagnostic(
+                code="draft.not_active",
+                message="Application DraftNetwork is not active for the captured SLD document.",
+                document_id=document_id,
+                corrective_action="Refresh the SLD document and recreate or restore the draft.",
+            ),))
 
-        project_id = str(payload["project_id"])
-        activation_generation = int(payload["activation_generation"])
+        project_id = str(payload.get("project_id") or "")
+        try:
+            activation_generation = int(payload.get("activation_generation"))
+        except (TypeError, ValueError):
+            raise DraftNetworkValidationError((DraftValidationDiagnostic(
+                code="draft.activation_generation_missing",
+                message="CommitNetworkCommand requires a captured project activation generation.",
+                document_id=document_id,
+                project_id=project_id or active_draft.project_id,
+                activation_generation=active_draft.activation_generation,
+                draft_revision=active_draft.revision,
+                snapshot_id=active_draft.snapshot_id,
+                corrective_action="Refresh the project scope and retry the commit.",
+            ),))
         if project_id != active_draft.project_id:
-            raise ValueError("CommitNetworkCommand project_id does not match the active project.")
+            raise DraftNetworkValidationError((DraftValidationDiagnostic(
+                code="draft.project_scope_mismatch",
+                message="CommitNetworkCommand project_id does not match the active project.",
+                document_id=document_id,
+                project_id=active_draft.project_id,
+                activation_generation=active_draft.activation_generation,
+                draft_revision=active_draft.revision,
+                snapshot_id=active_draft.snapshot_id,
+                corrective_action="Reopen the intended project and refresh the draft.",
+            ),))
         if activation_generation != active_draft.activation_generation:
-            raise ValueError(
-                "CommitNetworkCommand activation_generation does not match the active project."
-            )
+            raise DraftNetworkValidationError((DraftValidationDiagnostic(
+                code="draft.activation_generation_mismatch",
+                message="CommitNetworkCommand activation_generation does not match the active project.",
+                document_id=document_id,
+                project_id=active_draft.project_id,
+                activation_generation=active_draft.activation_generation,
+                draft_revision=active_draft.revision,
+                snapshot_id=active_draft.snapshot_id,
+                corrective_action="Refresh the active project and recreate the stale draft command.",
+            ),))
 
-        draft_payload = _thaw_payload(payload["draft_network"])
-        snapshot = DraftNetwork.from_dict(
-            draft_payload,
-            project_id=project_id,
-            activation_generation=activation_generation,
-        )
+        try:
+            draft_payload = _thaw_payload(payload["draft_network"])
+            snapshot = DraftNetwork.from_dict(
+                draft_payload,
+                project_id=project_id,
+                activation_generation=activation_generation,
+                revision=active_draft.revision,
+                snapshot_id=active_draft.snapshot_id,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DraftNetworkValidationError((DraftValidationDiagnostic(
+                code="draft.payload_invalid",
+                message=f"CommitNetworkCommand draft payload is invalid: {exc}",
+                document_id=document_id,
+                project_id=active_draft.project_id,
+                activation_generation=active_draft.activation_generation,
+                draft_revision=active_draft.revision,
+                snapshot_id=active_draft.snapshot_id,
+                corrective_action="Refresh the draft snapshot before committing.",
+            ),)) from exc
         if snapshot.to_dict() != draft_payload:
-            raise ValueError("CommitNetworkCommand draft_network payload is not canonical.")
-        # The command payload may have been captured before a later draft edit.
-        # Project/generation equality alone does not prove that the payload still
-        # represents the active authoring state. Refuse stale commits before any
-        # Core mutation or draft clearing can discard newer engineer edits.
-        if snapshot.to_dict() != active_draft.to_dict():
-            raise ValueError(
-                "CommitNetworkCommand draft_network does not match "
-                "the current active DraftNetwork snapshot."
-            )
+            raise DraftNetworkValidationError((self._validation_diagnostic(
+                snapshot,
+                document_id,
+                "draft.payload_not_canonical",
+                "CommitNetworkCommand draft_network payload is not canonical.",
+                corrective_action="Refresh the draft snapshot and retry the commit.",
+            ),))
+        # Refuse a captured payload that no longer represents the active
+        # document's authoring state before any Core mutation or draft clearing.
+        # The immutable command boundary recursively freezes containers; thaw
+        # the Application-owned snapshot through the same normalization so
+        # tuple/list representation cannot create a false stale-snapshot result.
+        active_payload = _thaw_payload(active_draft.to_dict())
+        if snapshot.to_dict() != active_payload:
+            raise DraftNetworkValidationError((self._validation_diagnostic(
+                snapshot,
+                document_id,
+                "draft.snapshot_stale",
+                "CommitNetworkCommand draft_network does not match the current active DraftNetwork snapshot.",
+                corrective_action="Refresh the Properties Inspector diagnostics and commit the current draft revision.",
+            ),))
         if not snapshot.equipment and not snapshot.connections:
-            raise ValueError(
-                "DraftNetwork commit is empty; add equipment or connections before committing."
-            )
+            raise DraftNetworkValidationError((self._validation_diagnostic(
+                snapshot,
+                document_id,
+                "draft.empty",
+                "DraftNetwork commit is empty; add equipment or connections before committing.",
+                corrective_action="Place equipment or create a connection before committing the network.",
+            ),))
 
-        registry = self._creation_contract_provider() if self._creation_contract_provider is not None else None
-        if registry is None:
-            raise RuntimeError(
-                "Canonical creation contracts are not configured in the Application composition path."
-            )
-        canonical_contracts = {}
-        for item in snapshot.equipment:
-            canonical_contract = registry.resolve(item.equipment_type)
-            validate_creation_contract_metadata(
-                equipment_type=item.equipment_type,
-                command_type=item.command_type,
-                id_field=item.id_field,
-                parameter_mapping=item.parameter_mapping,
-                endpoint_mapping=item.endpoint_mapping,
-                terminal_contract=item.terminal_contract,
-                required_connection_terminals=item.required_connection_terminals,
-                parameter_contract=item.parameter_contract,
-                conditional_requirements=item.conditional_requirements,
-                canonical_contract=canonical_contract,
-                command_field_dispositions=item.command_field_dispositions,
-            )
-            canonical_contracts[item.draft_id] = canonical_contract
-
-        self._validate_connection_terminal_compatibility(
-            snapshot, canonical_contracts, registry
+        registry = (
+            self._creation_contract_provider()
+            if self._creation_contract_provider is not None else None
         )
+        if registry is None:
+            raise DraftNetworkValidationError((self._validation_diagnostic(
+                snapshot,
+                document_id,
+                "equipment.creation_contract_registry_missing",
+                "Canonical creation contracts are not configured in the Application composition path.",
+                corrective_action="Restore the canonical equipment creation-contract registry before committing.",
+            ),))
 
-        errors = snapshot.validate(getattr(context, "network", None))
-        errors += snapshot.validate_required_connections()
-        if errors:
-            raise ValueError("Draft validation failed: " + "; ".join(errors))
+        canonical_contracts = {}
+        contract_diagnostics: list[DraftValidationDiagnostic] = []
+        for item in snapshot.equipment:
+            try:
+                canonical_contract = registry.resolve(item.equipment_type)
+                validate_creation_contract_metadata(
+                    equipment_type=item.equipment_type,
+                    command_type=item.command_type,
+                    id_field=item.id_field,
+                    parameter_mapping=item.parameter_mapping,
+                    endpoint_mapping=item.endpoint_mapping,
+                    terminal_contract=item.terminal_contract,
+                    required_connection_terminals=item.required_connection_terminals,
+                    parameter_contract=item.parameter_contract,
+                    conditional_requirements=item.conditional_requirements,
+                    canonical_contract=canonical_contract,
+                    command_field_dispositions=item.command_field_dispositions,
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                contract_diagnostics.append(self._validation_diagnostic(
+                    snapshot,
+                    document_id,
+                    "equipment.creation_contract_invalid",
+                    f"{item.draft_id}: canonical creation contract validation failed: {exc}",
+                    equipment_id=item.draft_id,
+                    target_kind="equipment",
+                    corrective_action="Correct the equipment configuration or restore its canonical creation contract.",
+                ))
+                continue
+            canonical_contracts[item.draft_id] = canonical_contract
+        if contract_diagnostics:
+            raise DraftNetworkValidationError(contract_diagnostics)
 
         network = getattr(context, "network", None)
         if network is None:
-            raise RuntimeError("CommitNetworkHandler requires the canonical Core Network.")
+            raise DraftNetworkValidationError((self._validation_diagnostic(
+                snapshot,
+                document_id,
+                "core.network_unavailable",
+                "CommitNetworkHandler requires the canonical Core Network.",
+                corrective_action="Restore the active Core Network before committing the draft.",
+            ),))
 
-        # Allocate deterministic identities and detect global Core collisions
-        # before any Core mutation is permitted.
-        core_ids = {
-            item.draft_id: self._core_id_for(item)
-            for item in sorted(snapshot.equipment, key=lambda item: item.draft_id)
-        }
-        if len(set(core_ids.values())) != len(core_ids):
-            raise ValueError("Draft equipment maps to duplicate Core identities.")
+        diagnostics = list(
+            snapshot.validation_diagnostics(network, document_id=document_id)
+        )
+        diagnostics.extend(
+            snapshot.required_connection_diagnostics(document_id=document_id)
+        )
+        diagnostics.extend(
+            self._validate_connection_terminal_compatibility(
+                snapshot, canonical_contracts, registry, document_id
+            )
+        )
+        if diagnostics:
+            raise DraftNetworkValidationError(diagnostics)
 
+        # Allocate deterministic identities and detect every global Core
+        # collision before the first Core mutation is permitted.
+        core_ids: dict[str, str] = {}
+        identity_diagnostics: list[DraftValidationDiagnostic] = []
+        for item in sorted(snapshot.equipment, key=lambda value: value.draft_id):
+            try:
+                core_ids[item.draft_id] = self._core_id_for(item)
+            except (TypeError, ValueError) as exc:
+                identity_diagnostics.append(self._validation_diagnostic(
+                    snapshot,
+                    document_id,
+                    "equipment.core_identity_invalid",
+                    f"{item.draft_id}: cannot derive a canonical Core identity: {exc}",
+                    equipment_id=item.draft_id,
+                    target_kind="equipment",
+                    corrective_action="Correct the draft equipment identity before committing.",
+                ))
+        reverse_core_ids: dict[str, str] = {}
         for draft_id, core_id in core_ids.items():
+            previous = reverse_core_ids.get(core_id)
+            if previous is not None:
+                identity_diagnostics.append(self._validation_diagnostic(
+                    snapshot,
+                    document_id,
+                    "equipment.core_identity_duplicate",
+                    f"Draft equipment {draft_id!r} and {previous!r} map to duplicate Core identity {core_id!r}.",
+                    equipment_id=draft_id,
+                    target_kind="equipment",
+                    corrective_action="Resolve the duplicate draft equipment identity before committing.",
+                ))
+            else:
+                reverse_core_ids[core_id] = draft_id
             try:
                 network.get_by_identity(core_id)
             except KeyError:
                 continue
-            raise ValueError(
-                f"Core identity collision: draft equipment {draft_id!r} "
-                f"maps to existing Core identity {core_id!r}."
-            )
+            identity_diagnostics.append(self._validation_diagnostic(
+                snapshot,
+                document_id,
+                "equipment.core_identity_collision",
+                f"Core identity collision: draft equipment {draft_id!r} maps to existing Core identity {core_id!r}.",
+                equipment_id=draft_id,
+                target_kind="equipment",
+                corrective_action="Resolve the existing Core identity or assign a distinct draft equipment identity.",
+            ))
+        if identity_diagnostics:
+            raise DraftNetworkValidationError(identity_diagnostics)
 
         # Prepare every Core equipment command before the first transaction
-        # mutation. CreationCommandPreparer is the sole creation translation
-        # boundary; command construction performs the canonical required-field
-        # and payload-shape checks.
+        # mutation. A preparation failure is tied to the exact draft object.
         preparer = CreationCommandPreparer()
         prepared_commands = []
         created_elements = []
+        preparation_diagnostics: list[DraftValidationDiagnostic] = []
         for item in sorted(snapshot.equipment, key=lambda value: value.draft_id):
-            values = dict(item.engineering_data)
-            # display_name is only projected into an existing canonical name
-            # parameter mapping; it is never added as an ad-hoc intent field.
-            if "name" not in values:
-                for parameter_id, command_field in item.parameter_mapping.items():
-                    if command_field == "name":
-                        values[parameter_id] = item.display_name
-                        break
-
-            canonical_contract = canonical_contracts[item.draft_id]
-            intent = CreationCommitIntent(
-                command_type=canonical_contract["command_type"],
-                id_field=canonical_contract["id_field"],
-                object_id=core_ids[item.draft_id],
-                parameter_mapping=canonical_contract["parameter_mapping"],
-                endpoint_mapping=canonical_contract["endpoint_mapping"],
-                values=values,
-                endpoints=self._resolve_equipment_endpoints(item, core_ids, snapshot.connections),
-                position=item.placement,
-                parameter_contract=canonical_contract["parameter_contract"],
-                conditional_requirements=canonical_contract["conditional_requirements"],
-                equipment_type=canonical_contract["equipment_type"],
-            )
-            prepared = preparer.prepare(intent, canonical_contract=canonical_contract)
+            try:
+                values = dict(item.engineering_data)
+                if "name" not in values:
+                    for parameter_id, command_field in item.parameter_mapping.items():
+                        if command_field == "name":
+                            values[parameter_id] = item.display_name
+                            break
+                canonical_contract = canonical_contracts[item.draft_id]
+                endpoints = self._resolve_equipment_endpoints(
+                    item, core_ids, snapshot.connections
+                )
+                intent = CreationCommitIntent(
+                    command_type=canonical_contract["command_type"],
+                    id_field=canonical_contract["id_field"],
+                    object_id=core_ids[item.draft_id],
+                    parameter_mapping=canonical_contract["parameter_mapping"],
+                    endpoint_mapping=canonical_contract["endpoint_mapping"],
+                    values=values,
+                    endpoints=endpoints,
+                    position=item.placement,
+                    parameter_contract=canonical_contract["parameter_contract"],
+                    conditional_requirements=canonical_contract["conditional_requirements"],
+                    equipment_type=canonical_contract["equipment_type"],
+                    command_field_dispositions=canonical_contract.get("command_field_dispositions", {}),
+                )
+                prepared = preparer.prepare(intent, canonical_contract=canonical_contract)
+            except (KeyError, TypeError, ValueError) as exc:
+                preparation_diagnostics.append(self._validation_diagnostic(
+                    snapshot,
+                    document_id,
+                    "equipment.creation_preparation_failed",
+                    f"{item.draft_id}: Core creation command preparation failed: {exc}",
+                    equipment_id=item.draft_id,
+                    target_kind="equipment",
+                    corrective_action="Correct the equipment parameters and endpoint mappings before committing.",
+                ))
+                continue
             prepared_commands.append(prepared)
             x, y = item.placement if item.placement is not None else (None, None)
             created_elements.append({
@@ -496,24 +829,42 @@ class CommitNetworkHandler:
                 "y": y,
                 "presentation": dict(item.presentation),
                 "sld_node_id": f"sld-core-{core_ids[item.draft_id]}",
+                "command_field_dispositions": {
+                    field_name: dict(disposition)
+                    for field_name, disposition in canonical_contract.get(
+                        "command_field_dispositions", {}
+                    ).items()
+                },
             })
+        if preparation_diagnostics:
+            raise DraftNetworkValidationError(preparation_diagnostics)
 
-        # Prepare every Simple Wire command before the first Core mutation as
-        # well. DraftConnectivityResolver remains the sole endpoint identity
-        # translation boundary; the Simple Wire service owns command creation.
+        # Prepare every Simple Wire command before the first Core mutation.
         connection_service = SimpleWireConnectionService()
         prepared_connections = []
         committed_connections = []
+        connection_diagnostics: list[DraftValidationDiagnostic] = []
         for connection in sorted(snapshot.connections, key=lambda value: value.connection_id):
-            source = self._resolver._to_core_connection_endpoint(connection.source, core_ids)
-            target = self._resolver._to_core_connection_endpoint(connection.target, core_ids)
-            prepared_connections.append(
-                connection_service.create_command(
+            try:
+                source = self._resolver._to_core_connection_endpoint(connection.source, core_ids)
+                target = self._resolver._to_core_connection_endpoint(connection.target, core_ids)
+                prepared = connection_service.create_command(
                     connection_id=connection.connection_id,
                     source=source,
                     target=target,
                 )
-            )
+            except (KeyError, TypeError, ValueError) as exc:
+                connection_diagnostics.append(self._validation_diagnostic(
+                    snapshot,
+                    document_id,
+                    "connection.core_translation_failed",
+                    f"{connection.connection_id}: Core Simple Wire command preparation failed: {exc}",
+                    connection_id=connection.connection_id,
+                    target_kind="connection",
+                    corrective_action="Reconnect this wire to valid Core or draft endpoints and retry.",
+                ))
+                continue
+            prepared_connections.append(prepared)
             committed_connections.append({
                 "connection_id": connection.connection_id,
                 "endpoint_a": dict(source.to_mapping()),
@@ -522,11 +873,11 @@ class CommitNetworkHandler:
                 "route": dict(connection.route),
                 "layer_id": connection.layer_id,
             })
+        if connection_diagnostics:
+            raise DraftNetworkValidationError(connection_diagnostics)
 
         # Draft authoring state is a transaction participant. It is cleared
-        # for the successful commit, and the registered inverse restores the
-        # exact command snapshot if Core/SLD pre-commit validation fails or if
-        # the committed history entry is undone.
+        # only after every preflight and command preparation step succeeds.
         draft_snapshot = active_draft.to_dict()
         transaction.record_undo(
             lambda snapshot=draft_snapshot, draft=active_draft: draft.restore_snapshot(snapshot)
@@ -534,7 +885,6 @@ class CommitNetworkHandler:
 
         for prepared_command in prepared_commands:
             self._command_executor(prepared_command, transaction)
-
         for prepared_command in prepared_connections:
             self._command_executor(prepared_command, transaction)
 
@@ -546,10 +896,11 @@ class CommitNetworkHandler:
                 "connection_count": len(snapshot.connections),
             },
             metadata={
-            "created_elements": tuple(created_elements),
+                "created_elements": tuple(created_elements),
                 "committed_connections": tuple(committed_connections),
             },
         )
+
 
 
 __all__ = ["DraftCommandHandlers", "DraftConnectivityResolver", "CommitNetworkHandler"]

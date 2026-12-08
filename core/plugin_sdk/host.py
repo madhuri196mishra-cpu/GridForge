@@ -19,7 +19,13 @@ from .contracts import (
 
 @dataclass(frozen=True, slots=True)
 class EngineeringPluginContext:
-    """Immutable, UI-independent context built by the engineering host."""
+    """Frozen, UI-independent context for trusted in-process plugins.
+
+    The frozen dataclass and read-only outer mappings prevent accidental
+    rebinding; they do not make referenced objects immutable and do not
+    sandbox plugin code. The ``application`` reference is a live capability.
+    Never pass this context to untrusted third-party code.
+    """
 
     application: Any
     services: Mapping[str, Any] = field(default_factory=dict)
@@ -37,7 +43,15 @@ class EngineeringPluginContext:
 
 
 class EngineeringPluginHost:
-    """Own explicit engineering-plugin activation, rollback, and shutdown.
+    """Own explicit lifecycle for trusted in-process engineering plugins.
+
+    This host is not a security boundary. Activated Python code executes with
+    the process privileges of GridForge and can introspect or mutate any
+    reachable Python object, including the supplied Application reference.
+    Use only for reviewed/trusted plugins. Untrusted extensions require a
+    separate process and a narrow, validated IPC contract.
+
+    Lifecycle behavior: activation, rollback, and shutdown.
 
     Discovery and construction remain the responsibility of the caller. The
     host validates identity/API compatibility before invoking plugin code.

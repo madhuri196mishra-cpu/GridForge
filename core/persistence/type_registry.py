@@ -13,7 +13,7 @@ from typing import Any
 from core.model import (
     Battery, Breaker, Bus, Cable, Capacitor, CVT, CurrentTransformer,
     Disconnector, Fuse, Generator, Grid, Line, Load, Motor, PT, Reactor,
-    Relay, Shunt, Solar, Switch, SynchronousMachine, Transformer,
+    Relay, RTD, Thermocouple, Shunt, Solar, Switch, SynchronousMachine, Transformer,
 )
 
 
@@ -26,7 +26,7 @@ _MODEL_TYPES: dict[str, type[Any]] = {
     for cls in (
         Bus, Grid, Generator, SynchronousMachine, Load, Motor, Shunt,
         Capacitor, Reactor, Solar, Battery, CurrentTransformer, PT, CVT,
-        Relay, Line, Cable, Transformer, Breaker, Switch, Disconnector, Fuse,
+        Relay, Line, Cable, Transformer, Breaker, Switch, Disconnector, Fuse, RTD, Thermocouple,
     )
 }
 _MODEL_TYPES.update({"CT": CurrentTransformer, "PotentialTransformer": PT, "SyncMachine": SynchronousMachine})
@@ -59,6 +59,7 @@ _NETWORK_ADDERS: dict[type[Any], str] = {
     Solar: "add_solar", Battery: "add_battery", CurrentTransformer: "add_current_transformer", PT: "add_potential_transformer",
     CVT: "add_capacitive_voltage_transformer", Relay: "add_relay", Line: "add_line", Cable: "add_cable",
     Transformer: "add_transformer", Breaker: "add_breaker", Switch: "add_switch", Disconnector: "add_disconnector", Fuse: "add_fuse",
+    RTD: "add_rtd", Thermocouple: "add_thermocouple",
 }
 
 
