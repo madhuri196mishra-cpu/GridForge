@@ -12810,3 +12810,25 @@ Verification boundary:
 - Full #258 lifecycle acceptance remains open; this correction addresses the
   command-construction contract only.
 ======================================================================
+
+======================================================================
+GridForge V2 — Enforce canonical DraftConnection kind
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: sync/root-main-preserve-fork-work-2026-11-30
+
+Correction:
+- Aligned DraftConnection construction with authoritative root main:
+  only the canonical "simple_wire" connection kind is accepted.
+- Unsupported kinds such as line/cable/transmission_line are rejected at
+  the immutable DraftConnection boundary; Line and Cable remain equipment
+  assets, not parallel connection-kind authorities.
+- Retained whitespace/case normalization for the supported simple_wire kind.
+- Added focused source regression coverage for rejection and normalization.
+
+Verification boundary:
+- Compared the full DraftNetwork source against current root main; the
+  missing fail-closed kind validation was the identified contract difference.
+- Updated source and regression file on the PR branch and fetched them back.
+- No tests, imports, CI, runtime or GUI acceptance was executed.
+======================================================================
