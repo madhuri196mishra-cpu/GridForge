@@ -305,7 +305,11 @@ class MeasurementChannel:
         or another measurement-producing interface.
 
     source_terminal:
-        Optional source-side measurement terminal/interface.
+        Positive/reference-side physical secondary terminal.
+
+    secondary_terminal:
+        Complementary return-side terminal for a two-terminal voltage input.
+        Required for PT/CVT voltage channels; absent for other signal sources.
 
     phase:
         Phase or sequence designation.
@@ -361,6 +365,7 @@ class MeasurementChannel:
         name: str = "",
         source: Any = None,
         source_terminal: Any = None,
+        secondary_terminal: Any = None,
         phase: MeasurementPhase = MeasurementPhase.NONE,
         unit: str = "",
         nominal_value: float = 0.0,
@@ -415,6 +420,16 @@ class MeasurementChannel:
         if source_terminal is not None:
             if not isinstance(source_terminal, EndpointReference) or not source_terminal.is_terminal:
                 raise TypeError("source_terminal must be a canonical terminal EndpointReference.")
+
+        if secondary_terminal is not None:
+            if not isinstance(secondary_terminal, EndpointReference) or not secondary_terminal.is_terminal:
+                raise TypeError("secondary_terminal must be a canonical terminal EndpointReference.")
+            if source_terminal is None:
+                raise ValueError("secondary_terminal requires a source_terminal.")
+            if secondary_terminal.equipment_id != source_terminal.equipment_id or secondary_terminal.equipment_type != source_terminal.equipment_type:
+                raise ValueError("Both voltage input terminals must belong to the same source equipment.")
+            if secondary_terminal.terminal_role == source_terminal.terminal_role:
+                raise ValueError("A two-terminal voltage input requires distinct secondary terminals.")
         if source_reference is not None:
             from core.measurement.measurement_source_reference import MeasurementSourceReference
             if not isinstance(source_reference, MeasurementSourceReference):
@@ -430,8 +445,19 @@ class MeasurementChannel:
         elif source_installation_id is not None:
             raise ValueError("source_installation_id requires a physical source_reference.")
 
+        if secondary_terminal is not None:
+            if not isinstance(secondary_terminal, EndpointReference) or not secondary_terminal.is_terminal:
+                raise TypeError("secondary_terminal must be a canonical terminal EndpointReference.")
+            if source_terminal is None:
+                raise ValueError("secondary_terminal requires a source_terminal.")
+            if secondary_terminal.equipment_id != source_terminal.equipment_id or secondary_terminal.equipment_type != source_terminal.equipment_type:
+                raise ValueError("Both voltage input terminals must belong to the same source equipment.")
+            if secondary_terminal.terminal_role == source_terminal.terminal_role:
+                raise ValueError("A two-terminal voltage input requires distinct secondary terminals.")
+
         self.source = source
         self.source_terminal = source_terminal
+        self.secondary_terminal = secondary_terminal
         self.source_reference = source_reference
         self.source_installation_id = source_installation_id
         self.source_minimum = self._validate_source_bound(source_minimum, "source_minimum")
@@ -502,7 +528,7 @@ class MeasurementChannel:
     # A project-managed channel's physical source and engineering contract
     # must not be mutable through the channel object exposed to consumers.
     _CONFIGURATION_FIELDS = frozenset({
-        "id", "signal_type", "source", "source_terminal", "source_reference",
+        "id", "signal_type", "source", "source_terminal", "secondary_terminal", "source_reference",
         "source_installation_id", "source_minimum", "source_maximum", "phase", "unit",
         "nominal_value", "scale", "polarity", "stale_after", "producer_id",
     })

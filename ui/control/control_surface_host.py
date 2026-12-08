@@ -430,6 +430,37 @@ class ControlSurfaceHost(QWidget):
             # The settings widget is also used by EditorContext propagation.
             setattr(editor, "_tool_settings", tool_settings)
 
+    def validate_required_region_widgets(
+        self,
+        editor_type: str,
+        required_regions: tuple[str, ...],
+    ) -> None:
+        """Reject a production editor composition that silently mounts empty placeholders."""
+        editor_id = {
+            "sld": "sld-editor",
+            "control": "control-editor",
+            "protection": "protection-editor",
+            "study": "study-editor",
+        }.get(editor_type, editor_type)
+        editor = self._host.widget(editor_id)
+        if editor is None:
+            raise KeyError(f"Unknown editor type: {editor_type!r}")
+        missing: list[str] = []
+        for region_id in required_regions:
+            region = getattr(editor, "region_widget", lambda _id: None)(region_id)
+            widget = getattr(region, "contained_widget", None) if region is not None else None
+            # The canonical editors use a bare QWidget only as a construction
+            # fallback. Required production regions must receive real widgets
+            # from the composition root before workspace activation.
+            if widget is None or type(widget) is QWidget:
+                missing.append(str(region_id))
+        if missing:
+            raise RuntimeError(
+                f"Editor {editor_id!r} is missing required populated regions: "
+                f"{', '.join(missing)}. Inject their canonical presentation widgets "
+                "before activating the workspace."
+            )
+
     def configure_sld_document_lifecycle(
         self,
         document_manager: Any,

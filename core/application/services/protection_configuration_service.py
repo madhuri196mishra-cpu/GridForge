@@ -18,6 +18,7 @@ from core.application.errors import DomainError, ResourceError
 from core.application.results import ApplicationResult
 from core.application.transaction import Transaction
 from core.model import Branch, Bus, CurrentTransformer, EndpointReference, EquipmentType
+from core.model.endpoint_reference import is_canonical_bus_attachment_id
 from core.network.connectivity import ConnectivityResolver
 from core.network.topology_endpoint_reference import TopologyEndpointReference
 from core.network.network import Network
@@ -639,9 +640,7 @@ class ProtectionConfigurationService:
                     message="A Bus attachment measurement source must identify an authoritative Core Bus.",
                     details={"source_equipment_id": binding.source_equipment_id},
                 )
-            if source_reference.attachment_id not in {
-                f"attachment-{index}" for index in range(9)
-            }:
+            if not is_canonical_bus_attachment_id(source_reference.attachment_id):
                 raise DomainError(
                     code="PROTECTION_MEASUREMENT_BUS_ATTACHMENT_INVALID",
                     message="Bus measurement source must use a canonical Bus attachment slot.",

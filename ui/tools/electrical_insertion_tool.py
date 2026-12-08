@@ -2,7 +2,7 @@
 # GridForge V2 — Electrical Insertion Interaction Tool
 # ============================================================
 
-"""Transient UI interaction for dropping insertion-capable equipment onto a Simple Wire."""
+"""Transient UI interaction for series insertion and explicit PT/CVT shunt attachment."""
 
 from __future__ import annotations
 
@@ -10,12 +10,16 @@ import math
 from typing import Any, Mapping
 from uuid import uuid4
 
-from core.application.commands.insertion_commands import InsertEquipmentIntoConnectionCommand
+from core.application.commands.insertion_commands import (
+    AttachVoltageInstrumentShuntCommand,
+    InsertEquipmentIntoConnectionCommand,
+)
 from core.application.services.insertion_contract import INSERTION_CONTRACTS
 from ui.canvas.symbol_preview_item import SymbolPreviewItem
 from ui.styling.presentation_style import VisualState, visual_pen
 from ui.core.qt import QBrush, QGraphicsEllipseItem, QGraphicsLineItem, QLineF, QPointF, QRectF, Qt
 from .tool_base import ToolBase
+from .endpoint_identity_adapter import EndpointIdentityAdapter
 
 
 class ElectricalInsertionTool(ToolBase):
@@ -48,6 +52,16 @@ class ElectricalInsertionTool(ToolBase):
         self._target_item: Any | None = None
         self._last_resolution_ambiguous = False
         self._preview_owner = f"electrical-insertion:{uuid4().hex}"
+        self._shunt_mode = False
+        self._shunt_position: tuple[float, float] | None = None
+        self._shunt_endpoint_a: Any | None = None
+        self._shunt_endpoint_a_position: tuple[float, float] | None = None
+        self._pending_shunt_endpoint: tuple[Any, tuple[float, float]] | None = None
+        self._placement_started_this_interaction = False
+        self._shunt_hover_position: tuple[float, float] | None = None
+        self._primary_connection_arrangement: str | None = None
+        self._primary_conductor_role_a: str | None = None
+        self._primary_conductor_role_b: str | None = None
 
     @property
     def tool_id(self) -> str:
@@ -59,14 +73,25 @@ class ElectricalInsertionTool(ToolBase):
 
     def begin(self, equipment_type: str, *, equipment_id: str | None = None,
               creation_parameters: Mapping[str, Any] | None = None,
-              orientation: float = 0.0) -> None:
+              orientation: float = 0.0,
+              primary_connection_arrangement: str | None = None,
+              primary_conductor_role_a: str | None = None,
+              primary_conductor_role_b: str | None = None) -> None:
         equipment_type = str(equipment_type).strip().lower()
-        if equipment_type not in INSERTION_CONTRACTS:
+        contract = INSERTION_CONTRACTS.get(equipment_type)
+        if contract is None:
             raise ValueError(f"Equipment type {equipment_type!r} is not insertion-capable.")
+        if contract.insertion_mode not in {"SERIES", "SERIES_PRIMARY", "SHUNT_PRIMARY"}:
+            raise ValueError(f"Equipment type {equipment_type!r} has an unsupported insertion mode.")
+        self._shunt_mode = contract.insertion_mode == "SHUNT_PRIMARY"
+        self._clear_shunt_state()
         self._equipment_type = equipment_type
         self._equipment_id = equipment_id
         self._creation_parameters = dict(creation_parameters or {})
         self._orientation = float(orientation)
+        self._primary_connection_arrangement = primary_connection_arrangement
+        self._primary_conductor_role_a = primary_conductor_role_a
+        self._primary_conductor_role_b = primary_conductor_role_b
         self._clear_target()
 
     @property
@@ -74,6 +99,8 @@ class ElectricalInsertionTool(ToolBase):
         return self._last_resolution_ambiguous
 
     def insertion_target(self, event: Any) -> dict[str, Any] | None:
+        if self._shunt_mode:
+            return self._resolve_shunt_placement(event)
         return self._resolve_target(event)
 
     def on_activate(self) -> None:
@@ -81,12 +108,15 @@ class ElectricalInsertionTool(ToolBase):
 
     def on_deactivate(self) -> None:
         self._clear_target()
+        self._clear_shunt_state()
 
     def on_mouse_press(self, event: Any) -> bool:
-        """Accept an explicit insertion gesture only on a resolvable Core wire."""
+        """Accept a series-wire insertion or begin a two-endpoint PT/CVT shunt workflow."""
         self._ensure_active()
         if self._equipment_type is None:
             return False
+        if self._shunt_mode:
+            return self._on_shunt_mouse_press(event)
         target = self._resolve_target(event)
         if target is None:
             self._clear_target()
@@ -96,6 +126,8 @@ class ElectricalInsertionTool(ToolBase):
 
     def on_mouse_move(self, event: Any) -> bool:
         self._ensure_active()
+        if self._shunt_mode:
+            return self._on_shunt_mouse_move(event)
         target = self._resolve_target(event)
         if target is None:
             self._clear_target()
@@ -107,6 +139,8 @@ class ElectricalInsertionTool(ToolBase):
         self._ensure_active()
         if self._equipment_type is None:
             return False
+        if self._shunt_mode:
+            return self._on_shunt_mouse_release(event)
         # A previous hover target is visual guidance only. The release
         # position must independently resolve to one current, unambiguous
         # connection; stale hover state must never authorize topology mutation.
@@ -141,20 +175,256 @@ class ElectricalInsertionTool(ToolBase):
             return False
         equipment_id = str(result.metadata.get("equipment_id"))
         self.get_selection_manager().select_single(equipment_id)
-        self._report_feedback(f"{self._equipment_type} inserted into existing wire.")
+        self._report_feedback(self._success_feedback(equipment_id))
         self._clear_target()
         return True
 
+    def _success_feedback(self, equipment_id: str) -> str:
+        """Report the electrical meaning of a completed insertion, not just placement."""
+        if self._equipment_type == "current_transformer":
+            return (
+                f"Current Transformer {equipment_id} inserted in series (P1-P2). "
+                "Secondary terminals S1/S2 remain separate for measurement wiring."
+            )
+        if self._equipment_type == "breaker":
+            return (
+                f"Breaker {equipment_id} inserted in series; the original connection "
+                "has been replaced by two independently addressable connections."
+            )
+        if self._equipment_type == "disconnector":
+            return (
+                f"Disconnector {equipment_id} inserted in series; the original "
+                "connection has been split into two connections."
+            )
+        if self._equipment_type == "transformer":
+            return (
+                f"Transformer {equipment_id} inserted in series; verify winding "
+                "voltage bases and parameters before running a study."
+            )
+        return f"{self._equipment_type} {equipment_id} inserted into the existing connection."
+
     def on_key_press(self, event: Any) -> bool:
         if self._is_escape_event(event):
-            self._clear_target()
+            if self._shunt_mode:
+                self._clear_shunt_state()
+            else:
+                self._clear_target()
             return True
+        if self._shunt_mode:
+            key = getattr(event, "key", None)
+            if callable(key):
+                key = key()
+            if isinstance(event, dict):
+                key = event.get("key", key)
+            raw_key = getattr(key, "value", key)
+            if raw_key in (ord("R"), ord("r"), "R", "r", "Key_R") and self._shunt_position is not None:
+                self._orientation = (self._orientation + 90.0) % 360.0
+                self._show_shunt_preview(self._shunt_hover_position)
+                self._report_feedback(f"Voltage instrument orientation: {self._orientation:g}°")
+                return True
         return False
 
     def on_cancel(self) -> bool:
-        had_target = self._target is not None
+        had_target = self._target is not None or self._shunt_position is not None or self._shunt_endpoint_a is not None
         self._clear_target()
+        self._clear_shunt_state()
         return had_target
+
+
+    def _resolve_shunt_placement(self, event: Any) -> dict[str, Any] | None:
+        """Resolve a symbol placement point; no existing wire is selected or split."""
+        try:
+            snap = self.snap_system.snap(
+                self.event_position(event), allow_grid=True, allow_object=True, intent="PLACE"
+            )
+            position = getattr(snap, "position", None)
+            if position is None:
+                return None
+            return {"closest_point": self._position_tuple(position), "insertion_mode": "SHUNT_PRIMARY"}
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            return None
+
+    def _snap_shunt_endpoint(self, event: Any) -> tuple[Any, tuple[float, float]] | None:
+        try:
+            snap = self.snap_system.snap_endpoint(self.event_position(event))
+            if snap is None or getattr(snap, "position", None) is None:
+                return None
+            return EndpointIdentityAdapter.from_snap_result(snap), self._position_tuple(snap.position)
+        except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
+            self._report_feedback(f"PT/CVT primary endpoint snap rejected: {exc}")
+            return None
+
+    def _on_shunt_mouse_press(self, event: Any) -> bool:
+        if self._shunt_position is None:
+            placement = self._resolve_shunt_placement(event)
+            if placement is None:
+                self._report_feedback("Place the PT/CVT symbol at a valid SLD position.")
+                return False
+            self._shunt_position = tuple(placement["closest_point"])
+            self._placement_started_this_interaction = True
+            self._show_shunt_preview()
+            self._report_feedback("Select the first primary endpoint. PT/CVT insertion is shunt-only; the feeder will remain intact.")
+            return True
+        snapped = self._snap_shunt_endpoint(event)
+        if snapped is None:
+            return False
+        endpoint, position = snapped
+        if self._shunt_endpoint_a is not None and endpoint == self._shunt_endpoint_a:
+            self._report_feedback("The second PT/CVT primary endpoint must be distinct from the first.")
+            return False
+        self._pending_shunt_endpoint = (endpoint, position)
+        self._show_shunt_preview(position)
+        return True
+
+    def _on_shunt_mouse_move(self, event: Any) -> bool:
+        if self._shunt_position is None:
+            return False
+        self._shunt_hover_position = None
+        if self._shunt_endpoint_a is not None:
+            snapped = self._snap_shunt_endpoint(event)
+            if snapped is not None:
+                self._shunt_hover_position = snapped[1]
+        else:
+            try:
+                self._shunt_hover_position = self._position_tuple(self.event_position(event))
+            except (TypeError, ValueError):
+                self._shunt_hover_position = None
+        self._show_shunt_preview(self._shunt_hover_position)
+        return True
+
+    def _on_shunt_mouse_release(self, event: Any) -> bool:
+        if self._placement_started_this_interaction:
+            self._placement_started_this_interaction = False
+            return True
+        if self._pending_shunt_endpoint is None:
+            return False
+        endpoint, position = self._pending_shunt_endpoint
+        self._pending_shunt_endpoint = None
+        if self._shunt_endpoint_a is None:
+            self._shunt_endpoint_a = endpoint
+            self._shunt_endpoint_a_position = position
+            self._shunt_hover_position = None
+            self._show_shunt_preview()
+            self._report_feedback("First primary endpoint selected. Select the second, distinct electrical endpoint.")
+            return True
+        if endpoint == self._shunt_endpoint_a:
+            self._report_feedback("PT/CVT primary endpoints must be distinct.")
+            return False
+        return self._commit_shunt(endpoint, position)
+
+    def _show_shunt_preview(self, hover_position: tuple[float, float] | None = None) -> None:
+        if self._preview_layer is None or self._equipment_type is None or self._shunt_position is None:
+            return
+        clear_owner = getattr(self._preview_layer, "clear_owner", None)
+        if callable(clear_owner):
+            clear_owner(self._preview_owner)
+        mapping = INSERTION_CONTRACTS[self._equipment_type].terminal_mapping
+        anchors = self._terminal_anchors()
+        anchor_a = self._rotated_anchor(anchors.get(mapping[0]), self._shunt_position)
+        anchor_b = self._rotated_anchor(anchors.get(mapping[1]), self._shunt_position)
+        items = []
+        pen = visual_pen("connection", VisualState.PREVIEW, width=2.2)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        if self._shunt_endpoint_a_position is not None:
+            line = QGraphicsLineItem(QLineF(QPointF(*anchor_a), QPointF(*self._shunt_endpoint_a_position)))
+            line.setPen(pen)
+            line.setOpacity(0.72)
+            items.append(line)
+            marker_position = self._shunt_endpoint_a_position
+            radius = 3.0
+            marker = QGraphicsEllipseItem(QRectF(marker_position[0]-radius, marker_position[1]-radius, radius*2, radius*2))
+            marker_pen = visual_pen("terminal", VisualState.PREVIEW, width=1.3)
+            marker.setPen(marker_pen)
+            marker.setBrush(QBrush(marker_pen.color()))
+            items.append(marker)
+        target_b = hover_position or (self._pending_shunt_endpoint[1] if self._pending_shunt_endpoint else None)
+        if target_b is not None:
+            line = QGraphicsLineItem(QLineF(QPointF(*anchor_b), QPointF(*target_b)))
+            line.setPen(pen)
+            line.setOpacity(0.72)
+            items.append(line)
+            radius = 3.0
+            marker = QGraphicsEllipseItem(QRectF(target_b[0]-radius, target_b[1]-radius, radius*2, radius*2))
+            marker_pen = visual_pen("terminal", VisualState.PREVIEW, width=1.3)
+            marker.setPen(marker_pen)
+            marker.setBrush(QBrush(marker_pen.color()))
+            items.append(marker)
+        definition = self._symbol_definition()
+        if definition is not None:
+            items.append(SymbolPreviewItem(
+                definition, position=self._shunt_position, rotation=self._orientation,
+                terminal_names=mapping, element_type=self._equipment_type, preview_opacity=0.62,
+            ))
+        add_owned = getattr(self._preview_layer, "add_items_for_owner", None)
+        if callable(add_owned):
+            add_owned(self._preview_owner, items)
+        else:
+            add_items = getattr(self._preview_layer, "add_items", None)
+            if callable(add_items):
+                add_items(items)
+
+    def _commit_shunt(self, endpoint_b: Any, endpoint_b_position: tuple[float, float]) -> bool:
+        if self._equipment_type is None or self._shunt_position is None or self._shunt_endpoint_a is None:
+            return False
+        if not all((self._primary_connection_arrangement, self._primary_conductor_role_a, self._primary_conductor_role_b)):
+            self._report_feedback(
+                "PT/CVT insertion requires an explicit primary arrangement and conductor roles. "
+                "Configure phase-to-phase or phase-to-neutral with endpoint conductor roles before insertion."
+            )
+            return False
+        mapping = INSERTION_CONTRACTS[self._equipment_type].terminal_mapping
+        anchors = self._terminal_anchors()
+        missing = tuple(role for role in mapping if role not in anchors)
+        if missing:
+            self._report_feedback("PT/CVT symbol definition is missing primary terminal anchors: " + ", ".join(missing))
+            return False
+        try:
+            layer_id = "default"
+            getter = getattr(self.controller, "get_sld_controller", None)
+            layer_controller = getter() if callable(getter) else self.controller
+            active_layer = getattr(layer_controller, "active_layer_id", None)
+            if callable(active_layer):
+                active_layer = active_layer()
+            if isinstance(active_layer, str) and active_layer.strip():
+                layer_id = active_layer.strip()
+            command = AttachVoltageInstrumentShuntCommand(
+                equipment_type=self._equipment_type,
+                primary_endpoint_a=self._shunt_endpoint_a,
+                primary_endpoint_b=endpoint_b,
+                insertion_position=self._shunt_position,
+                orientation=self._orientation,
+                creation_parameters=self._creation_parameters,
+                equipment_id=self._equipment_id,
+                layer_id=layer_id,
+                primary_connection_arrangement=self._primary_connection_arrangement,
+                primary_conductor_role_a=self._primary_conductor_role_a,
+                primary_conductor_role_b=self._primary_conductor_role_b,
+            )
+            result = self.execute_command(command)
+            if not getattr(result, "success", False):
+                self._report_feedback(getattr(result, "message", "PT/CVT shunt attachment failed."))
+                self._show_shunt_preview(endpoint_b_position)
+                return False
+            equipment_id = str(result.metadata.get("equipment_id"))
+            self.get_selection_manager().select_single(equipment_id)
+            self._report_feedback(f"{self._equipment_type} attached in shunt across two explicit endpoints.")
+            self._clear_shunt_state()
+            return True
+        except (KeyError, TypeError, ValueError, RuntimeError) as exc:
+            self._report_feedback(f"PT/CVT shunt attachment rejected: {exc}")
+            return False
+
+    def _clear_shunt_state(self) -> None:
+        self._shunt_position = None
+        self._shunt_endpoint_a = None
+        self._shunt_endpoint_a_position = None
+        self._pending_shunt_endpoint = None
+        self._placement_started_this_interaction = False
+        self._shunt_hover_position = None
+        if self._preview_layer is not None:
+            clear_owner = getattr(self._preview_layer, "clear_owner", None)
+            if callable(clear_owner):
+                clear_owner(self._preview_owner)
 
     def _resolve_target(self, event: Any) -> dict[str, Any] | None:
         self._last_resolution_ambiguous = False

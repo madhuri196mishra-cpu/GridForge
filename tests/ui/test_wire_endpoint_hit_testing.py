@@ -114,14 +114,14 @@ def test_non_wire_snap_keeps_endpoint_tolerance_contract(monkeypatch):
         ({"position": QPointF(0, 0), "object_id": "CB-001", "terminal_id": "CB-001:line", "terminal_name": "line"},),
         (-10, -10, 10, 10),
     )
-    system = _system(monkeypatch, _EquipmentCandidate, equipment)
+    system = _system(monkeypatch, equipment)
 
     result = system.snap(QPointF(8, 8), allow_grid=False, allow_object=True, intent=SnapIntent.PLACE)
 
     assert result.snap_type is SnapType.NONE
 
 
-def test_clicked_device_shape_takes_precedence_over_nearby_bus_anchor(monkeypatch):
+def test_nearest_bus_attachment_wins_over_overlapping_breaker_shape(monkeypatch):
     scene = _Scene()
     bus = _BusCandidate(
         "BUS-001",
@@ -144,8 +144,8 @@ def test_clicked_device_shape_takes_precedence_over_nearby_bus_anchor(monkeypatc
     result = system.snap(QPointF(55, 2), allow_grid=False, allow_object=True, intent=SnapIntent.WIRE_TARGET)
 
     assert result.snap_type is SnapType.OBJECT
-    assert result.object_id == "CB-001"
-    assert result.terminal_name == "line"
+    assert result.object_id == "BUS-001"
+    assert result.attachment_id == "attachment-0"
 
 
 def test_bus_attachment_midpoint_uses_stable_declared_order(monkeypatch):

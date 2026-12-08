@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 
-from ui.core.qt import QEvent, QLabel, QHBoxLayout, QSplitter, QToolButton, QVBoxLayout, QWidget, Qt, Signal
+from ui.core.qt import QAction, QComboBox, QEvent, QLabel, QHBoxLayout, QSettings, QSplitter, QToolButton, QVBoxLayout, QWidget, Qt, Signal
 from ui.editors.common.editor_host import EditorRegionFrame
 from ui.editors.common.tool_shelf import ToolShelf, ToolSettingsPanel
 from ui.tools.tool_definition import ToolDefinition, contextual_tool_definitions
@@ -54,6 +54,88 @@ class SLDEditor(QWidget):
         title.setObjectName("GridForgeSLDTitle")
         header_layout.addWidget(title)
         header_layout.addStretch(1)
+
+
+        self._canvas_surface = canvas
+        # These are user-level presentation preferences, deliberately kept
+        # outside project data, Application revisions and Core engineering state.
+        self._canvas_preferences = QSettings("GridForge", "GridForge")
+        self._canvas_preferences_composition = None
+        self._canvas_controls: dict[str, QToolButton] = {}
+        self._snap_tolerance_combo = QComboBox(header)
+        self._snap_tolerance_combo.setObjectName("SLDSnapTolerance")
+        self._snap_tolerance_combo.setAccessibleName("Electrical snap sensitivity")
+        self._snap_tolerance_combo.setToolTip("Electrical endpoint/object snap radius in scene units.")
+        for value in (5.0, 10.0, 15.0, 20.0):
+            self._snap_tolerance_combo.addItem(f"Snap {value:g}", value)
+        self._snap_tolerance_combo.currentIndexChanged.connect(self._set_snap_tolerance)
+        header_layout.addWidget(self._snap_tolerance_combo)
+
+        self._endpoint_snap_radius_combo = QComboBox(header)
+        self._endpoint_snap_radius_combo.setObjectName("SLDEndpointSnapRadius")
+        self._endpoint_snap_radius_combo.setAccessibleName("Electrical endpoint snap radius")
+        self._endpoint_snap_radius_combo.setToolTip(
+            "Wire terminal and bus attachment acquisition radius in device-independent pixels (DIP)."
+        )
+        for value in (5.0, 8.0, 10.0, 12.0, 16.0):
+            self._endpoint_snap_radius_combo.addItem(f"Endpoint {value:g} DIP", value)
+        self._endpoint_snap_radius_combo.currentIndexChanged.connect(
+            self._set_endpoint_snap_radius
+        )
+        header_layout.addWidget(self._endpoint_snap_radius_combo)
+
+        self._terminal_visibility_combo = QComboBox(header)
+        self._terminal_visibility_combo.setObjectName("SLDTerminalVisibility")
+        self._terminal_visibility_combo.setAccessibleName("Terminal marker visibility")
+        self._terminal_visibility_combo.setToolTip(
+            "Show electrical terminal markers always, on equipment hover, or hide idle markers. "
+            "Wire source/target feedback and selected terminals remain visible."
+        )
+        for label, value in (
+            ("Terminals: Always", "always"),
+            ("Terminals: On Hover", "on_hover"),
+            ("Terminals: Hidden", "hidden"),
+            ("Terminals: Auto (Zoom)", "auto"),
+        ):
+            self._terminal_visibility_combo.addItem(label, value)
+        self._terminal_visibility_combo.currentIndexChanged.connect(
+            self._set_terminal_visibility_mode
+        )
+        header_layout.addWidget(self._terminal_visibility_combo)
+        for key, label, tooltip, shortcut in (
+            ("grid_visible", "Grid", "Show/hide the background grid; grid snapping is independent.", "G"),
+            ("grid_snap", "Grid Snap", "Enable/disable snapping to grid coordinates.", "Ctrl+G"),
+            ("object_snap", "Object Snap", "Enable/disable equipment terminal and bus attachment snapping.", "O"),
+        ):
+            button = QToolButton(header)
+            button.setText(label)
+            button.setObjectName(f"SLDControl_{key}")
+            button.setAccessibleName(label)
+            button.setToolTip(f"{tooltip} Shortcut: {shortcut}")
+            button.setCheckable(True)
+            button.setAutoRaise(True)
+            button.clicked.connect(lambda checked, control=key: self._set_canvas_control(control, checked))
+            self._canvas_controls[key] = button
+            header_layout.addWidget(button)
+
+        # WidgetWithChildrenShortcut keeps these controls usable while focus is
+        # inside the canvas, tool shelf, or sensitivity selector. All paths call
+        # the same settings mutation method as the visible toggle buttons.
+        self._canvas_control_actions: dict[str, QAction] = {}
+        for key, label, shortcut in (
+            ("grid_visible", "Toggle grid visibility", "G"),
+            ("grid_snap", "Toggle grid snapping", "Ctrl+G"),
+            ("object_snap", "Toggle object/terminal snapping", "O"),
+        ):
+            action = QAction(label, self)
+            action.setObjectName(f"SLDShortcut_{key}")
+            action.setShortcut(shortcut)
+            action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            action.triggered.connect(
+                lambda _checked=False, control=key: self._toggle_canvas_control(control)
+            )
+            self.addAction(action)
+            self._canvas_control_actions[key] = action
 
         self._panel_buttons: dict[str, QToolButton] = {}
         for region_id, label in (
@@ -235,10 +317,12 @@ class SLDEditor(QWidget):
         self._presentation_maximized = False
         self._maximize_callback = None
 
-        # Defaults: only the engineering surface, compact tool shelf and status
-        # remain permanently visible. Secondary regions are contextual.
-        for region_id in ("explorer", "sidebar", "diagnostics", "tool_settings"):
-            self.set_region_visible(region_id, False, user=False)
+        # The first-run SLD workspace must expose the real engineering
+        # navigation, Properties and Messages panels. Tool Settings remains
+        # contextual until the active tool contributes editable settings.
+        for region_id in ("explorer", "sidebar", "diagnostics"):
+            self.set_region_visible(region_id, True, user=False)
+        self.set_region_visible("tool_settings", False, user=False)
 
     def deactivate_workspace(self) -> None:
         """Release transient editor focus without clearing the mounted project canvas.
@@ -257,6 +341,8 @@ class SLDEditor(QWidget):
         clear = getattr(canvas_surface, "clear_project_state", None)
         if callable(clear):
             clear()
+        self._refresh_canvas_controls()
+        self._refresh_canvas_status()
 
     def dispose_editor(self) -> None:
         """Permanently dispose the canvas aggregate owned by this editor."""
@@ -269,9 +355,13 @@ class SLDEditor(QWidget):
     def set_document_lifecycle(self, document_manager: object, *, activate, new_document, close_document) -> None:
         """Bind the tab strip to the canonical document lifecycle."""
         self._document_tabs.bind(document_manager, activate=activate, new_document=new_document, close_document=close_document)
+        self._refresh_canvas_controls()
+        self._refresh_canvas_status()
 
     def refresh_document_tabs(self) -> None:
         self._document_tabs.refresh()
+        self._refresh_canvas_controls()
+        self._refresh_canvas_status()
 
     def set_maximize_callback(self, callback) -> None:
         if callback is not None and not callable(callback):
@@ -574,6 +664,237 @@ class SLDEditor(QWidget):
         if callable(self._maximize_callback):
             self._maximize_callback(maximized)
 
+
+    def _canvas_composition(self):
+        """Return the active canvas aggregate; do not create a second settings owner."""
+        return getattr(self._canvas_surface, "_composition", None)
+
+    def _read_canvas_bool_preference(self, key: str, default: bool) -> bool:
+        value = self._canvas_preferences.value(f"sld/canvas/{key}", default)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)) and value in (0, 1):
+            return bool(value)
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"true", "1", "yes", "on"}:
+                return True
+            if normalized in {"false", "0", "no", "off"}:
+                return False
+        return bool(default)
+
+    def _read_canvas_float_preference(self, key: str, default: float) -> float:
+        value = self._canvas_preferences.value(f"sld/canvas/{key}", default)
+        try:
+            return float(value)
+        except (TypeError, ValueError, OverflowError):
+            return float(default)
+
+    def _apply_saved_canvas_preferences(self, composition) -> None:
+        """Apply user preferences once to each newly composed SLD canvas."""
+        if self._canvas_preferences_composition is composition:
+            return
+        self._canvas_preferences_composition = composition
+        grid = composition.grid_system
+        snap = composition.snap_system
+        grid.set_visible(self._read_canvas_bool_preference("grid_visible", grid.visible))
+        snap.set_grid_enabled(self._read_canvas_bool_preference("grid_snap", snap.grid_enabled))
+        snap.set_object_enabled(self._read_canvas_bool_preference("object_snap", snap.object_enabled))
+        tolerance = self._read_canvas_float_preference("snap_tolerance", snap.tolerance)
+        try:
+            snap.set_tolerance(tolerance)
+        except (TypeError, ValueError, OverflowError):
+            # Invalid/obsolete local preference data must not prevent the SLD
+            # editor from opening; retain the composition's validated default.
+            pass
+        input_adapter = getattr(composition.interaction_manager, "input_adapter", None)
+        set_endpoint_radius = getattr(input_adapter, "set_endpoint_snap_radius_dip", None)
+        if callable(set_endpoint_radius):
+            endpoint_radius = self._read_canvas_float_preference(
+                "endpoint_snap_radius_dip", 10.0
+            )
+            try:
+                set_endpoint_radius(endpoint_radius)
+            except (TypeError, ValueError, OverflowError):
+                # Ignore invalid local preferences and retain the adapter default.
+                pass
+        terminal_mode = str(
+            self._canvas_preferences.value("sld/canvas/terminal_visibility", "on_hover")
+        ).strip().lower()
+        if terminal_mode not in {"always", "on_hover", "hidden", "auto"}:
+            terminal_mode = "on_hover"
+        self._apply_terminal_visibility_to_scene(composition, terminal_mode)
+        composition.scene.update()
+
+    def _apply_terminal_visibility_to_scene(self, composition, mode: str) -> None:
+        """Apply a user-level presentation preference to current and future SLD symbols."""
+        scene = composition.scene
+        scene.setProperty("gridforge_terminal_visibility_mode", mode)
+        navigation = getattr(self._canvas_surface, "navigation_controller", None)
+        zoom_level = navigation.get_zoom_level() if navigation is not None else 1.0
+        scene.setProperty("gridforge_terminal_zoom_level", float(zoom_level))
+        for item in scene.items():
+            setter = getattr(item, "set_terminal_visibility_mode", None)
+            if callable(setter):
+                setter(mode)
+
+    def _set_terminal_visibility_mode(self, index: int) -> None:
+        if index < 0:
+            return
+        mode = str(self._terminal_visibility_combo.itemData(index))
+        if mode not in {"always", "on_hover", "hidden", "auto"}:
+            return
+        composition = self._canvas_composition()
+        if composition is None:
+            self._refresh_canvas_controls()
+            return
+        self._apply_terminal_visibility_to_scene(composition, mode)
+        self._persist_canvas_preference("terminal_visibility", mode)
+        composition.scene.update()
+        self._refresh_canvas_status()
+
+    def _persist_canvas_preference(self, key: str, value: object) -> None:
+        self._canvas_preferences.setValue(f"sld/canvas/{key}", value)
+
+    def _refresh_canvas_controls(self) -> None:
+        composition = self._canvas_composition()
+        snap = getattr(composition, "snap_system", None)
+        grid = getattr(composition, "grid_system", None)
+        if snap is None or grid is None:
+            for button in self._canvas_controls.values():
+                button.setEnabled(False)
+            self._snap_tolerance_combo.setEnabled(False)
+            self._endpoint_snap_radius_combo.setEnabled(False)
+            self._terminal_visibility_combo.setEnabled(False)
+            return
+        self._apply_saved_canvas_preferences(composition)
+        values = {"grid_visible": bool(grid.visible), "grid_snap": bool(snap.grid_enabled), "object_snap": bool(snap.object_enabled)}
+        for key, value in values.items():
+            button = self._canvas_controls[key]
+            button.blockSignals(True)
+            button.setChecked(value)
+            button.blockSignals(False)
+            button.setEnabled(True)
+        self._snap_tolerance_combo.setEnabled(True)
+        tolerance = float(snap.tolerance)
+        index = self._snap_tolerance_combo.findData(tolerance)
+        previous_blocked = self._snap_tolerance_combo.blockSignals(True)
+        if index < 0:
+            self._snap_tolerance_combo.addItem(f"Snap {tolerance:g}", tolerance)
+            index = self._snap_tolerance_combo.findData(tolerance)
+        self._snap_tolerance_combo.setCurrentIndex(index)
+        self._snap_tolerance_combo.blockSignals(previous_blocked)
+
+        input_adapter = getattr(composition.interaction_manager, "input_adapter", None)
+        radius = getattr(input_adapter, "endpoint_snap_radius_dip", None)
+        self._endpoint_snap_radius_combo.setEnabled(radius is not None)
+        if radius is not None:
+            radius = float(radius)
+            radius_index = self._endpoint_snap_radius_combo.findData(radius)
+            radius_blocked = self._endpoint_snap_radius_combo.blockSignals(True)
+            if radius_index < 0:
+                self._endpoint_snap_radius_combo.addItem(
+                    f"Endpoint {radius:g} DIP", radius
+                )
+                radius_index = self._endpoint_snap_radius_combo.findData(radius)
+            self._endpoint_snap_radius_combo.setCurrentIndex(radius_index)
+            self._endpoint_snap_radius_combo.blockSignals(radius_blocked)
+
+        terminal_mode = str(
+            self._canvas_preferences.value("sld/canvas/terminal_visibility", "on_hover")
+        ).strip().lower()
+        if terminal_mode not in {"always", "on_hover", "hidden", "auto"}:
+            terminal_mode = "on_hover"
+        terminal_index = self._terminal_visibility_combo.findData(terminal_mode)
+        terminal_blocked = self._terminal_visibility_combo.blockSignals(True)
+        self._terminal_visibility_combo.setCurrentIndex(terminal_index)
+        self._terminal_visibility_combo.blockSignals(terminal_blocked)
+        self._terminal_visibility_combo.setEnabled(True)
+
+    def _toggle_canvas_control(self, control: str) -> None:
+        button = self._canvas_controls[control]
+        if button.isEnabled():
+            self._set_canvas_control(control, not button.isChecked())
+
+    def _set_canvas_control(self, control: str, enabled: bool) -> None:
+        composition = self._canvas_composition()
+        if control not in self._canvas_controls:
+            raise ValueError(f"Unsupported SLD canvas control: {control!r}")
+        button = self._canvas_controls[control]
+        previous_blocked = button.blockSignals(True)
+        button.setChecked(bool(enabled))
+        button.blockSignals(previous_blocked)
+        if composition is None:
+            self._refresh_canvas_controls()
+            return
+        if control == "grid_visible":
+            composition.grid_system.set_visible(bool(enabled))
+            composition.scene.update()
+        elif control == "grid_snap":
+            composition.snap_system.set_grid_enabled(bool(enabled))
+        elif control == "object_snap":
+            composition.snap_system.set_object_enabled(bool(enabled))
+        else:
+            raise ValueError(f"Unsupported SLD canvas control: {control!r}")
+        self._persist_canvas_preference(control, bool(enabled))
+        self._refresh_canvas_controls()
+        self._refresh_canvas_status()
+
+    def _set_snap_tolerance(self, index: int) -> None:
+        if index < 0:
+            return
+        composition = self._canvas_composition()
+        if composition is None:
+            self._refresh_canvas_controls()
+            return
+        tolerance = float(self._snap_tolerance_combo.itemData(index))
+        composition.snap_system.set_tolerance(tolerance)
+        self._persist_canvas_preference("snap_tolerance", tolerance)
+        self._refresh_canvas_controls()
+        self._refresh_canvas_status()
+
+    def _set_endpoint_snap_radius(self, index: int) -> None:
+        if index < 0:
+            return
+        composition = self._canvas_composition()
+        input_adapter = getattr(
+            getattr(composition, "interaction_manager", None),
+            "input_adapter",
+            None,
+        )
+        setter = getattr(input_adapter, "set_endpoint_snap_radius_dip", None)
+        if not callable(setter):
+            self._refresh_canvas_controls()
+            return
+        radius = float(self._endpoint_snap_radius_combo.itemData(index))
+        setter(radius)
+        self._persist_canvas_preference("endpoint_snap_radius_dip", radius)
+        self._refresh_canvas_controls()
+        self._refresh_canvas_status()
+
+    def _refresh_canvas_status(self) -> None:
+        composition = self._canvas_composition()
+        snap = getattr(composition, "snap_system", None)
+        grid = getattr(composition, "grid_system", None)
+        selected = getattr(getattr(self._editor_context, "engineering", None), "selected_ids", ()) or ()
+        if snap is None or grid is None:
+            self._status_label.setText("SLD | Canvas settings unavailable")
+            return
+        input_adapter = getattr(composition.interaction_manager, "input_adapter", None)
+        endpoint_radius = getattr(input_adapter, "endpoint_snap_radius_dip", None)
+        endpoint_status = (
+            f" | Endpoint Snap {float(endpoint_radius):g} DIP"
+            if endpoint_radius is not None else ""
+        )
+        self._status_label.setText(
+            f"SLD | Grid Snap {'ON' if snap.grid_enabled else 'OFF'} | "
+            f"Object Snap {'ON' if snap.object_enabled else 'OFF'} | "
+            f"Grid {'ON' if grid.visible else 'OFF'} | "
+            f"Scene Tolerance {snap.tolerance:g}{endpoint_status} | "
+            f"Terminals: {self._terminal_visibility_combo.currentData() or 'on_hover'} | "
+            f"Selected: {len(selected)}"
+        )
+
     def set_editor_context(self, context: object | None) -> None:
         self._editor_context = context
         setter = getattr(self._tool_shelf, "refresh_runtime_state", None)
@@ -588,13 +909,8 @@ class SLDEditor(QWidget):
         has_tool_settings = bool(tool_settings is not None and getattr(tool_settings, "values", {}))
         self.set_region_visible("tool_settings", has_tool_settings, user=False)
         self.update_contextual_regions()
-        selected = getattr(getattr(context, "engineering", None), "selected_ids", ()) or ()
-        snap = getattr(getattr(context, "engineering", None), "snap_enabled", True)
-        grid = getattr(getattr(context, "engineering", None), "grid_visible", True)
-        self._status_label.setText(
-            f"SLD | {active or 'Select'} | Snap {'ON' if snap else 'OFF'} | "
-            f"Grid {'ON' if grid else 'OFF'} | Selected: {len(selected)}"
-        )
+        self._refresh_canvas_controls()
+        self._refresh_canvas_status()
 
 
 __all__ = ["SLDEditor", "ToolDefinition"]

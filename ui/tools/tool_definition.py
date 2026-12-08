@@ -34,6 +34,7 @@ GENERIC_TOOL_GLYPHS: Mapping[str, str] = {
     "timer.ton": "TON", "timer.tof": "TOF", "timer.tp": "TP",
     "latch": "L", "and": "&", "or": "≥1", "not": "¬", "xor": "⊕",
     "logic.interlock": "LI", "control.interlock": "CI",
+    "comparator.undervoltage": "U<",
     "signal.connect": "SC", "signal.disconnect": "SD",
     "action_binding": "AB", "component.move": "CM", "component.remove": "CR",
 }

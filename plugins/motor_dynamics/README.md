@@ -60,7 +60,7 @@ The UI does not directly create authoritative Core topology. The motor graphics 
 
 ### Electrical model
 
-A motor has one terminal with the canonical terminal role `terminal`. Its connection is represented as a `DraftConnection` of kind `simple_wire` between that motor terminal and a Bus attachment endpoint. The attachment identity is currently validated against the canonical form `attachment-0` through `attachment-8`.
+A motor has one terminal with the canonical terminal role `terminal`. Its connection is represented as a `DraftConnection` of kind `simple_wire` between that motor terminal and a Bus attachment endpoint. The attachment identity uses the canonical non-negative decimal form `attachment-N`; the valid index range is determined by the Bus presentation's available attachment points.
 
 The motor connection workflow deliberately does **not**:
 

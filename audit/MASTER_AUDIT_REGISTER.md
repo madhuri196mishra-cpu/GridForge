@@ -1,13 +1,13 @@
 | GF-MASTER-0037 | Batch 1A semantic-event provenance; historical Application mutation findings | Application | Command/transaction/history | Application mutation, transaction, SLD reconciliation, undo/redo and semantic-event ordering | CRITICAL | **STATICALLY VERIFIED — CLOSED** | Creation and update pre-commit reconciliation consume authoritative transaction-visible Core objects from ApplicationResult.value; CommandManager remains the sole command/transaction/history boundary; semantic publication remains post-commit | Prevents active-transaction SLD reconciliation from treating ReadModels as authoritative mutation state | One Command → one Transaction → Core + SLD pre-commit reconciliation → commit → history → semantic event → read projection | Yes |
 
 **Purpose:** lossless audit-register consolidation; no production remediation.
-**Current effective authority (reconciled 2026-10-10):**
-- Implementation and active audit/register target: `madhuri196mishra-cpu/GridForge:main`
-- `SubhenduMishra29/GridForge` is a reference/audit repository only when explicitly designated for a given historical cycle.
-- Historical/provenance only: `pandaraseswari03-collab/GridForge`
+**Current effective authority (reconciled 2026-12-05):**
+- Implementation and active audit/register target: `SubhenduMishra29/GridForge:main`.
+- Corrections, reconciled PRs, issue closure and current functional acceptance evidence must target this repository's `main`.
+- `madhuri196mishra-cpu/GridForge` and `pandaraseswari03-collab/GridForge` are historical/parallel provenance repositories; their commits are not authoritative unless a specific task explicitly designates them as a source for reconciliation.
 
-Historical dated entries below may name `pandaraseswari03-collab/GridForge`; those references are retained for chronology/provenance and are not current authority.
-**Repository provenance:** historical register entries may reference other repositories; those references are provenance only. Current implementation and active audit/register target for this correction cycle is `madhuri196mishra-cpu/GridForge:main`. `SubhenduMishra29/GridForge` is a reference/audit repository only when explicitly designated for a historical cycle; `pandaraseswari03-collab/GridForge` is historical/provenance only.
+Historical dated entries below retain the repository names and authority declarations that applied to their respective audit cycles. Those statements are provenance, not current routing instructions.
+**Repository provenance:** historical register entries may reference parallel repositories. Preserve those references for chronology, but reconcile any proposed correction into `SubhenduMishra29/GridForge:main` before claiming current implementation, issue closure or PR completion.
 **Repository-evidence note:** historical repository identities remain only in historical evidence; they are not active canonical metadata.
 **Active branch:** `main`
 **Branch baseline:** `main` — current canonical repository authority

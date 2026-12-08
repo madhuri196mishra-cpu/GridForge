@@ -171,6 +171,35 @@ class TemperatureAcquisitionService:
             raise TypeError("measurement_channel_service must expose require().")
         self._channels = measurement_channel_service
 
+    def prepare_registered_rtd(
+        self, *, registry: Any, profile_id: str, sensor: RTD,
+        resistance_ohm: float, quality: MeasurementQuality = MeasurementQuality.GOOD,
+    ) -> PreparedTemperatureSample:
+        """Prepare an RTD sample using the active project's validated profile."""
+        profile = registry.require(profile_id)
+        if profile.profile_kind != "RTD" or not isinstance(profile.configuration, RTDAcquisitionConfiguration):
+            raise TypeError("Selected acquisition profile is not a typed RTD profile.")
+        return self.prepare_rtd(
+            channel_id=profile.channel_id, sensor=sensor,
+            configuration=profile.configuration, resistance_ohm=resistance_ohm,
+            quality=quality,
+        )
+
+    def prepare_registered_thermocouple(
+        self, *, registry: Any, profile_id: str, sensor: Thermocouple,
+        measured_emf_mv: float, cold_junction_temperature_c: float,
+        quality: MeasurementQuality = MeasurementQuality.GOOD,
+    ) -> PreparedTemperatureSample:
+        """Prepare a thermocouple sample using the active project's validated profile."""
+        profile = registry.require(profile_id)
+        if profile.profile_kind != "THERMOCOUPLE" or not isinstance(profile.configuration, ThermocoupleAcquisitionConfiguration):
+            raise TypeError("Selected acquisition profile is not a typed THERMOCOUPLE profile.")
+        return self.prepare_thermocouple(
+            channel_id=profile.channel_id, sensor=sensor,
+            configuration=profile.configuration, measured_emf_mv=measured_emf_mv,
+            cold_junction_temperature_c=cold_junction_temperature_c, quality=quality,
+        )
+
     def prepare_rtd(
         self, *, channel_id: str, sensor: RTD, configuration: RTDAcquisitionConfiguration,
         resistance_ohm: float, quality: MeasurementQuality = MeasurementQuality.GOOD,

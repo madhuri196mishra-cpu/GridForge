@@ -340,12 +340,10 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
             self._in_progress_study_ids.add(key)
         else:
             self._in_progress_study_ids.discard(key)
-        self.refresh()
 
     def clear_in_progress(self) -> None:
-        """Clear execution markers when the project is closed or replaced."""
+        """Clear execution markers; the owning workspace performs one refresh."""
         self._in_progress_study_ids.clear()
-        self.refresh()
 
     def refresh(self) -> None:
         self._table.setRowCount(0)

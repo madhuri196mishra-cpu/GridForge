@@ -39,12 +39,12 @@ INSERTION_CONTRACTS = {
     ),
     "potential_transformer": InsertionContract(
         equipment_type="potential_transformer",
-        insertion_mode="SERIES_PRIMARY",
+        insertion_mode="SHUNT_PRIMARY",
         terminal_mapping=("primary_a", "primary_b"),
     ),
     "cvt": InsertionContract(
         equipment_type="cvt",
-        insertion_mode="SERIES_PRIMARY",
+        insertion_mode="SHUNT_PRIMARY",
         terminal_mapping=("H1", "H2"),
     ),
 }

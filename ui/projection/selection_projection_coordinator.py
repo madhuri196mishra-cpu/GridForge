@@ -449,11 +449,24 @@ class SelectionProjectionCoordinator:
         if self.application is None or len(selected_ids) != 1:
             self.clear_projection()
             return
+        selected_identity = selected_ids[0]
+        if isinstance(selected_identity, tuple) and all(
+            isinstance(value, str) and value.strip() for value in selected_identity
+        ):
+            if len(selected_identity) == 2:
+                self._project_equipment_terminal(selected_identity)
+            elif len(selected_identity) == 3 and selected_identity[1] == "DRAFT_TERMINAL":
+                self._project_draft_terminal(selected_identity[0], selected_identity[2])
+            elif len(selected_identity) == 3 and selected_identity[1] == "DRAFT_BUS_ATTACHMENT":
+                self._project_draft_bus_attachment(selected_identity[0], selected_identity[2])
+            else:
+                self.clear_projection()
+            return
         reader = getattr(self.application, "read_instrumentation_wiring", None)
         if not callable(reader):
             self.clear_projection()
             return
-        selected_id = str(selected_ids[0])
+        selected_id = str(selected_identity)
         try:
             inventory = reader()
         except (KeyError, RuntimeError, TypeError, ValueError):
@@ -529,6 +542,183 @@ class SelectionProjectionCoordinator:
             ))
             return
         self.clear_projection()
+
+    def _project_equipment_terminal(self, identity: tuple[str, str]) -> None:
+        """Inspect one electrical equipment terminal through Application read models."""
+        if self.application is None:
+            self.clear_projection()
+            return
+        equipment_id, terminal_role = identity
+        try:
+            network = self.application.read_network()
+            owners = tuple(
+                item for item in getattr(network, "elements", ())
+                if str(getattr(item, "object_id", "")) == equipment_id
+            )
+            if len(owners) != 1:
+                self._clear_stale_equipment_terminal_selection(identity)
+                return
+            element_type = str(getattr(owners[0], "element_type", "")).strip()
+            if not element_type:
+                self._clear_stale_equipment_terminal_selection(identity)
+                return
+            element = self.application.read_element(element_type, equipment_id)
+        except (KeyError, RuntimeError, TypeError, ValueError):
+            # A failed read is not proof that the selected identity is stale.
+            self.clear_projection()
+            return
+        if element is None or str(getattr(element, "object_id", "")) != equipment_id:
+            self._clear_stale_equipment_terminal_selection(identity)
+            return
+        attributes = getattr(element, "attributes", {})
+        terminal_inventory = attributes.get("terminal_inventory", ()) if hasattr(attributes, "get") else ()
+        matches = tuple(
+            item for item in terminal_inventory
+            if isinstance(item, Mapping)
+            and str(item.get("terminal_role", "")) == terminal_role
+        )
+        if len(matches) != 1:
+            self._clear_stale_equipment_terminal_selection(identity)
+            return
+        terminal = matches[0]
+        owner_name = getattr(element, "labels", {}).get("name") or equipment_id
+        terminal_id = str(terminal.get("terminal_id", ""))
+        if not terminal_id:
+            self._clear_stale_equipment_terminal_selection(identity)
+            return
+        terminal_attributes = {
+            "equipment_id": equipment_id,
+            "equipment_type": str(getattr(element, "element_type", "")),
+            "equipment_name": str(owner_name),
+            "terminal_id": terminal_id,
+            "terminal_role": terminal_role,
+            "endpoint_id": terminal.get("endpoint_id"),
+        }
+        for field in ("phase", "phase_id", "conductor", "conductor_id"):
+            if field in terminal:
+                terminal_attributes[field] = terminal[field]
+        labels = [
+            f"Equipment: {owner_name}",
+            f"Type: {element.element_type}",
+            f"Terminal: {terminal_role}",
+            f"Terminal ID: {terminal_id}",
+        ]
+        if terminal.get("phase") is not None:
+            labels.append(f"Phase: {terminal['phase']}")
+        if terminal.get("conductor") is not None:
+            labels.append(f"Conductor: {terminal['conductor']}")
+        if terminal.get("endpoint_id") is not None:
+            labels.append(f"Connected endpoint: {terminal['endpoint_id']}")
+        self._set_panel_target(ProjectionState(
+            object_id=equipment_id,
+            display_type="EQUIPMENT_TERMINAL",
+            labels=tuple(labels),
+            connectivity_refs=tuple(getattr(element, "connectivity_refs", ())),
+            status="connected" if terminal.get("endpoint_id") is not None else "unconnected",
+            identity_kind="equipment_terminal",
+            attributes=terminal_attributes,
+        ))
+
+    def _clear_stale_equipment_terminal_selection(
+        self,
+        identity: tuple[str, str],
+    ) -> None:
+        """Clear a terminal selection only when its canonical owner/role is gone."""
+        self.clear_projection()
+        snapshotter = getattr(self.selection_manager, "snapshot_selection", None)
+        restorer = getattr(self.selection_manager, "restore_selection", None)
+        if not callable(snapshotter) or not callable(restorer):
+            return
+        snapshot = snapshotter()
+        if tuple(snapshot.get("terminal", ())) != (identity,):
+            return
+        # Remove only the stale terminal-domain identity. Additive node or
+        # connection selections in other domains must remain untouched.
+        snapshot["terminal"] = ()
+        restorer(snapshot)
+
+    def _project_draft_terminal(self, draft_id: str, terminal_role: str) -> None:
+        """Project a draft terminal using DraftNetwork identity, not a Core Terminal ID."""
+        if self.application is None:
+            self.clear_projection()
+            return
+        try:
+            snapshot = self.application.read_draft_network()
+        except (KeyError, RuntimeError, TypeError, ValueError, AttributeError):
+            self.clear_projection()
+            return
+        equipment = tuple(snapshot.get("equipment", ())) if isinstance(snapshot, Mapping) else ()
+        matches = tuple(
+            item for item in equipment
+            if isinstance(item, Mapping) and str(item.get("draft_id", "")) == draft_id
+        )
+        if len(matches) != 1:
+            self.clear_projection()
+            return
+        item = matches[0]
+        equipment_type = str(item.get("equipment_type", "")).strip().lower()
+        roles = tuple(str(role) for role in item.get("terminal_contract", ()))
+        if not equipment_type or roles.count(terminal_role) != 1:
+            self.clear_projection()
+            return
+        self._set_panel_target(ProjectionState(
+            object_id=draft_id,
+            display_type="DRAFT_EQUIPMENT_TERMINAL",
+            labels=(
+                f"Draft equipment: {draft_id}",
+                f"Equipment type: {equipment_type}",
+                f"Terminal role: {terminal_role}",
+                f"Draft terminal reference: {draft_id}:{terminal_role}",
+            ),
+            status="draft / uncommitted",
+            identity_kind="draft_terminal",
+            attributes={
+                "draft_id": draft_id,
+                "equipment_type": equipment_type,
+                "terminal_role": terminal_role,
+                "draft_terminal_reference": f"{draft_id}:{terminal_role}",
+                "read_only": True,
+            },
+        ))
+
+    def _project_draft_bus_attachment(self, draft_id: str, attachment_id: str) -> None:
+        """Project one draft Bus attachment without treating it as a Core Bus terminal."""
+        if self.application is None:
+            self.clear_projection()
+            return
+        try:
+            snapshot = self.application.read_draft_network()
+        except (KeyError, RuntimeError, TypeError, ValueError, AttributeError):
+            self.clear_projection()
+            return
+        equipment = tuple(snapshot.get("equipment", ())) if isinstance(snapshot, Mapping) else ()
+        matches = tuple(
+            item for item in equipment
+            if isinstance(item, Mapping)
+            and str(item.get("draft_id", "")) == draft_id
+            and str(item.get("equipment_type", "")).strip().lower() == "bus"
+        )
+        from core.model.endpoint_reference import is_canonical_bus_attachment_id
+        if len(matches) != 1 or not is_canonical_bus_attachment_id(attachment_id):
+            self.clear_projection()
+            return
+        self._set_panel_target(ProjectionState(
+            object_id=draft_id,
+            display_type="DRAFT_BUS_ATTACHMENT",
+            labels=(
+                f"Draft Bus: {draft_id}",
+                f"Attachment: {attachment_id}",
+                "Electrical attachment point (uncommitted)",
+            ),
+            status="draft / uncommitted",
+            identity_kind="draft_bus_attachment",
+            attributes={
+                "draft_id": draft_id,
+                "equipment_type": "bus",
+                "attachment_id": attachment_id,
+                "read_only": True,
+            },
+        ))
 
     def _read_selected_draft(self, object_id: Any) -> Mapping[str, Any] | None:
         if self.application is None or not isinstance(object_id, str):

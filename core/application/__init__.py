@@ -83,6 +83,11 @@ from .read_service import (
 )
 from .revision import ProjectRevision
 from .study import StudyCaseDefinition, StudyRequest, StudyResult
+from .transient_playback import (
+    TransientPlaybackFrame,
+    TransientPlaybackSignalSample,
+    TransientPlaybackSession,
+)
 from .protection_study import (
     ProtectionFaultScenario,
     ProtectionCoordinationTimingEnvelopeConfiguration,
@@ -104,6 +109,9 @@ from .services.temperature_instrument_service import (
     TemperatureInstrumentService,
     TemperatureInstrumentServiceState,
     TemperatureInstrumentCommandHandlers,
+)
+from .services.voltage_instrument_measurement_association_service import (
+    VoltageInstrumentMeasurementAssociationService,
 )
 
 __all__ = [
@@ -178,6 +186,9 @@ __all__ = [
     "StudyCaseDefinition",
     "StudyRequest",
     "StudyResult",
+    "TransientPlaybackFrame",
+    "TransientPlaybackSignalSample",
+    "TransientPlaybackSession",
     "ProtectionFaultScenario",
     "ProtectionCoordinationTimingEnvelopeConfiguration",
     "ProtectionCoordinationPairConfiguration",
@@ -199,4 +210,5 @@ __all__ = [
     "TemperatureInstrumentService",
     "TemperatureInstrumentServiceState",
     "TemperatureInstrumentCommandHandlers",
+    "VoltageInstrumentMeasurementAssociationService",
 ]

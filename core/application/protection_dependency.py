@@ -822,17 +822,32 @@ def build_protection_dependency_registry(
                 )
                 resolver = ConnectivityResolver(network)
                 if scheme.protected_object_type == "bus":
+                    # Preserve the default Bus attachment slots for existing
+                    # projects, but also include every explicitly connected
+                    # attachment. The Core identity contract is unbounded;
+                    # dependency tracking must not silently omit slot 9+.
+                    attachment_ids = {
+                        f"attachment-{index}" for index in range(9)
+                    }
+                    connectivity = getattr(network, "connectivity", None)
+                    for connection in getattr(connectivity, "connections", ()):
+                        for endpoint in (connection.endpoint_a, connection.endpoint_b):
+                            if (
+                                endpoint.is_bus
+                                and endpoint.bus_reference.object_id == scheme.protected_object_id
+                            ):
+                                attachment_ids.add(endpoint.bus_reference.attachment_id)
                     protected_endpoints = tuple(
                         (
-                            f"attachment-{index}",
+                            attachment_id,
                             TopologyEndpointReference.from_bus(
                                 EndpointReference.bus(
                                     bus_id=scheme.protected_object_id,
-                                    attachment_id=f"attachment-{index}",
+                                    attachment_id=attachment_id,
                                 )
                             ),
                         )
-                        for index in range(9)
+                        for attachment_id in sorted(attachment_ids)
                     )
                 else:
                     object_type = EquipmentType(

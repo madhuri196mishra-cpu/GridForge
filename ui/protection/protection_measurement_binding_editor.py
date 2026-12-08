@@ -216,13 +216,37 @@ class ProtectionMeasurementBindingEditor(QGroupBox):
         if has_eligible_elements:
             self._refresh_inputs()
 
+    def _bus_attachment_count(self, bus_id: str) -> int:
+        """Read the active SLD Bus presentation's configured attachment count."""
+        from ui.sld.bus_presentation import DEFAULT_SLD_BUS_PRESENTATION
+
+        lifecycle = getattr(self._application, "project_lifecycle", None)
+        presentation = getattr(lifecycle, "presentation", None)
+        document = getattr(presentation, "active_document", presentation)
+        model = getattr(document, "model", None)
+        nodes = tuple(getattr(model, "nodes", ()))
+        matches = tuple(
+            node for node in nodes
+            if str(getattr(node, "equipment_id", "")) == bus_id
+        )
+        if len(matches) != 1:
+            return DEFAULT_SLD_BUS_PRESENTATION.attachment_count
+        properties = getattr(matches[0], "properties", {})
+        try:
+            return DEFAULT_SLD_BUS_PRESENTATION.from_mapping(properties).attachment_count
+        except (TypeError, ValueError, OverflowError):
+            # A malformed presentation must not make the entire protection
+            # editor unavailable. The renderer uses the same canonical default.
+            return DEFAULT_SLD_BUS_PRESENTATION.attachment_count
+
     def _populate_source_endpoints(self, network: Any) -> None:
         self._add_placeholder(self._source_endpoint)
         roles_by_type = getattr(self._application, "TERMINAL_ROLES_BY_TYPE", {})
         for element in sorted(network.elements, key=lambda item: (str(item.element_type), str(item.object_id))):
             kind = self._normalized_type(element.element_type)
             if kind == "bus":
-                for slot in range(9):
+                attachment_count = self._bus_attachment_count(str(element.object_id))
+                for slot in range(attachment_count):
                     endpoint = EndpointReference.bus(
                         bus_id=str(element.object_id),
                         attachment_id=f"attachment-{slot}",

@@ -26,6 +26,7 @@ from core.application.study import StudyCaseDefinition
 from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
 from core.analysis.short_circuit_configuration import ShortCircuitStudyConfiguration
 from core.analysis.transient_stability import TransientStabilityStudyConfiguration
+from core.model.conductor import ConductorThermalEnvironment
 from core.solver.short_circuit.fault_types import FaultType
 from core.application.control_signal_mapping import ControlSignalMapping
 from core.application.draft import DraftNetwork, DraftNetworkCollection
@@ -655,6 +656,11 @@ class ProjectPersistenceService:
                 "end_time": configuration.end_time,
                 "dt": configuration.dt,
                 "metadata": cls._json_safe_study_value(configuration.metadata),
+                "thermal_environment": None if configuration.thermal_environment is None else {
+                    "ambient_temperature_c": configuration.thermal_environment.ambient_temperature_c,
+                    "convective_heat_transfer_w_m2_c": configuration.thermal_environment.convective_heat_transfer_w_m2_c,
+                    "solar_irradiance_w_m2": configuration.thermal_environment.solar_irradiance_w_m2,
+                },
                 "power_flow_configuration": (
                     cls._serialize_power_flow_configuration(configuration.power_flow_configuration)
                     if configuration.power_flow_configuration is not None else None
@@ -731,6 +737,7 @@ class ProjectPersistenceService:
                     end_time=payload.get("end_time", 10.0),
                     dt=payload.get("dt", 0.01),
                     metadata=payload.get("metadata", {}),
+                    thermal_environment=(ConductorThermalEnvironment(**payload["thermal_environment"]) if payload.get("thermal_environment") is not None else None),
                     power_flow_configuration=(
                         cls._deserialize_power_flow_configuration(initial_power_flow)
                         if initial_power_flow is not None else None
@@ -914,6 +921,7 @@ class ProjectPersistenceService:
                     f"MeasurementChannel '{channel_id}'."
                 )
 
+    @staticmethod
     def _validate_temperature_instrument_channels(
         inventory: TemperatureInstrumentInventory,
         measurement_definitions: Sequence[Mapping[str, Any]],

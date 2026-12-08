@@ -126,3 +126,31 @@ def test_multi_terminal_connectivity_and_fingerprint_ignore_terminal_collection_
         NetworkReadModel(elements=(reverse_element,)).structural_fingerprint
     )
 
+def test_element_read_model_exposes_canonical_terminal_inventory_without_editable_parameters():
+    terminals = [
+        Terminal("T-S2", "S2", "B-S2"),
+        Terminal("T-P1", "P1", "B-P1"),
+    ]
+    read = NetworkReadService._to_read_model(
+        "current_transformers",
+        model(
+            terminals=terminals,
+            primary_rated_current_a=400.0,
+            secondary_rated_current_a=1.0,
+            ratio=400.0,
+            burden_va=15.0,
+            accuracy_class="5P20",
+            frequency_hz=50.0,
+            polarity="P1-S1",
+            in_service=True,
+        ),
+    )
+
+    assert read.attributes["terminal_inventory"] == (
+        {"terminal_id": "T-P1", "terminal_role": "P1", "endpoint_id": "B-P1"},
+        {"terminal_id": "T-S2", "terminal_role": "S2", "endpoint_id": "B-S2"},
+    )
+    assert "terminal_inventory" not in {
+        parameter.parameter_id for parameter in read.engineering_parameters
+    }
+

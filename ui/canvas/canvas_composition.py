@@ -426,7 +426,7 @@ class SLDCanvasSurface(QWidget):
         zoom_out.setObjectName("SLDZoomOut")
         zoom_out.setToolTip("Zoom out")
         self._zoom_out_button = zoom_out
-        self._zoom_out_callback = navigation_controller.zoom_out
+        self._zoom_out_callback = lambda _checked=False: navigation_controller.zoom_out(1)
         zoom_out.clicked.connect(self._zoom_out_callback)
         header_layout.addWidget(zoom_out)
 
@@ -439,7 +439,7 @@ class SLDCanvasSurface(QWidget):
         zoom_in.setObjectName("SLDZoomIn")
         zoom_in.setToolTip("Zoom in")
         self._zoom_in_button = zoom_in
-        self._zoom_in_callback = navigation_controller.zoom_in
+        self._zoom_in_callback = lambda _checked=False: navigation_controller.zoom_in(1)
         zoom_in.clicked.connect(self._zoom_in_callback)
         header_layout.addWidget(zoom_in)
 

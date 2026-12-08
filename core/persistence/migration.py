@@ -496,10 +496,19 @@ class _SLDSchema1To2(SLDMigration):
             raise SLDMigrationError("SLD nodes and connections must be arrays.")
 
         normalized_nodes: list[dict[str, Any]] = []
-        for node in nodes:
+        for node_index, node in enumerate(nodes):
             if not isinstance(node, Mapping):
                 raise SLDMigrationError("Every historical SLD node must be an object.")
             item = deepcopy(dict(node))
+            missing_coordinates = [field for field in ("x", "y") if field not in item]
+            if missing_coordinates:
+                missing = ", ".join(missing_coordinates)
+                raise SLDMigrationError(
+                    f"Legacy SLD schema 1 node[{node_index}] is missing explicit "
+                    f"coordinate field(s): {missing}. This schema has no declared "
+                    "coordinate alias or transform; provide an authoritative "
+                    "source-version fixture before adding a migration rule."
+                )
             item.setdefault("presentation", None)
             item.setdefault("properties", {})
             normalized_nodes.append(item)

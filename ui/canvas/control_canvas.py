@@ -19,7 +19,7 @@ from ui.styling.presentation_style import VisualState, visual_font, visual_pen
 from ..items.control_items import (
     ANDGateItem, CoilItem, ControlLogicItem, InterlockItem, LatchItem,
     NCContactItem, NOContactItem, NOTGateItem, ORGateItem, ResetCoilItem,
-    SetCoilItem, TimerItem, XORGateItem,
+    SetCoilItem, TimerItem, XORGateItem, UndervoltageComparatorItem,
 )
 
 
@@ -68,6 +68,7 @@ _ITEM_TYPES = {
     "sr_latch": LatchItem,
     "rs_latch": LatchItem,
     "interlock": InterlockItem,
+    "undervoltage_comparator": UndervoltageComparatorItem,
 }
 
 
@@ -133,7 +134,12 @@ class ControlCanvas(GridScene):
             self.addItem(item)
 
         for component in read_model.components:
-            item_class = _ITEM_TYPES.get(component.component_type, ControlLogicItem)
+            item_class = _ITEM_TYPES.get(component.component_type)
+            if item_class is None:
+                raise ValueError(
+                    f"Control read model contains unsupported component type "
+                    f"{component.component_type!r}; refusing generic operational rendering."
+                )
             if item_class is ControlLogicItem:
                 item = item_class(
                     component.component_id,

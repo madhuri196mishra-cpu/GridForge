@@ -127,6 +127,23 @@ EquipmentType = Enum(
 )
 
 
+def is_canonical_bus_attachment_id(value: Any) -> bool:
+    """Return whether value is a canonical, unbounded Bus attachment identity.
+
+    Bus attachment indices are non-negative decimal integers. Their range is
+    governed by the SLD Bus presentation, not by a Core-wide fixed slot cap.
+    """
+    if not isinstance(value, str) or not value.startswith("attachment-"):
+        return False
+    index = value.removeprefix("attachment-")
+    return (
+        bool(index)
+        and index.isascii()
+        and index.isdecimal()
+        and (index == "0" or not index.startswith("0"))
+    )
+
+
 # ENDPOINT REFERENCE
 # ============================================================
 
@@ -425,4 +442,5 @@ __all__ = [
     "EndpointReference",
     "EndpointReferenceKind",
     "EquipmentType",
+    "is_canonical_bus_attachment_id",
 ]

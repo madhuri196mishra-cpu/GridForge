@@ -58,15 +58,19 @@ class DynamicControlCycleService:
             raise TypeError("signal_mapping must be a ControlSignalMapping.")
         if not isinstance(read_service, ReadService):
             raise TypeError("read_service must implement ReadService.")
-        if any(binding.source.domain == "measurement" for binding in signal_mapping.bindings):
-            raise ValueError(
-                "Offline/transient Dynamic Control cannot consume live MeasurementChannel samples; "
-                "a study-scoped simulation-clock measurement snapshot contract is required."
-            )
+        measurement_bound = any(
+            binding.source.domain == "measurement"
+            for binding in signal_mapping.bindings
+        )
         if measurement_read_service is not None and not callable(
             getattr(measurement_read_service, "channel", None)
         ):
             raise TypeError("measurement_read_service must provide channel(channel_id).")
+        if measurement_bound and measurement_read_service is None:
+            raise ValueError(
+                "MeasurementChannel-backed Dynamic Control requires the active "
+                "Application MeasurementChannelReadService."
+            )
         self._runtime = runtime
         self._signal_mapping = signal_mapping
         self._read_service = read_service
@@ -78,7 +82,27 @@ class DynamicControlCycleService:
         simulation_time: float,
         timestamp_domain: str | None = None,
     ) -> ControlSignalResolution:
-        """Resolve all controller inputs against one authoritative cycle time."""
+        """Resolve controller inputs against the integrator's authoritative time.
+
+        MeasurementChannel-backed inputs are permitted only when the caller
+        supplies the simulation clock domain. The resolver then requires every
+        source sample to carry that exact domain, a finite timestamp, a
+        publication sequence, an explicit stale-age ceiling and valid quality.
+        No wall-clock/simulation-time conversion or implicit clock is created.
+        """
+        measurement_bound = any(
+            binding.source.domain == "measurement"
+            for binding in self._signal_mapping.bindings
+        )
+        if measurement_bound and (
+            not isinstance(timestamp_domain, str)
+            or not timestamp_domain.strip()
+            or timestamp_domain != timestamp_domain.strip()
+        ):
+            raise ValueError(
+                "MeasurementChannel-backed Dynamic Control requires the "
+                "integrator's explicit canonical simulation timestamp_domain."
+            )
         return self._signal_mapping.resolve(
             self._read_service,
             measurement_read_service=self._measurement_read_service,

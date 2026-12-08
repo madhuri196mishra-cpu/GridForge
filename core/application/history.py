@@ -106,11 +106,24 @@ class CommandHistory:
 
     The history layer never executes an undo operation.
     CommandManager owns execution.
+
+    Undo retention is deliberately bounded to the newest 100 records.
+    Evicted records release their command and inverse-closure references;
+    this bounds history retention without copying Core domain objects.
     """
+
+    MAX_UNDO_RECORDS = 100
 
     def __init__(self) -> None:
         self._undo_stack: list[CommandRecord] = []
         self._redo_stack: list[CommandRecord] = []
+
+    def _append_undo_record(self, record: CommandRecord) -> None:
+        """Append a record and evict the oldest entries beyond the retention limit."""
+        self._undo_stack.append(record)
+        overflow = len(self._undo_stack) - self.MAX_UNDO_RECORDS
+        if overflow > 0:
+            del self._undo_stack[:overflow]
 
     # ========================================================
     # RECORDING
@@ -170,7 +183,7 @@ class CommandHistory:
             undo_operations=normalized_operations,
         )
 
-        self._undo_stack.append(record)
+        self._append_undo_record(record)
 
         if clear_redo:
             self._redo_stack.clear()
@@ -248,7 +261,7 @@ class CommandHistory:
 
         self._validate_record(record)
         self._require_record_absent(record)
-        self._undo_stack.append(record)
+        self._append_undo_record(record)
 
     # ========================================================
     # STATE TRANSITIONS
@@ -258,7 +271,7 @@ class CommandHistory:
         """Restore one record to undo history after a clean undo failure."""
         self._validate_record(record)
         self._require_record_absent(record)
-        self._undo_stack.append(record)
+        self._append_undo_record(record)
 
     def restore_redo(self, record: CommandRecord) -> None:
         """Restore one record to redo history after a clean redo failure."""

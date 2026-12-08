@@ -370,6 +370,7 @@ class StudyPreparationService:
                 "end_time": configuration.end_time,
                 "dt": configuration.dt,
             },
+            thermal_environment=configuration.thermal_environment,
         )
 
 

@@ -285,6 +285,11 @@ def normalize_residual_current_source(sample: Any, *, measurement_point_id: str,
     provenance = getattr(sample, "provenance", None)
     if not isinstance(provenance, Mapping):
         raise ValueError("Residual-current source sample requires provenance.")
+    if provenance.get("primary_current_normalized") is True:
+        raise ValueError(
+            "Residual-current source is already normalized to primary amperes; "
+            "a second normalization pass is prohibited."
+        )
     revision = provenance.get("topology_revision")
     if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
         raise ValueError("Residual-current source requires a valid topology revision.")

@@ -974,259 +974,40 @@ class DistanceRelay(RelayBase):
         context: ProtectionContext | None = None,
     ) -> ProtectionDecision:
         """
-        Evaluate one distance-protection cycle.
+        Return a fail-closed decision for the incomplete ANSI 21 prototype.
 
-        Parameters
-        ----------
-        context:
-            Protection execution context.
+        The current magnitude-only reach calculation has no declared
+        impedance basis, coherent phase/ground loop contract, directional
+        characteristic or validated polarization/supervision inputs.
+        It is therefore diagnostic/research-only and MUST NOT authorize a
+        runtime trip, including when this class is instantiated directly
+        outside ProtectionConfigurationService.
 
-        Returns
-        -------
-        ProtectionDecision
-            Canonical result of the distance protection evaluation.
-
-        Timing
-        ------
-        A ProtectionContext timestamp is required when the function
-        enters a timed pickup state.
-
-        The function never creates or schedules simulation events.
-
-        It only reports the protection decision.
+        Use apparent_impedance() and determine_zone() only for explicitly
+        non-operational study/diagnostic calculations. Those helpers do not
+        confer protection-runtime authority.
         """
-
-        timestamp = self._context_time(
-            context
-        )
-
-        self._validate_timestamp_order(
-            timestamp
-        )
-
+        timestamp = self._context_time(context)
+        self._validate_timestamp_order(timestamp)
         self._last_timestamp = timestamp
+        self._clear_runtime_state()
 
-        # --------------------------------------------------------------
-        # Operational gate
-        # --------------------------------------------------------------
-
-        if not self.operational:
-
-            self._clear_runtime_state()
-
-            if self.blocked:
-                decision = self.blocked_decision(
-                    reason="Distance function is blocked.",
-                    timestamp=timestamp,
-                )
-
-            else:
-                decision = self.no_operation(
-                    reason=self._inactive_reason(),
-                    timestamp=timestamp,
-                )
-
-            self._last_decision = decision
-
-            return decision
-
-        # --------------------------------------------------------------
-        # Measurement acquisition
-        # --------------------------------------------------------------
-
-        try:
-            voltage = self.voltage_value()
-
-            current = self.current_value()
-
-            impedance = self.calculate_impedance(
-                voltage,
-                current,
-            )
-
-        except (
-            TypeError,
-            ValueError,
-            AttributeError,
-        ) as exc:
-
-            self._clear_runtime_state()
-
-            decision = self.invalid_decision(
-                reason=(
-                    "Invalid distance-protection measurement: "
-                    f"{exc}"
-                ),
-                timestamp=timestamp,
-                metadata={
-                    "voltage_input": self.VOLTAGE_INPUT,
-                    "current_input": self.CURRENT_INPUT,
-                },
-            )
-
-            self._last_decision = decision
-
-            return decision
-
-        self._last_voltage = voltage
-        self._last_current = current
-        self._last_impedance = impedance
-
-        # --------------------------------------------------------------
-        # Zone detection
-        # --------------------------------------------------------------
-
-        previous_zone = self._active_zone
-
-        zone = self.determine_zone(
-            impedance
-        )
-
-        # --------------------------------------------------------------
-        # No pickup
-        # --------------------------------------------------------------
-
-        if zone is None:
-
-            self._clear_runtime_state()
-
-            decision = self.no_operation(
-                reason=(
-                    "Apparent impedance is outside all configured "
-                    "distance-protection zones."
-                ),
-                timestamp=timestamp,
-                metadata={
-                    "voltage": voltage,
-                    "current": current,
-                    "impedance": impedance,
-                    "impedance_magnitude": abs(impedance),
-                    "active_zone": None,
-                    "previous_zone": previous_zone,
-                },
-            )
-
-            self._last_decision = decision
-
-            return decision
-
-        # --------------------------------------------------------------
-        # Stateful timing requires an execution timestamp
-        # --------------------------------------------------------------
-
-        if timestamp is None:
-
-            self._clear_runtime_state()
-
-            decision = self.invalid_decision(
-                reason=(
-                    "Distance protection requires "
-                    "ProtectionContext.time for timed evaluation."
-                ),
-                timestamp=None,
-                metadata={
-                    "active_zone": zone,
-                    "impedance": impedance,
-                    "impedance_magnitude": abs(impedance),
-                },
-            )
-
-            self._last_decision = decision
-
-            return decision
-
-        # --------------------------------------------------------------
-        # Start / continue pickup interval
-        #
-        # Zone transition restarts the timer.
-        # --------------------------------------------------------------
-
-        zone_changed = (
-            previous_zone != zone
-        )
-
-        if (
-            self._pickup_start_time is None
-            or zone_changed
-        ):
-            self._pickup_start_time = timestamp
-
-        self._active_zone = zone
-
-        operating_time = self.operating_time(
-            zone
-        )
-
-        self._last_operating_time = operating_time
-
-        elapsed = (
-            timestamp
-            - self._pickup_start_time
-        )
-
-        operation_due = (
-            elapsed >= operating_time
-        )
-
-        zone_reach = getattr(
-            self,
-            f"{zone.lower()}_reach",
-        )
-
-        metadata = {
-            "voltage": voltage,
-            "current": current,
-            "impedance": impedance,
-            "impedance_magnitude": abs(impedance),
-            "active_zone": zone,
-            "previous_zone": previous_zone,
-            "zone_changed": zone_changed,
-            "zone_reach": zone_reach,
-            "pickup_start_time": self._pickup_start_time,
-            "elapsed_time": elapsed,
-            "operation_due": operation_due,
-        }
-
-        # --------------------------------------------------------------
-        # Pickup but not yet operated
-        # --------------------------------------------------------------
-
-        if not operation_due:
-
-            decision = self.make_decision(
-                pickup=True,
-                operate=False,
-                trip_request=False,
-                blocked=False,
-                valid=True,
-                operating_time=operating_time,
-                timestamp=timestamp,
-                reason=(
-                    f"{zone} pickup active; "
-                    "zone operating time not yet reached."
-                ),
-                metadata=metadata,
-            )
-
-            self._last_decision = decision
-
-            return decision
-
-        # --------------------------------------------------------------
-        # Operation criterion reached
-        # --------------------------------------------------------------
-
-        decision = self.trip_decision(
+        decision = self.blocked_decision(
             reason=(
-                f"{zone} distance operating time reached."
+                "ANSI 21 is PARTIAL and not authorized for runtime operation: "
+                "the magnitude-only prototype lacks a validated impedance "
+                "basis, phase/ground loop selection, directional distance "
+                "characteristic and measurement supervision contract."
             ),
             timestamp=timestamp,
-            operating_time=operating_time,
-            metadata=metadata,
+            metadata={
+                "implementation_status": "PARTIAL",
+                "runtime_trip_authorized": False,
+                "characteristic": "MAGNITUDE_ONLY_RESEARCH",
+                "diagnostic_helpers_available": True,
+            },
         )
-
         self._last_decision = decision
-
         return decision
 
     # ================================================================

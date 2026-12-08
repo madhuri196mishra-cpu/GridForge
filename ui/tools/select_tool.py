@@ -11,13 +11,18 @@ from typing import Any, Optional, Tuple
 from math import cos, isfinite, radians, sin
 
 from core.application.commands.sld_commands import SetSLDNodePositionsCommand, SetSLDNodeTransformsCommand
-from core.application.commands.draft_commands import UpdateDraftEquipmentCommand
+from core.application.errors import ApplicationError
+from core.application.commands.draft_commands import UpdateDraftEquipmentCommand, ReconnectDraftConnectionCommand
+from core.application.draft.network import DraftEndpointReference
 from core.application.commands.selection_commands import MoveSelectionBatchCommand
 from ui.equipment.symbol.symbol_base import SymbolBase
 from core.application.services.insertion_contract import INSERTION_CONTRACTS
 from .electrical_insertion_tool import ElectricalInsertionTool
-from ui.core.qt import QPointF
+from .wire_tool import WireTool
+from ui.core.qt import QPointF, QRectF, QPainterPath
+from ui.core.snap_system import SnapIntent, SnapType
 from ui.canvas.canvas_hit import CanvasHitKind, CanvasHitTarget
+from ui.sld.items.sld_connection_item import SLDConnectionItem
 from .tool_base import ToolBase
 from .tool_settings import ToolSettings
 
@@ -29,9 +34,10 @@ class SelectTool(ToolBase):
     SHIFT_MODIFIER = 0x02000000
     CTRL_MODIFIER = 0x04000000
     META_MODIFIER = 0x10000000
+    ALT_MODIFIER = 0x08000000
     DRAG_TOLERANCE = 3.0
 
-    def __init__(self, controller: Any, application: Any, selection_manager: Any, snap_system: Any) -> None:
+    def __init__(self, controller: Any, application: Any, selection_manager: Any, snap_system: Any, preview_layer: Any = None) -> None:
         super().__init__(controller=controller, application=application,
                          selection_manager=selection_manager, snap_system=snap_system)
         self._drag_tolerance = self.DRAG_TOLERANCE
@@ -52,6 +58,13 @@ class SelectTool(ToolBase):
         self._pivot_pick_pending = False
         self._terminal_block_drag_item: Any | None = None
         self._terminal_block_drag_origin: Tuple[float, float] | None = None
+        self._selected_draft_wire_hit: CanvasHitTarget | None = None
+        self._reconnect_armed = False
+        self._reconnect_end: str | None = None
+        self._reconnect_preview_owner = f"draft-wire-reconnect:{id(self)}"
+        self._reconnect_preview_layer = preview_layer or getattr(controller, "preview_layer", None)
+        self._pressed_mutation_blocked: tuple[str, str] | None = None
+        self._lock_feedback_reported = False
 
     @property
     def tool_id(self) -> str:
@@ -70,6 +83,10 @@ class SelectTool(ToolBase):
         self._drag_tolerance = float(settings.get("drag_tolerance", self.DRAG_TOLERANCE))
 
     def on_activate(self) -> None:
+        self._reconnect_armed = False
+        self._reconnect_end = None
+        self._selected_draft_wire_hit = None
+        self._clear_draft_wire_reconnect_preview()
         self._clear_pointer_state()
         self._grab_mode = False
         self._grab_axis = None
@@ -78,6 +95,10 @@ class SelectTool(ToolBase):
 
     def on_deactivate(self) -> None:
         self._cancel_transient_insertion()
+        self._clear_draft_wire_reconnect_preview()
+        self._reconnect_armed = False
+        self._reconnect_end = None
+        self._selected_draft_wire_hit = None
         self._clear_pointer_state()
         self._grab_mode = False
         self._grab_axis = None
@@ -86,7 +107,13 @@ class SelectTool(ToolBase):
 
     def on_mouse_press(self, event: Any) -> bool:
         self._ensure_active()
+        if self._reconnect_end is not None:
+            return self._commit_draft_wire_reconnect(event)
         self._pressed_hit = self._event_presentation_hit(event)
+        self._pressed_mutation_blocked = self._locked_layer_for_hit(self._pressed_hit)
+        self._lock_feedback_reported = False
+        if self._pressed_hit.kind != CanvasHitKind.SIMPLE_WIRE_SEGMENT:
+            self._selected_draft_wire_hit = None
         self._pressed_object_id = self._selection_object_id(self._pressed_hit, event)
         self._pressed_scene_position = self._xy(self._event_scene_position(event))
         self._dragging = False
@@ -127,6 +154,8 @@ class SelectTool(ToolBase):
             return True
 
         if self._pressed_hit.kind == CanvasHitKind.SIMPLE_WIRE_SEGMENT:
+            if self._pressed_hit.draft_connection_id is not None:
+                self._selected_draft_wire_hit = self._pressed_hit
             connection_selection_id = (
                 self._pressed_hit.core_connection_id
                 or self._pressed_hit.draft_connection_id
@@ -160,6 +189,10 @@ class SelectTool(ToolBase):
         hit = self._event_presentation_hit(event)
         if hit.kind != CanvasHitKind.SIMPLE_WIRE_SEGMENT or hit.closest_point is None:
             return False
+        locked = self._locked_layer_for_hit(hit)
+        if locked is not None:
+            self._report_locked_mutation(*locked)
+            return True
         is_draft = hit.draft_connection_id is not None
         if not is_draft and hit.route_ownership != "engineer":
             return False
@@ -180,12 +213,23 @@ class SelectTool(ToolBase):
 
     def on_mouse_move(self, event: Any) -> bool:
         self._ensure_active()
+        if self._reconnect_end is not None:
+            return self._update_draft_wire_reconnect_preview(event)
         if self._pressed_scene_position is None:
             return False
         current = self._xy(self._event_scene_position(event))
         self._dragging = self._dragging or (
             self._distance(self._pressed_scene_position, current) >= self._drag_tolerance
         )
+
+        if self._pressed_mutation_blocked is None and self._dragging:
+            current_lock = self._locked_layer_for_hit(self._pressed_hit)
+            if current_lock is not None:
+                self._pressed_mutation_blocked = current_lock
+        if self._pressed_mutation_blocked is not None:
+            if self._dragging:
+                self._report_locked_mutation_once()
+            return True
 
         if self._grab_mode:
             return True
@@ -203,6 +247,11 @@ class SelectTool(ToolBase):
             and self._terminal_block_drag_item is not None
             and self._terminal_block_drag_origin is not None
         ):
+            current_lock = self._locked_layer_for_hit(self._pressed_hit)
+            if current_lock is not None:
+                self._pressed_mutation_blocked = current_lock
+                self._report_locked_mutation_once()
+                return True
             origin_x, origin_y = self._terminal_block_drag_origin
             start_x, start_y = self._pressed_scene_position
             self._terminal_block_drag_item.setPos(
@@ -235,6 +284,22 @@ class SelectTool(ToolBase):
             self._clear_pointer_state()
             return False
         end = self._xy(self._event_scene_position(event))
+        if self._pressed_mutation_blocked is None and self._dragging:
+            self._pressed_mutation_blocked = self._locked_layer_for_hit(self._pressed_hit)
+        if self._pressed_mutation_blocked is not None:
+            if self._dragging:
+                self._report_locked_mutation_once()
+            if (
+                self._terminal_block_drag_item is not None
+                and self._terminal_block_drag_origin is not None
+            ):
+                self._terminal_block_drag_item.setPos(*self._terminal_block_drag_origin)
+            self._cancel_transient_insertion()
+            self._grab_mode = False
+            self._grab_axis = None
+            self._clear_pointer_state()
+            return True
+
         if self._grab_mode:
             try:
                 if self._dragging:
@@ -263,6 +328,10 @@ class SelectTool(ToolBase):
 
         if self._route_edit_bend_index is not None and self._route_edit_item is not None:
             try:
+                locked = self._locked_layer_for_hit(self._pressed_hit)
+                if locked is not None:
+                    self._report_locked_mutation(*locked)
+                    return True
                 if self._dragging and self._route_edit_position is not None:
                     item = self._route_edit_item
                     item.set_bend(
@@ -282,11 +351,15 @@ class SelectTool(ToolBase):
                 and self._pressed_hit.terminal_kind == "terminal_block"
                 and self._terminal_block_drag_item is not None
             ):
-                commit = getattr(
-                    self._terminal_block_drag_item, "commit_drag_position", None
-                )
-                if callable(commit):
-                    commit()
+                locked = self._locked_layer_for_hit(self._pressed_hit)
+                if locked is not None:
+                    self._report_locked_mutation(*locked)
+                else:
+                    commit = getattr(
+                        self._terminal_block_drag_item, "commit_drag_position", None
+                    )
+                    if callable(commit):
+                        commit()
             elif self._pressed_hit.kind == CanvasHitKind.NONE and self._pressed_object_id is None:
                 self._box_select(self._pressed_scene_position, end, self._event_modifiers(event))
             elif self._pressed_hit.kind == CanvasHitKind.NODE and self._is_selected(self._pressed_object_id):
@@ -308,7 +381,28 @@ class SelectTool(ToolBase):
         key = self._event_key(event)
         if key == 16777216 or key in ("Escape", "escape"):  # Qt.Key_Escape
             return self.on_cancel()
+        if key in (82, "R", "r") and self._selected_draft_wire_hit is not None:
+            locked = self._locked_layer_for_hit(self._selected_draft_wire_hit)
+            if locked is not None:
+                self._report_locked_mutation(*locked)
+                return True
+            self._reconnect_armed = True
+            self._reconnect_end = None
+            self._report_reconnect_status("Reconnect mode: press S to replace the source end or T to replace the target end; Escape cancels.")
+            return True
+        if self._reconnect_armed and key in (83, "S", "s"):
+            self._reconnect_end = "source"
+            self._report_reconnect_status("Reconnect source end: move to a valid electrical endpoint and click to commit.")
+            return True
+        if self._reconnect_armed and key in (84, "T", "t"):
+            self._reconnect_end = "target"
+            self._report_reconnect_status("Reconnect target end: move to a valid electrical endpoint and click to commit.")
+            return True
         if key in (71, "G", "g"):  # Grab: arm the next pointer drag for the selected group.
+            locked = self._locked_layer_for_transform_selection()
+            if locked is not None:
+                self._report_locked_mutation(*locked)
+                return True
             self._grab_mode = True
             self._grab_axis = None
             self._clear_pointer_state()
@@ -342,14 +436,190 @@ class SelectTool(ToolBase):
             or self._route_edit_bend_index is not None
             or self._grab_mode
             or self._pivot_pick_pending
+            or self._reconnect_armed
         )
         self._cancel_transient_insertion()
         self._grab_mode = False
         self._grab_axis = None
         self._pivot_pick_pending = False
         self._rotation_pivot = None
+        self._clear_draft_wire_reconnect_preview()
+        self._reconnect_armed = False
+        self._reconnect_end = None
         self._clear_pointer_state()
         return had_state
+
+    def _report_reconnect_status(self, message: str) -> None:
+        callback = getattr(self.controller, "show_status_message", None)
+        if callable(callback):
+            callback(message)
+
+    def _reconnect_snap(self, event: Any) -> Any | None:
+        position = self._event_scene_position(event)
+        if position is None:
+            return None
+        if isinstance(position, (tuple, list)):
+            position = QPointF(float(position[0]), float(position[1]))
+        hit = self._event_presentation_hit(event)
+        if hit.kind == CanvasHitKind.AMBIGUOUS_TERMINALS:
+            return None
+        if hit.kind == CanvasHitKind.TERMINAL:
+            snap_system = self.get_snap_system()
+            tolerance = getattr(event, "endpoint_snap_tolerance_scene", None)
+            exact = None
+            arguments = {}
+            if hit.terminal_kind == "equipment_terminal":
+                exact = getattr(snap_system, "snap_equipment_terminal", None)
+                arguments = {
+                    "equipment_id": hit.equipment_id,
+                    "terminal_role": hit.terminal_role,
+                    "terminal_id": hit.terminal_id,
+                    "object_tolerance": tolerance,
+                }
+            elif hit.terminal_kind == "draft_equipment_terminal":
+                exact = getattr(snap_system, "snap_draft_terminal", None)
+                arguments = {
+                    "draft_id": hit.equipment_id,
+                    "equipment_type": hit.draft_equipment_type,
+                    "terminal_role": hit.terminal_role,
+                    "terminal_id": hit.terminal_id,
+                    "object_tolerance": tolerance,
+                }
+            elif hit.terminal_kind == "draft_bus_attachment":
+                exact = getattr(snap_system, "snap_draft_bus_attachment", None)
+                arguments = {
+                    "draft_id": hit.equipment_id,
+                    "attachment_id": hit.attachment_id,
+                    "object_tolerance": tolerance,
+                }
+            if callable(exact):
+                exact_result = exact(position, **arguments)
+                if getattr(exact_result, "snap_type", None) is SnapType.OBJECT:
+                    return exact_result
+                return None
+            # A terminal hit is an explicit semantic selection. If its typed
+            # identity is unsupported or its exact resolver is unavailable,
+            # never fall back to nearest-object snapping: that could silently
+            # reconnect to a neighboring terminal.
+            return None
+        snap = getattr(self.get_snap_system(), "snap", None)
+        if not callable(snap):
+            return None
+        result = snap(
+            position, allow_grid=False, allow_object=True,
+            intent=SnapIntent.WIRE_TARGET,
+            object_tolerance=getattr(event, "endpoint_snap_tolerance_scene", None),
+        )
+        if getattr(result, "snap_type", None) is not SnapType.OBJECT:
+            return None
+        return result
+
+    def _update_draft_wire_reconnect_preview(self, event: Any) -> bool:
+        hit = self._selected_draft_wire_hit
+        if hit is None or self._reconnect_end is None:
+            return False
+        snap_result = self._reconnect_snap(event)
+        if snap_result is None:
+            self._clear_draft_wire_reconnect_preview()
+            return True
+        try:
+            WireTool._authoring_endpoint(snap_result)
+        except (TypeError, ValueError):
+            self._clear_draft_wire_reconnect_preview()
+            return True
+        fixed = hit.target_point if self._reconnect_end == "source" else hit.source_point
+        if fixed is None:
+            self._clear_draft_wire_reconnect_preview()
+            return True
+        cursor = WireTool._position_tuple(snap_result.position)
+        fixed_xy = WireTool._position_tuple(fixed)
+        route_points = tuple(hit.route_points)
+        if route_points:
+            points = (
+                (cursor, *route_points, fixed_xy)
+                if self._reconnect_end == "source"
+                else (fixed_xy, *route_points, cursor)
+            )
+        else:
+            bends = [] if fixed_xy[0] == cursor[0] or fixed_xy[1] == cursor[1] else [(cursor[0], fixed_xy[1])]
+            points = (fixed_xy, *bends, cursor)
+        layer = self._reconnect_preview_layer
+        show = getattr(layer, "show_polyline", None) if layer is not None else None
+        if callable(show):
+            show(self._reconnect_preview_owner, points)
+        return True
+
+    def _clear_draft_wire_reconnect_preview(self) -> None:
+        layer = self._reconnect_preview_layer
+        clear = getattr(layer, "clear_owner", None) if layer is not None else None
+        if callable(clear):
+            clear(self._reconnect_preview_owner)
+
+    def _commit_draft_wire_reconnect(self, event: Any) -> bool:
+        hit = self._selected_draft_wire_hit
+        connection_id = getattr(hit, "draft_connection_id", None) if hit is not None else None
+        if not isinstance(connection_id, str) or not connection_id:
+            self.on_cancel()
+            return False
+        snap_result = self._reconnect_snap(event)
+        if snap_result is None:
+            self._report_reconnect_status("Reconnect rejected: click a valid electrical endpoint.")
+            return False
+        try:
+            replacement = WireTool._as_draft_endpoint(
+                WireTool._authoring_endpoint(snap_result)
+            )
+            reader = getattr(self.application, "read_draft_network", None)
+            if not callable(reader):
+                raise RuntimeError("Application does not expose the active DraftNetwork snapshot.")
+            snapshot = reader()
+            if not isinstance(snapshot, dict):
+                raise RuntimeError("No active DraftNetwork is available.")
+            current = next(
+                (item for item in snapshot.get("connections", ()) if item.get("connection_id") == connection_id),
+                None,
+            )
+            if not isinstance(current, dict):
+                raise KeyError(f"Draft Simple Wire {connection_id!r} no longer exists.")
+            source = DraftEndpointReference.from_value(current["source"])
+            target = DraftEndpointReference.from_value(current["target"])
+            old_endpoint = source if self._reconnect_end == "source" else target
+            if replacement == old_endpoint:
+                raise ValueError("Choose a different endpoint from the existing wire endpoint.")
+            presentation = getattr(self.application, "presentation", None)
+            document_id = getattr(presentation, "document_id", None)
+            project_id = snapshot.get("project_id")
+            activation_generation = snapshot.get("activation_generation")
+            if not isinstance(project_id, str) or not project_id.strip():
+                raise RuntimeError("Reconnect snapshot lacks its canonical project identity.")
+            if (
+                isinstance(activation_generation, bool)
+                or not isinstance(activation_generation, int)
+                or activation_generation < 1
+            ):
+                raise RuntimeError("Reconnect snapshot lacks its active project generation.")
+            command = ReconnectDraftConnectionCommand(
+                connection_id=connection_id,
+                expected_source=source.to_dict(),
+                expected_target=target.to_dict(),
+                end=self._reconnect_end,
+                replacement_endpoint=replacement.to_dict(),
+                project_id=project_id,
+                activation_generation=activation_generation,
+                document_id=document_id,
+            )
+            result = self.execute_command(command)
+            if not getattr(result, "success", False):
+                raise RuntimeError(getattr(result, "message", "Application rejected draft Simple Wire reconnect."))
+        except (ApplicationError, KeyError, RuntimeError, TypeError, ValueError) as exc:
+            self._report_reconnect_status(f"Reconnect not committed: {exc}")
+            return False
+        self._clear_draft_wire_reconnect_preview()
+        self._report_reconnect_status(f"Draft Simple Wire {connection_id} reconnected; the opposite endpoint and route were preserved.")
+        self._reconnect_armed = False
+        self._reconnect_end = None
+        self._selected_draft_wire_hit = None
+        return True
 
     def _selected_transform_nodes(self) -> list[Any]:
         presentation = getattr(self.application, "presentation", None)
@@ -455,6 +725,10 @@ class SelectTool(ToolBase):
         if mirror_x and mirror_y:
             raise ValueError("apply one group mirror axis per operation")
         nodes = [node for node, _symbol in selected]
+        locked = self._locked_layer_for_transform_selection()
+        if locked is not None:
+            self._report_locked_mutation(*locked)
+            return False
         if self._rotation_pivot is None:
             scene = self._scene()
             items = tuple(scene.items()) if scene is not None and callable(getattr(scene, "items", None)) else ()
@@ -533,49 +807,115 @@ class SelectTool(ToolBase):
         return True
 
     def _box_select(self, start: Tuple[float, float], end: Tuple[float, float], modifiers: int) -> None:
+        """Select semantic SLD objects using deliberate marquee domains.
+
+        Drag left-to-right is a window marquee (complete containment);
+        right-to-left is a crossing marquee (route geometry intersects).
+        Alt selects connections only, Alt+Shift selects nodes and connections,
+        and the unmodified gesture remains node-only. Existing Shift/Ctrl
+        additive/toggle semantics are preserved within each selected domain.
+        """
         scene = self._scene()
         if scene is None:
             return
-        left, right = sorted((start[0], end[0]))
-        top, bottom = sorted((start[1], end[1]))
-        selected: list[Any] = []
+        left, right = sorted((float(start[0]), float(end[0])))
+        top, bottom = sorted((float(start[1]), float(end[1])))
+        marquee = QRectF(left, top, right - left, bottom - top)
+        window_mode = float(end[0]) >= float(start[0])
+        alt = bool(modifiers & self.ALT_MODIFIER)
+        shift = self._has_additive_modifier(modifiers)
+        include_nodes = not alt or (alt and shift)
+        include_connections = alt
+        selected_nodes: list[Any] = []
+        selected_connections: list[Any] = []
+        seen_nodes: set[str] = set()
+        seen_connections: set[str] = set()
         items_method = getattr(scene, "items", None)
         if not callable(items_method):
             return
+
         for item in tuple(items_method()):
-            object_id = getattr(item, "object_id", None)
-            if object_id is None:
+            # A semantic connection is represented once regardless of how
+            # many segment/label wrappers the renderer has realized.
+            core_id = getattr(item, "core_connection_id", None)
+            draft_id = getattr(item, "draft_connection_id", None)
+            is_connection = isinstance(item, SLDConnectionItem)
+            if is_connection:
+                if not include_connections:
+                    continue
+                semantic_id = core_id if core_id is not None else draft_id
+                if semantic_id is None:
+                    semantic_id = getattr(item, "object_id", None)
+                if semantic_id is None:
+                    continue
+                semantic_id = str(semantic_id)
+                if not semantic_id or semantic_id in seen_connections:
+                    continue
+                bounds_getter = getattr(item, "sceneBoundingRect", None)
+                if not callable(bounds_getter):
+                    continue
+                try:
+                    bounds = bounds_getter()
+                    if window_mode:
+                        hit = marquee.contains(bounds)
+                    else:
+                        shape_getter = getattr(item, "shape", None)
+                        if callable(shape_getter):
+                            scene_shape = item.mapToScene(shape_getter())
+                            hit = scene_shape.intersects(QPainterPath(marquee))
+                        else:
+                            hit = marquee.intersects(bounds)
+                except (RuntimeError, ReferenceError, TypeError, ValueError):
+                    continue
+                if hit:
+                    seen_connections.add(semantic_id)
+                    selected_connections.append(semantic_id)
                 continue
-            # Connection graphics may expose object_id for compatibility,
-            # but marquee selection is node-only. Wires remain selectable by
-            # an explicit pointer hit or modifier-assisted click.
+
+            if not include_nodes:
+                continue
+            # Terminal markers and terminal annotation handles are a separate
+            # selection domain and are deliberately excluded from node marquee.
             if (
-                getattr(item, "core_connection_id", None) is not None
-                or getattr(item, "connection_kind", None) is not None
-                or getattr(item, "source_node_id", None) is not None
-                or getattr(item, "target_node_id", None) is not None
+                getattr(item, "terminal_id", None) is not None
+                or getattr(item, "terminal_kind", None) is not None
+                or getattr(item, "hit_kind", None) == "terminal"
             ):
+                continue
+            object_id = getattr(item, "object_id", None)
+            # Select the symbol-bearing node projection, not its labels,
+            # selection handles, terminal markers or other same-ID overlays.
+            if object_id is None or getattr(item, "symbol_instance", None) is None:
+                continue
+            node_id = str(object_id)
+            if not node_id or node_id in seen_nodes:
                 continue
             rect_method = getattr(item, "sceneBoundingRect", None)
             if not callable(rect_method):
                 continue
-            rect = rect_method()
-            rx = rect.x() if callable(getattr(rect, "x", None)) else 0.0
-            ry = rect.y() if callable(getattr(rect, "y", None)) else 0.0
-            rw = rect.width() if callable(getattr(rect, "width", None)) else 0.0
-            rh = rect.height() if callable(getattr(rect, "height", None)) else 0.0
-            if not (rx + rw < left or rx > right or ry + rh < top or ry > bottom):
-                selected.append(object_id)
+            try:
+                bounds = rect_method()
+                hit = marquee.contains(bounds) if window_mode else marquee.intersects(bounds)
+            except (RuntimeError, ReferenceError, TypeError, ValueError):
+                continue
+            if hit:
+                seen_nodes.add(node_id)
+                selected_nodes.append(object_id)
+
         manager = self.get_selection_manager()
         additive = self._has_additive_modifier(modifiers)
         toggle = self._has_toggle_modifier(modifiers)
         if not additive and not toggle:
             manager.clear()
-        for object_id in selected:
-            if toggle:
-                manager.toggle_selection(object_id)
-            else:
-                manager.add_to_selection(object_id)
+        for domain, object_ids in (
+            (manager.NODE, selected_nodes),
+            (manager.CONNECTION, selected_connections),
+        ):
+            for object_id in object_ids:
+                if toggle:
+                    manager.toggle_selection(object_id, domain=domain)
+                else:
+                    manager.add_to_selection(object_id, domain=domain)
 
     def _commit_drag_move(self, object_id: Any, end: Tuple[float, float]) -> None:
         application = self.application
@@ -602,6 +942,11 @@ class SelectTool(ToolBase):
         if object_id not in selected_ids:
             selected_ids = (object_id,)
         selected_ids = tuple(dict.fromkeys(str(value) for value in selected_ids))
+        for selected_id in selected_ids:
+            locked = self._locked_layer_for_node(selected_id)
+            if locked is not None:
+                self._report_locked_mutation(*locked)
+                return
 
         draft_snapshot = None
         if isinstance(document_id, str) and document_id.strip():
@@ -849,7 +1194,7 @@ class SelectTool(ToolBase):
         else:
             manager.select_single(core_connection_id, domain=manager.CONNECTION)
 
-    def _handle_terminal_click(self, terminal_id: str, modifiers: int) -> None:
+    def _handle_terminal_click(self, terminal_id: Any, modifiers: int) -> None:
         manager = self.get_selection_manager()
         if self._has_toggle_modifier(modifiers):
             manager.toggle_selection(terminal_id, domain=manager.TERMINAL)
@@ -857,6 +1202,140 @@ class SelectTool(ToolBase):
             manager.add_to_selection(terminal_id, domain=manager.TERMINAL)
         else:
             manager.select_single(terminal_id, domain=manager.TERMINAL)
+
+    def _active_sld_document(self) -> Any | None:
+        """Return the Application-bound active SLD document, if available."""
+        try:
+            service = getattr(self.application, "sld_service", None)
+            document = getattr(service, "document", None)
+        except (RuntimeError, AttributeError):
+            return None
+        presentation = getattr(self.application, "presentation", None)
+        if document is None or document is not presentation:
+            return None
+        return document
+
+    def _locked_layer_id(self, layer_id: Any) -> str | None:
+        if not isinstance(layer_id, str) or not layer_id.strip():
+            return None
+        document = self._active_sld_document()
+        if document is None:
+            return None
+        for layer in getattr(document, "layers", ()):
+            if str(getattr(layer, "layer_id", "")) == layer_id and bool(getattr(layer, "locked", False)):
+                return layer_id
+        return None
+
+    def _locked_layer_for_node(self, identity: str) -> tuple[str, str] | None:
+        document = self._active_sld_document()
+        if document is None:
+            return None
+        model = getattr(document, "model", None)
+        candidates = (identity[len("presentation:") :],) if identity.startswith("presentation:") else (identity,)
+        node = None
+        for candidate_id in candidates:
+            for getter_name in ("get_node_optional", "get_node_by_equipment_id_optional"):
+                getter = getattr(model, getter_name, None)
+                if callable(getter):
+                    node = getter(candidate_id)
+                    if node is not None:
+                        break
+            if node is not None:
+                break
+        if node is not None:
+            layer_id = self._locked_layer_id(getattr(node, "layer_id", None))
+            return (layer_id, identity) if layer_id is not None else None
+
+        reader = getattr(self.application, "read_draft_network", None)
+        if callable(reader):
+            snapshot = reader(document_id=getattr(document, "document_id", None))
+            if isinstance(snapshot, dict):
+                for item in snapshot.get("equipment", ()):
+                    if not isinstance(item, dict) or str(item.get("draft_id", "")) != identity:
+                        continue
+                    layer_id = self._locked_layer_id(item.get("layer_id", "default"))
+                    return (layer_id, identity) if layer_id is not None else None
+        return None
+
+    def _locked_layer_for_connection(self, identity: str) -> tuple[str, str] | None:
+        document = self._active_sld_document()
+        if document is None:
+            return None
+        model = getattr(document, "model", None)
+        connection = None
+        getter = getattr(model, "get_connection_optional", None)
+        if callable(getter):
+            connection = getter(identity)
+        if connection is None:
+            for candidate in getattr(model, "connections", ()):
+                properties = getattr(candidate, "properties", {})
+                if identity in {
+                    str(getattr(candidate, "connection_id", "")),
+                    str(properties.get("core_connection_id", "")),
+                    str(properties.get("draft_connection_id", "")),
+                }:
+                    connection = candidate
+                    break
+        if connection is not None:
+            layer_id = self._locked_layer_id(getattr(connection, "layer_id", None))
+            return (layer_id, identity) if layer_id is not None else None
+
+        reader = getattr(self.application, "read_draft_network", None)
+        if callable(reader):
+            snapshot = reader(document_id=getattr(document, "document_id", None))
+            if isinstance(snapshot, dict):
+                for item in snapshot.get("connections", ()):
+                    if not isinstance(item, dict) or str(item.get("connection_id", "")) != identity:
+                        continue
+                    layer_id = self._locked_layer_id(item.get("layer_id", "default"))
+                    return (layer_id, identity) if layer_id is not None else None
+        return None
+
+    def _locked_layer_for_hit(self, hit: CanvasHitTarget) -> tuple[str, str] | None:
+        if hit.kind == CanvasHitKind.TERMINAL and hit.terminal_kind == "terminal_block":
+            item = self._terminal_block_annotation_item(hit.object_id)
+            if item is not None and bool(getattr(item, "gridforge_layer_locked", False)):
+                return (
+                    str(getattr(item, "gridforge_layer_id", "default")),
+                    str(hit.object_id),
+                )
+        if hit.kind in {CanvasHitKind.CONNECTION, CanvasHitKind.SIMPLE_WIRE_SEGMENT}:
+            identity = (
+                hit.core_connection_id or hit.draft_connection_id
+                or hit.presentation_id or hit.object_id
+            )
+            return self._locked_layer_for_connection(str(identity)) if identity is not None else None
+        if hit.kind == CanvasHitKind.TERMINAL and hit.terminal_kind in {
+            "equipment_terminal", "draft_equipment_terminal", "draft_bus_attachment",
+        }:
+            return (
+                self._locked_layer_for_node(str(hit.equipment_id))
+                if hit.equipment_id is not None else None
+            )
+        if hit.kind in {CanvasHitKind.NODE, CanvasHitKind.TERMINAL} and isinstance(hit.object_id, str):
+            return self._locked_layer_for_node(hit.object_id)
+        return None
+
+    def _locked_layer_for_transform_selection(self) -> tuple[str, str] | None:
+        for node, _symbol in self._selected_transform_nodes():
+            locked = self._locked_layer_for_node(str(node.node_id))
+            if locked is not None:
+                return locked
+        return None
+
+    def _report_locked_mutation(self, layer_id: str, identity: str) -> None:
+        callback = getattr(self.controller, "show_status_message", None)
+        if callable(callback):
+            callback(
+                f"Cannot edit {identity!r}: SLD layer {layer_id!r} is locked. "
+                "Unlock the layer or move the object to an editable layer."
+            )
+
+    def _report_locked_mutation_once(self) -> None:
+        if self._pressed_mutation_blocked is None or self._lock_feedback_reported:
+            return
+        self._report_locked_mutation(*self._pressed_mutation_blocked)
+        self._lock_feedback_reported = True
 
     def _capture_route_edit_target(self, hit: CanvasHitTarget) -> None:
         if hit.kind != CanvasHitKind.SIMPLE_WIRE_SEGMENT:
@@ -980,6 +1459,8 @@ class SelectTool(ToolBase):
         self._route_edit_position = None
         self._terminal_block_drag_item = None
         self._terminal_block_drag_origin = None
+        self._pressed_mutation_blocked = None
+        self._lock_feedback_reported = False
 
     def _terminal_block_annotation_item(self, object_id: Any) -> Any | None:
         """Resolve the selected terminal-block annotation by its stable presentation identity."""

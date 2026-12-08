@@ -613,6 +613,7 @@ class TransientSignalReadModel:
     source_indices: tuple[int, ...]
     machine_id: str | None = None
     bus_id: str | None = None
+    equipment_id: str | None = None
     component: str | None = None
 
     def __post_init__(self) -> None:
@@ -629,6 +630,12 @@ class TransientSignalReadModel:
             raise ValueError("Transient signal values must be finite.")
         if any(isinstance(index, bool) or not isinstance(index, int) or index < 0 for index in indices):
             raise ValueError("Transient signal source indices must be non-negative integers.")
+        if any(right <= left for left, right in zip(indices, indices[1:])):
+            raise ValueError("Transient signal source indices must be strictly increasing.")
+        if self.equipment_id is not None and (not isinstance(self.equipment_id, str) or not self.equipment_id.strip()):
+            raise ValueError("Transient signal equipment_id must be non-empty when supplied.")
+        if self.equipment_id is not None:
+            object.__setattr__(self, "equipment_id", self.equipment_id.strip())
         object.__setattr__(self, "values", values)
         object.__setattr__(self, "source_indices", indices)
 
@@ -658,6 +665,9 @@ class TransientAlgebraicQualityReadModel:
     active_fault_type: str | None = None
     study_provenance: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     diagnostics: tuple[str, ...] = ()
+    branch_currents: Mapping[str, tuple[complex, complex]] = field(default_factory=lambda: MappingProxyType({}))
+    switch_states: Mapping[str, bool] = field(default_factory=lambda: MappingProxyType({}))
+    switch_availability_states: Mapping[str, bool] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
         if isinstance(self.sample_index, bool) or not isinstance(self.sample_index, int) or self.sample_index < 0:
@@ -673,6 +683,8 @@ class TransientAlgebraicQualityReadModel:
             raise TypeError("Transient algebraic-quality acceptance flags must be booleans.")
         if not isinstance(self.bus_voltages, Mapping) or not isinstance(self.study_provenance, Mapping):
             raise TypeError("Transient algebraic-quality voltage and provenance values must be mappings.")
+        if not isinstance(self.branch_currents, Mapping) or not isinstance(self.switch_states, Mapping) or not isinstance(self.switch_availability_states, Mapping):
+            raise TypeError("Transient algebraic-quality electrical channels must be mappings.")
         voltages = {str(bus_id): complex(value) for bus_id, value in self.bus_voltages.items()}
         if any(not (math.isfinite(value.real) and math.isfinite(value.imag)) for value in voltages.values()):
             raise ValueError("Transient algebraic-quality Bus voltages must be finite.")
@@ -729,6 +741,21 @@ class TransientAlgebraicQualityReadModel:
         object.__setattr__(self, "bus_voltages", MappingProxyType(voltages))
         object.__setattr__(self, "bus_ids", tuple(str(value) for value in self.bus_ids))
         object.__setattr__(self, "source_ids", tuple(str(value) for value in self.source_ids))
+        currents = {}
+        for branch_id, pair in self.branch_currents.items():
+            if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+                raise ValueError(f"Transient algebraic-quality branch '{branch_id}' requires two terminal currents.")
+            values = (complex(pair[0]), complex(pair[1]))
+            if any(not (math.isfinite(value.real) and math.isfinite(value.imag)) for value in values):
+                raise ValueError("Transient algebraic-quality branch currents must be finite.")
+            currents[str(branch_id)] = values
+        switches = {str(key): value for key, value in self.switch_states.items()}
+        availability = {str(key): value for key, value in self.switch_availability_states.items()}
+        if any(type(value) is not bool for value in (*switches.values(), *availability.values())) or set(switches) != set(availability):
+            raise ValueError("Transient algebraic-quality switch channels must be matching explicit boolean maps.")
+        object.__setattr__(self, "branch_currents", _freeze(currents))
+        object.__setattr__(self, "switch_states", _freeze(switches))
+        object.__setattr__(self, "switch_availability_states", _freeze(availability))
         object.__setattr__(self, "study_provenance", _freeze(self.study_provenance))
         object.__setattr__(self, "diagnostics", tuple(str(value) for value in self.diagnostics))
 
@@ -808,6 +835,12 @@ class TransientDiscontinuityReadModel:
     post_terminal_voltages: Mapping[str, complex] | None = None
     post_electrical_powers: Mapping[str, tuple[float, float]] | None = None
     post_topology_revision: int | None = None
+    pre_branch_currents: Mapping[str, tuple[complex, complex]] = field(default_factory=lambda: MappingProxyType({}))
+    post_branch_currents: Mapping[str, tuple[complex, complex]] | None = None
+    pre_switch_states: Mapping[str, bool] = field(default_factory=lambda: MappingProxyType({}))
+    post_switch_states: Mapping[str, bool] | None = None
+    pre_switch_availability_states: Mapping[str, bool] = field(default_factory=lambda: MappingProxyType({}))
+    post_switch_availability_states: Mapping[str, bool] | None = None
 
     def __post_init__(self) -> None:
         time_s = float(self.time_s)
@@ -833,6 +866,24 @@ class TransientDiscontinuityReadModel:
         object.__setattr__(self, "post_state", post_state)
         object.__setattr__(self, "pre_terminal_voltages", _freeze(self.pre_terminal_voltages))
         object.__setattr__(self, "pre_electrical_powers", _freeze(self.pre_electrical_powers))
+        for name, channels in (("pre_branch_currents", self.pre_branch_currents), ("pre_switch_states", self.pre_switch_states), ("pre_switch_availability_states", self.pre_switch_availability_states)):
+            if not isinstance(channels, Mapping):
+                raise TypeError(f"Transient discontinuity {name} must be a mapping.")
+        if self.post_branch_currents is not None and not isinstance(self.post_branch_currents, Mapping):
+            raise TypeError("Transient discontinuity post_branch_currents must be a mapping or None.")
+        if self.post_switch_states is not None and not isinstance(self.post_switch_states, Mapping):
+            raise TypeError("Transient discontinuity post_switch_states must be a mapping or None.")
+        if self.post_switch_availability_states is not None and not isinstance(self.post_switch_availability_states, Mapping):
+            raise TypeError("Transient discontinuity post_switch_availability_states must be a mapping or None.")
+        object.__setattr__(self, "pre_branch_currents", _freeze(self.pre_branch_currents))
+        object.__setattr__(self, "pre_switch_states", _freeze(self.pre_switch_states))
+        object.__setattr__(self, "pre_switch_availability_states", _freeze(self.pre_switch_availability_states))
+        if self.post_branch_currents is not None:
+            object.__setattr__(self, "post_branch_currents", _freeze(self.post_branch_currents))
+        if self.post_switch_states is not None:
+            object.__setattr__(self, "post_switch_states", _freeze(self.post_switch_states))
+        if self.post_switch_availability_states is not None:
+            object.__setattr__(self, "post_switch_availability_states", _freeze(self.post_switch_availability_states))
         if self.post_terminal_voltages is not None:
             object.__setattr__(self, "post_terminal_voltages", _freeze(self.post_terminal_voltages))
         if self.post_electrical_powers is not None:
@@ -841,10 +892,11 @@ class TransientDiscontinuityReadModel:
 
 @dataclass(frozen=True, slots=True)
 class TransientResultPresentationReadModel:
-    """Complete UI-neutral transient samples, selectable signals and event history.
+    """Bounded UI-neutral transient sample window with exact source-index mapping.
 
-    This is a read-side projection of solver output. It contains every source
-    sample in its original order; it performs no interpolation or down-sampling.
+    The solver/archive remains authoritative. This projection may contain an
+    exact source window or deterministic display down-sampling; it never
+    interpolates, changes source times or renumbers original sample indices.
     """
 
     study_id: UUID
@@ -861,6 +913,13 @@ class TransientResultPresentationReadModel:
     time_s: tuple[float, ...]
     signals: tuple[TransientSignalReadModel, ...]
     events: tuple[TransientEventReadModel, ...]
+    source_indices: tuple[int, ...] = ()
+    source_sample_count: int | None = None
+    window_start_index: int = 0
+    window_end_index: int | None = None
+    source_time_start_s: float | None = None
+    source_time_end_s: float | None = None
+    display_policy: str = "exact"
     provenance: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     algebraic_quality: tuple[TransientAlgebraicQualityReadModel, ...] = ()
     discontinuities: tuple[TransientDiscontinuityReadModel, ...] = ()
@@ -882,22 +941,77 @@ class TransientResultPresentationReadModel:
         if any(right <= left for left, right in zip(times, times[1:])):
             raise ValueError("Transient presentation time samples must remain strictly increasing.")
         count = len(times)
+        source_indices = tuple(self.source_indices) if self.source_indices else tuple(range(count))
+        if len(source_indices) != count:
+            raise ValueError("Transient presentation source_indices must align with displayed time samples.")
+        if any(
+            isinstance(index, bool) or not isinstance(index, int) or index < 0
+            for index in source_indices
+        ) or any(right <= left for left, right in zip(source_indices, source_indices[1:])):
+            raise ValueError("Transient presentation source indices must be non-negative and strictly increasing.")
+        source_sample_count = count if self.source_sample_count is None else self.source_sample_count
+        if (
+            isinstance(source_sample_count, bool)
+            or not isinstance(source_sample_count, int)
+            or source_sample_count < count
+            or any(index >= source_sample_count for index in source_indices)
+        ):
+            raise ValueError("Transient presentation source_sample_count does not cover its displayed source indices.")
+        window_start = self.window_start_index
+        window_end = source_sample_count if self.window_end_index is None else self.window_end_index
+        if (
+            isinstance(window_start, bool) or not isinstance(window_start, int) or window_start < 0
+            or isinstance(window_end, bool) or not isinstance(window_end, int)
+            or window_end < window_start or window_end > source_sample_count
+            or any(index < window_start or index >= window_end for index in source_indices)
+        ):
+            raise ValueError("Transient presentation source window bounds are invalid.")
+        if self.display_policy not in {"exact", "exact_window", "deterministic_downsample"}:
+            raise ValueError("Transient presentation display_policy is unsupported.")
+        if self.display_policy == "exact" and source_indices != tuple(range(source_sample_count)):
+            raise ValueError("Exact transient presentation must retain every source sample.")
+        if self.display_policy == "exact_window" and source_indices != tuple(range(window_start, window_end)):
+            raise ValueError("Exact transient windows must retain every source sample inside their declared bounds.")
+        if self.display_policy == "deterministic_downsample" and count >= window_end - window_start:
+            raise ValueError("Deterministic down-sampling requires fewer displayed than window source samples.")
+        source_start = self.source_time_start_s
+        source_end = self.source_time_end_s
+        if source_start is None and times:
+            source_start = times[0] if window_start == 0 else None
+        if source_end is None and times:
+            source_end = times[-1] if window_end == source_sample_count else None
+        if (source_start is None) != (source_end is None):
+            raise ValueError("Transient source time bounds must be supplied together.")
+        if source_start is not None:
+            source_start = float(source_start)
+            source_end = float(source_end)
+            if not math.isfinite(source_start) or not math.isfinite(source_end) or source_end < source_start:
+                raise ValueError("Transient source time bounds must be finite and ordered.")
+            if times and (
+                times[0] < source_start - 1e-12
+                or times[-1] > source_end + 1e-12
+            ):
+                raise ValueError("Displayed transient times must remain within the authoritative source time bounds.")
         signals = tuple(self.signals)
         if not all(isinstance(signal, TransientSignalReadModel) for signal in signals):
             raise TypeError("Transient presentation signals must be TransientSignalReadModel values.")
         if len({signal.signal_id for signal in signals}) != len(signals):
             raise ValueError("Transient presentation signal IDs must be unique.")
-        expected_indices = tuple(range(count))
-        if any(signal.source_indices != expected_indices or len(signal.values) != count for signal in signals):
-            raise ValueError("Every transient signal must preserve every original source sample index.")
+        if any(signal.source_indices != source_indices or len(signal.values) != count for signal in signals):
+            raise ValueError("Every transient signal must preserve the presentation's exact source indices.")
         events = tuple(self.events)
         if not all(isinstance(event, TransientEventReadModel) for event in events):
             raise TypeError("Transient presentation events must be TransientEventReadModel values.")
         discontinuities = tuple(self.discontinuities)
         if not all(isinstance(item, TransientDiscontinuityReadModel) for item in discontinuities):
             raise TypeError("Transient discontinuities must be TransientDiscontinuityReadModel values.")
-        if any(not any(math.isclose(item.time_s, sample, rel_tol=0.0, abs_tol=1e-12) for sample in times) for item in discontinuities):
-            raise ValueError("Transient discontinuities must align with a base trajectory boundary time.")
+        if discontinuities and source_start is None:
+            raise ValueError("Transient discontinuity provenance requires full source time bounds.")
+        if source_start is not None and any(
+            item.time_s < source_start - 1e-12 or item.time_s > source_end + 1e-12
+            for item in discontinuities
+        ):
+            raise ValueError("Transient discontinuities must lie within the authoritative source trajectory.")
         algebraic_quality = tuple(self.algebraic_quality)
         if not all(isinstance(item, TransientAlgebraicQualityReadModel) for item in algebraic_quality):
             raise TypeError("Transient algebraic quality must contain TransientAlgebraicQualityReadModel values.")
@@ -905,12 +1019,18 @@ class TransientResultPresentationReadModel:
             if len(algebraic_quality) != count:
                 raise ValueError("Transient algebraic-quality records must align one-to-one with source samples.")
             for index, item in enumerate(algebraic_quality):
-                if item.sample_index != index or not math.isclose(item.time_s, times[index], rel_tol=0.0, abs_tol=1e-12):
-                    raise ValueError("Transient algebraic-quality records must preserve exact sample order and time alignment.")
+                if item.sample_index != source_indices[index] or not math.isclose(item.time_s, times[index], rel_tol=0.0, abs_tol=1e-12):
+                    raise ValueError("Transient algebraic-quality records must preserve exact source-index order and time alignment.")
         if not isinstance(self.provenance, Mapping):
             raise TypeError("Transient presentation provenance must be a mapping.")
         object.__setattr__(self, "message", str(self.message))
         object.__setattr__(self, "time_s", times)
+        object.__setattr__(self, "source_indices", source_indices)
+        object.__setattr__(self, "source_sample_count", source_sample_count)
+        object.__setattr__(self, "window_start_index", window_start)
+        object.__setattr__(self, "window_end_index", window_end)
+        object.__setattr__(self, "source_time_start_s", source_start)
+        object.__setattr__(self, "source_time_end_s", source_end)
         object.__setattr__(self, "signals", signals)
         object.__setattr__(self, "events", events)
         object.__setattr__(self, "algebraic_quality", algebraic_quality)
@@ -920,6 +1040,10 @@ class TransientResultPresentationReadModel:
     @property
     def sample_count(self) -> int:
         return len(self.time_s)
+
+    @property
+    def is_full_source_trajectory(self) -> bool:
+        return self.source_indices == tuple(range(self.source_sample_count))
 
 
 @dataclass(frozen=True, slots=True)

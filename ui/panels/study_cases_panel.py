@@ -278,6 +278,10 @@ class StudyCasesPanelWidget(QWidget):
         if self._archive_selection_handler is not None:
             self._archive_selection_handler(self.selected_archived_record_id())
 
+    def set_transient_playback_frame_handler(self, handler) -> None:
+        """Bind a read-only consumer for exact transient playback frames."""
+        self._transient_result_view.set_playback_frame_handler(handler)
+
     def set_transient_result(self, result: TransientResultPresentationReadModel) -> None:
         """Display complete aligned transient samples and their event timeline."""
         self._result_heading.setText(
@@ -293,7 +297,7 @@ class StudyCasesPanelWidget(QWidget):
         self._transient_result_view.setVisible(True)
 
     def set_result_details(self, title: str, lines: Iterable[str]) -> None:
-        self._transient_result_view.setVisible(False)
+        self._transient_result_view.clear_result()
         self._result_heading.setText(str(title))
         self._result_list.clear()
         values = tuple(str(line) for line in lines)

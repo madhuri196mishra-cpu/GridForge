@@ -1456,6 +1456,85 @@ class SLDService:
 
         return (px, py)
 
+    @classmethod
+    def _validate_insertion_route_snapshot(
+        cls,
+        *,
+        connection_id: str,
+        presentation_id: str,
+        route_geometry: Mapping[str, Any],
+        route: Mapping[str, Any],
+    ) -> None:
+        """Reject insertion snapshots whose authored route bends have changed."""
+        raw_snapshot_points = route_geometry.get("points")
+        raw_current_points = route.get("points")
+        if not isinstance(raw_snapshot_points, (tuple, list)) or not isinstance(
+            raw_current_points, (tuple, list)
+        ):
+            raise ValidationError(
+                code="INSERTION_ROUTE_GEOMETRY_STALE",
+                message="Insertion route snapshot cannot be reconciled with the persisted SLD route.",
+                details={
+                    "connection_id": str(connection_id),
+                    "presentation_id": str(presentation_id),
+                    "reason": "route_points_unavailable",
+                },
+            )
+        try:
+            snapshot_points = tuple(
+                cls._insertion_geometry_point(
+                    point, field=f"route_geometry.points[{index}]"
+                )
+                for index, point in enumerate(raw_snapshot_points)
+            )
+            current_points = tuple(
+                cls._insertion_geometry_point(
+                    point, field=f"persisted_route.points[{index}]"
+                )
+                for index, point in enumerate(raw_current_points)
+            )
+        except (TypeError, ValueError, IndexError, OverflowError) as exc:
+            raise ValidationError(
+                code="INSERTION_ROUTE_GEOMETRY_STALE",
+                message="Insertion route snapshot contains invalid or unreconcilable bend geometry.",
+                details={
+                    "connection_id": str(connection_id),
+                    "presentation_id": str(presentation_id),
+                    "reason": "invalid_route_points",
+                },
+            ) from exc
+
+        if snapshot_points != current_points:
+            raise ValidationError(
+                code="INSERTION_ROUTE_GEOMETRY_STALE",
+                message=(
+                    "The SLD route changed after the insertion target was captured; "
+                    "resolve the wire again before inserting equipment."
+                ),
+                details={
+                    "connection_id": str(connection_id),
+                    "presentation_id": str(presentation_id),
+                    "reason": "route_points_changed",
+                    "snapshot_point_count": len(snapshot_points),
+                    "current_point_count": len(current_points),
+                },
+            )
+
+        snapshot_ownership = route_geometry.get("route_ownership")
+        current_ownership = route.get("ownership")
+        if snapshot_ownership != current_ownership:
+            raise ValidationError(
+                code="INSERTION_ROUTE_GEOMETRY_STALE",
+                message="The SLD route ownership changed after the insertion target was captured.",
+                details={
+                    "connection_id": str(connection_id),
+                    "presentation_id": str(presentation_id),
+                    "reason": "route_ownership_changed",
+                    "snapshot_ownership": snapshot_ownership,
+                    "current_ownership": current_ownership,
+                },
+            )
+
     def reconcile_insertion(
         self,
         *,
@@ -1569,6 +1648,13 @@ class SLDService:
                 message="Insertion route geometry no longer matches the active SLD endpoint or ownership contract.",
                 details={"connection_id": str(connection_id), "presentation_id": str(old_id)},
             )
+
+        self._validate_insertion_route_snapshot(
+            connection_id=str(connection_id),
+            presentation_id=str(old_id),
+            route_geometry=route_geometry,
+            route=route,
+        )
 
         node_snapshot = existing_node.to_dict() if existing_node is not None else None
         previous_document_modified = bool(getattr(self.document, "modified", False))

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import math
+from threading import Lock
 from typing import Any
 
 from core.protection import get_protection_function
@@ -23,6 +24,7 @@ from ui.core.qt import (
     QAction, QGraphicsLineItem, QGraphicsRectItem, QGraphicsScene, QGraphicsTextItem,
     QGraphicsView, QGroupBox, QLabel, QListWidget, QPen, QSplitter, QTabWidget, QToolBar,
     QVBoxLayout, QWidget, QComboBox, QLineEdit, QPushButton, QFormLayout, QCheckBox, QDoubleValidator,
+    Qt, Signal,
 )
 from ui.core.selection_manager import SelectionManager
 from ui.instrumentation_wiring_provenance import instrumentation_wiring_provenance_lines
@@ -75,8 +77,26 @@ class ProtectionGraphicsSurface(QGraphicsView):
         self._nodes: dict[str, ProtectionGraphicsNode] = {}
         self._preview_line: QGraphicsLineItem | None = None
         self._scene.selectionChanged.connect(self._on_scene_selection)
-        selection_manager.selection_changed.connect(self._on_canonical_selection)
+        self._selection_bound = False
+        self._disposed = False
         self.setMinimumHeight(360)
+
+    def bind_selection_manager(self) -> None:
+        if self._disposed or self._selection_bound:
+            return
+        self._selection_manager.selection_changed.connect(self._on_canonical_selection)
+        self._selection_bound = True
+
+    def dispose(self) -> None:
+        if self._disposed:
+            return
+        self._disposed = True
+        if self._selection_bound:
+            try:
+                self._selection_manager.selection_changed.disconnect(self._on_canonical_selection)
+            except (RuntimeError, TypeError):
+                pass
+            self._selection_bound = False
 
     @property
     def presentation(self) -> ProtectionPresentationDocument:
@@ -412,7 +432,25 @@ class ProtectionExplorer(QListWidget):
         self._application = application
         self._selection_manager = selection_manager
         self.currentRowChanged.connect(self._selection_changed)
-        selection_manager.selection_changed.connect(self._selection_changed_from_manager)
+        self._selection_bound = False
+        self._disposed = False
+
+    def bind_selection_manager(self) -> None:
+        if self._disposed or self._selection_bound:
+            return
+        self._selection_manager.selection_changed.connect(self._selection_changed_from_manager)
+        self._selection_bound = True
+
+    def dispose(self) -> None:
+        if self._disposed:
+            return
+        self._disposed = True
+        if self._selection_bound:
+            try:
+                self._selection_manager.selection_changed.disconnect(self._selection_changed_from_manager)
+            except (RuntimeError, TypeError):
+                pass
+            self._selection_bound = False
 
     def refresh(self) -> None:
         self.clear()
@@ -483,8 +521,14 @@ class ProtectionInspector(QGroupBox):
         self._locate_wiring_button.clicked.connect(
             lambda _checked=False: self._locate_selected_wiring()
         )
-        selection_manager.selection_changed.connect(self._on_selection_changed)
+        self._selection_bound = False
         self.refresh()
+
+    def bind_selection_manager(self) -> None:
+        if self._selection_bound:
+            return
+        self._selection_manager.selection_changed.connect(self._on_selection_changed)
+        self._selection_bound = True
 
     def _on_selection_changed(self, _ids: Any) -> None:
         self.refresh()
@@ -516,10 +560,12 @@ class ProtectionInspector(QGroupBox):
         self._instrumentation_navigator = None
         self._visible_element_ids = ()
         self._update_locate_wiring_state()
-        try:
-            self._selection_manager.selection_changed.disconnect(self._on_selection_changed)
-        except (RuntimeError, TypeError):
-            pass
+        if self._selection_bound:
+            try:
+                self._selection_manager.selection_changed.disconnect(self._on_selection_changed)
+            except (RuntimeError, TypeError):
+                pass
+            self._selection_bound = False
 
     def _clear_editor(self) -> None:
         while self._editor_form.count():
@@ -934,6 +980,9 @@ def _study_event_matches_active_project(application: Any, payload: Any) -> bool:
 
 
 class ProtectionWorkspace(QWidget):
+    # Application events remain headless; this UI-owned signal is the only
+    # boundary that transfers worker-published study events to Qt's thread.
+    _queued_study_event = Signal(object)
     workspace_id = "protection"
     _EVENT_TYPES = (
         ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
@@ -951,6 +1000,14 @@ class ProtectionWorkspace(QWidget):
             raise ValueError("ProtectionWorkspace requires the canonical SelectionManager.")
         self._application = application
         self._selection_manager = selection_manager
+        self._disposed = False
+        self._study_event_lock = Lock()
+        self._study_event_sequences: dict[str, int] = {}
+        self._applied_study_event_sequences: dict[str, int] = {}
+        self._queued_study_event.connect(
+            self._apply_queued_study_event,
+            Qt.ConnectionType.QueuedConnection,
+        )
         self._state_machine = CanvasStateMachine(workspace_id=self.workspace_id)
         self._adapter = CanvasInteractionAdapter(workspace_id=self.workspace_id, discipline=self.workspace_id)
         self._interaction = ProtectionInteractionController(
@@ -1007,16 +1064,24 @@ class ProtectionWorkspace(QWidget):
             parent=self,
         )
         self._subscriptions: list[tuple[Any, Any]] = []
-        for event_type in self._EVENT_TYPES:
-            application.event_bus.subscribe(event_type, self._on_application_event)
-            self._subscriptions.append((event_type, self._on_application_event))
         self._toolbar.setVisible(False)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._canvas, 1)
-        # Explorer, inspector and the historical toolbar are retained as
-        # compatibility-owned widgets and are realized by ProtectionEditor.
+        # Realize initial read models before establishing external signal and
+        # event-bus subscriptions, so failed construction leaves no retained
+        # workspace callbacks.
         self.refresh()
+        try:
+            self._canvas.bind_selection_manager()
+            self._explorer.bind_selection_manager()
+            self._inspector.bind_selection_manager()
+            for event_type in self._EVENT_TYPES:
+                application.event_bus.subscribe(event_type, self._on_application_event)
+                self._subscriptions.append((event_type, self._on_application_event))
+        except BaseException:
+            self.dispose()
+            raise
 
     @property
     def selection_manager(self) -> SelectionManager:
@@ -1072,6 +1137,45 @@ class ProtectionWorkspace(QWidget):
         self._toolbar.set_active(self._interaction.active_tool)
 
     def _on_application_event(self, event: Any) -> None:
+        """Receive Application events without touching widgets on worker threads."""
+        if self._disposed:
+            return
+        if isinstance(event, (StudyStarted, StudyCompleted, StudyFailed, StudyCancelled)):
+            # Assign a per-study sequence before queueing. This prevents an
+            # older start from being applied after a newer terminal event even
+            # if publishers race from different worker threads.
+            payload = getattr(event, "payload", {})
+            study_id = str(payload.get("study_id", "")).strip() if hasattr(payload, "get") else ""
+            if not study_id:
+                return
+            with self._study_event_lock:
+                sequence = self._study_event_sequences.get(study_id, 0) + 1
+                self._study_event_sequences[study_id] = sequence
+            # Signal delivery is explicitly queued to this QWidget's owning
+            # thread. Project activation is rechecked after queue delivery.
+            self._queued_study_event.emit((event, study_id, sequence))
+            return
+        self._apply_application_event(event)
+
+    def _apply_queued_study_event(self, queued: Any) -> None:
+        """Apply an ordered study event on the workspace's Qt thread."""
+        if self._disposed or not isinstance(queued, tuple) or len(queued) != 3:
+            return
+        event, study_id, sequence = queued
+        if not isinstance(event, (StudyStarted, StudyCompleted, StudyFailed, StudyCancelled)):
+            return
+        if not isinstance(sequence, int) or isinstance(sequence, bool):
+            return
+        previous = self._applied_study_event_sequences.get(study_id, 0)
+        if sequence <= previous:
+            return
+        self._applied_study_event_sequences[study_id] = sequence
+        self._apply_application_event(event)
+
+    def _apply_application_event(self, event: Any) -> None:
+        """Apply an Application event; callers must be on the UI thread."""
+        if self._disposed:
+            return
         if isinstance(event, ProjectClosed):
             self._coordination_study.clear_in_progress()
             self._interaction.cancel()
@@ -1100,14 +1204,23 @@ class ProtectionWorkspace(QWidget):
                 self._application.protection_presentation = self._presentation
         self.refresh()
     def dispose(self) -> None:
+        if self._disposed:
+            return
+        self._disposed = True
+        try:
+            self._queued_study_event.disconnect(self._apply_queued_study_event)
+        except (RuntimeError, TypeError):
+            pass
         self.bind_instrumentation_navigator(None)
         for event_type, handler in tuple(self._subscriptions):
             self._application.event_bus.unsubscribe(event_type, handler)
         self._subscriptions.clear()
-        self._interaction.dispose()
-        self._state_machine.cancel()
+        self._explorer.dispose()
+        self._canvas.dispose()
         self._inspector.dispose()
         self._tcc_panel.dispose()
+        self._interaction.dispose()
+        self._state_machine.cancel()
 
 
 __all__ = [

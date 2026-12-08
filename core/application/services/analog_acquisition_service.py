@@ -120,6 +120,19 @@ class AnalogAcquisitionService:
             raise TypeError("measurement_channel_service must expose require() and publish_sample().")
         self._channels = measurement_channel_service
 
+    def prepare_registered(
+        self, *, registry: Any, profile_id: str, raw_value: float,
+        quality: MeasurementQuality = MeasurementQuality.GOOD,
+    ) -> PreparedAnalogSample:
+        """Prepare using the active project's validated typed profile."""
+        profile = registry.require(profile_id)
+        if profile.profile_kind != "ANALOG" or not isinstance(profile.configuration, AnalogInputConfiguration):
+            raise TypeError("Selected acquisition profile is not a typed ANALOG profile.")
+        return self.prepare(
+            channel_id=profile.channel_id, configuration=profile.configuration,
+            raw_value=raw_value, quality=quality,
+        )
+
     def prepare(
         self, *, channel_id: str, configuration: AnalogInputConfiguration,
         raw_value: float, quality: MeasurementQuality = MeasurementQuality.GOOD,

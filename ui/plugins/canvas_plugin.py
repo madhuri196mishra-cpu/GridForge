@@ -239,6 +239,7 @@ class CanvasPlugin:
         composition = self._composition
         projection = getattr(composition, "sld_canvas_projection", None)
         renderer = self._sld_canvas_render_system
+        view = getattr(composition, "view", None)
         return {
             "projection": (
                 projection.last_project_metrics
@@ -248,6 +249,11 @@ class CanvasPlugin:
             "renderer": (
                 renderer.last_sync_metrics
                 if isinstance(renderer, SLDCanvasRenderSystem)
+                else {}
+            ),
+            "viewport": (
+                view.last_view_metrics
+                if callable(getattr(view, "last_view_metrics", None))
                 else {}
             ),
         }

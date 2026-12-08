@@ -69,6 +69,10 @@ from .services.control_service import ControlApplicationService
 from .services.model_service import ModelService
 from .services.protection_configuration_service import ProtectionConfigurationService
 from .services.measurement_channel_service import MeasurementChannelService, MeasurementSampleAttestation
+from .services.acquisition_profile_registry import AcquisitionProfileRegistry
+from .services.acquisition_adapter import AcquisitionHealthService, AcquisitionRuntimeService
+from .services.analog_acquisition_service import AnalogAcquisitionService
+from .services.temperature_acquisition_service import TemperatureAcquisitionService
 from .services.instrumentation_wiring_service import InstrumentationWiringService, InstrumentationWiringCommandHandlers
 from .services.instrumentation_receiver_compatibility import validate_inventory_receiver_bindings
 from .services.temperature_instrument_service import TemperatureInstrumentService, TemperatureInstrumentCommandHandlers
@@ -731,10 +735,9 @@ def create_application(
         insertion_service = ElectricalInsertionService(
             command_executor=command_manager.execute_in_transaction,
         )
-        command_manager.register_handler(
-            "connectivity.insert_equipment_into_connection",
-            ElectricalInsertionCommandHandlers(insertion_service).execute,
-        )
+        insertion_handlers = ElectricalInsertionCommandHandlers(insertion_service)
+        for command_type, handler in insertion_handlers.handlers().items():
+            command_manager.register_handler(command_type, handler)
         def draft_provider(document_id=None):
             if application is None:
                 return None
@@ -769,6 +772,10 @@ def create_application(
         temperature_instrument_service=temperature_instrument_service,
     )
     measurement_channel_service.bind_execution_lock(application._execution_lock)
+    application.acquisition_health_service = (
+        AcquisitionHealthService(measurement_channel_service, clock=measurement_clock)
+        if measurement_clock is not None else None
+    )
 
     def measurement_channel_is_referenced(channel_id: str) -> bool:
         if protection_configuration_service.references_measurement_channel(channel_id):
@@ -876,12 +883,16 @@ def create_application(
 
     persistence = ProjectPersistenceService()
     dynamic_models = DynamicMachineModelRegistry()
+    acquisition_profile_registry = AcquisitionProfileRegistry()
+    analog_acquisition_service = AnalogAcquisitionService(measurement_channel_service)
+    temperature_acquisition_service = TemperatureAcquisitionService(measurement_channel_service)
     active_acquisition_profiles: tuple[Mapping[str, Any], ...] = ()
 
     def activate_project_state(context: ProjectContext | None, loaded, network: Network, generation: int):
         """Install project-scoped protection/dynamic runtime state transactionally."""
         nonlocal synchronism_guard, active_acquisition_profiles
         previous_acquisition_profiles = active_acquisition_profiles
+        previous_acquisition_registry_state = acquisition_profile_registry.snapshot_state()
         previous_configuration = protection_configuration_service.configuration
         previous_synchronism_guard = synchronism_guard
         previous_measurement_state = measurement_channel_service.snapshot_state()
@@ -917,6 +928,7 @@ def create_application(
         def restore_project_state() -> None:
             nonlocal synchronism_guard, active_acquisition_profiles
             active_acquisition_profiles = previous_acquisition_profiles
+            acquisition_profile_registry.restore_state(previous_acquisition_registry_state)
             synchronism_guard = previous_synchronism_guard
             measurement_channel_service.restore_state(previous_measurement_state)
             instrumentation_wiring_service.restore_state(previous_wiring_state)
@@ -958,6 +970,15 @@ def create_application(
                 generation=generation,
             )
             temperature_instrument_service.validate_measurement_channels()
+            if context is None:
+                acquisition_profile_registry.deactivate()
+            else:
+                acquisition_profile_registry.activate(
+                    project_id=context.project_id,
+                    profiles=loaded.acquisition_profiles if loaded is not None else (),
+                    network=network,
+                    channels=measurement_channel_service.channels,
+                )
             active_acquisition_profiles = (
                 tuple(dict(item) for item in loaded.acquisition_profiles)
                 if context is not None and loaded is not None else ()
@@ -1205,7 +1226,7 @@ def create_application(
             instrumentation_wiring=instrumentation_wiring_service.inventory,
             temperature_instruments=temperature_instrument_service.inventory,
             configuration_reviews=application.configuration_reviews,
-            acquisition_profiles=active_acquisition_profiles,
+            acquisition_profiles=acquisition_profile_registry.serialize_definitions(),
             protection_presentation=(                application.protection_presentation.to_dict()
                 if callable(getattr(getattr(application, "protection_presentation", None), "to_dict", None))
                 else getattr(application, "protection_presentation", None)
@@ -1214,7 +1235,40 @@ def create_application(
     def new_network() -> Network:
         return Network()
 
+    def upsert_acquisition_profile(profile: Mapping[str, Any]):
+        context = application.project_lifecycle.context
+        if context is None or acquisition_profile_registry.project_id != context.project_id:
+            raise RuntimeError("Acquisition profile authoring requires the active project's registry.")
+        return acquisition_profile_registry.upsert_profile(
+            profile, network=application.project_lifecycle.network,
+            channels=measurement_channel_service.channels,
+        )
+
+    def remove_acquisition_profile(profile_id: str) -> None:
+        context = application.project_lifecycle.context
+        if context is None or acquisition_profile_registry.project_id != context.project_id:
+            raise RuntimeError("Acquisition profile editing requires the active project's registry.")
+        acquisition_profile_registry.remove_profile(
+            profile_id, network=application.project_lifecycle.network,
+            channels=measurement_channel_service.channels,
+        )
+
     application.dynamic_models = dynamic_models
+    application.upsert_acquisition_profile = upsert_acquisition_profile
+    application.remove_acquisition_profile = remove_acquisition_profile
+    application.acquisition_profile_registry = acquisition_profile_registry
+    application.analog_acquisition_service = analog_acquisition_service
+    application.temperature_acquisition_service = temperature_acquisition_service
+    application.acquisition_runtime_service = (
+        AcquisitionRuntimeService(
+            registry=acquisition_profile_registry,
+            analog_service=analog_acquisition_service,
+            temperature_service=temperature_acquisition_service,
+            measurement_channel_service=measurement_channel_service,
+            health_service=application.acquisition_health_service,
+        )
+        if application.acquisition_health_service is not None else None
+    )
     application.instrumentation_wiring_service = instrumentation_wiring_service
     application.temperature_instrument_service = temperature_instrument_service
 
@@ -1441,7 +1495,7 @@ def create_application(
             return None
         machine_system = MultiMachineSystem(prepared.machines)
         event_state = TransientEventState.from_snapshot(prepared.network)
-        network_runtime = TransientNetworkRuntime(event_state, machine_system)
+        network_runtime = TransientNetworkRuntime(event_state, machine_system, thermal_environment=prepared.thermal_environment, base_mva=prepared.base_mva, bus_voltage_bases_kv=prepared.bus_voltage_bases_kv)
         event_manager = EventManager()
         configure_transient_events(request, event_manager, event_state)
         dae_solver = DAESolver(machine_system, network_runtime.solve, prepared.mechanical_powers, integrator=Integrator("RK4"))
@@ -1628,15 +1682,30 @@ def recover_application(
         # workspace, and degraded-instance integrity check has passed.
         recovery_composition.commit_replacement(replacement)
         return replacement
-    except BaseException:
+    except BaseException as recovery_error:
         # The composition owner holds UI/workspace resources that are outside
-        # the headless Application's ownership. Dispose that staged graph before
-        # releasing the candidate's executor; disposal is required to be safe
-        # even when configuration or activation failed partway through.
+        # the headless Application's ownership. Attempt both cleanup operations,
+        # but never let a cleanup failure replace the recovery failure that
+        # explains why the candidate could not be committed.
+        cleanup_errors: list[tuple[str, BaseException]] = []
         try:
             recovery_composition.dispose_replacement(replacement)
-        finally:
-            replacement._commit_executor.shutdown(wait=False, cancel_futures=True)
+        except BaseException as cleanup_error:
+            cleanup_errors.append(("candidate UI disposal", cleanup_error))
+        try:
+            replacement.shutdown(wait=False)
+        except BaseException as cleanup_error:
+            cleanup_errors.append(("replacement Application shutdown", cleanup_error))
+
+        for cleanup_stage, cleanup_error in cleanup_errors:
+            try:
+                recovery_error.add_note(
+                    f"Recovery cleanup also failed during {cleanup_stage}: "
+                    f"{type(cleanup_error).__name__}: {cleanup_error}"
+                )
+            except (AttributeError, TypeError):
+                # Preserve the primary exception on runtimes without notes.
+                pass
         raise
 
 

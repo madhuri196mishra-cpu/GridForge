@@ -332,7 +332,19 @@ class SLDCanvasRenderSystem:
             raise TypeError("selection_manager must expose get_selected_ids().")
         if not callable(getattr(selection_manager, "is_selected", None)):
             raise TypeError("selection_manager must expose is_selected().")
+        previous = self._selection_manager
+        if previous is not None and previous is not selection_manager:
+            unregister = getattr(previous, "unregister_item", None)
+            if callable(unregister):
+                for items in tuple(getattr(self, "_items", {}).values()):
+                    for item in items:
+                        unregister(item)
         self._selection_manager = selection_manager
+        register = getattr(selection_manager, "register_item", None)
+        if callable(register):
+            for items in tuple(getattr(self, "_items", {}).values()):
+                for item in items:
+                    register(item)
 
     @property
     def selection_manager(self) -> Any:
@@ -838,12 +850,19 @@ class SLDCanvasRenderSystem:
                     degraded.setOpacity(float(node.layer_opacity))
                     degraded.setVisible(bool(node.layer_visible))
                     self._scene.addItem(degraded)
+                    if self._selection_manager is not None:
+                        register_selection_item = getattr(self._selection_manager, "register_item", None)
+                        if callable(register_selection_item):
+                            register_selection_item(degraded)
                     self._items[node.node_id] = (degraded,)
                 else:
                     degraded.setToolTip(
                         f"Unsupported presentation [{code}]\n"
                         f"node={node.node_id} equipment={getattr(degraded, 'object_id', node.node_id)}\n{message}"
                     )
+                self._apply_layer_lock_presentation(
+                    degraded, node.layer_id, node.layer_locked
+                )
                 self._render_signatures[node.node_id] = signature
                 self._degraded_node_ids.add(node.node_id)
                 realized[node.node_id] = degraded
@@ -852,6 +871,9 @@ class SLDCanvasRenderSystem:
             item.setZValue(self._layer_z(node.layer_order, self.EQUIPMENT_Z_VALUE))
             item.setOpacity(float(node.layer_opacity))
             item.setVisible(bool(node.layer_visible))
+            self._apply_layer_lock_presentation(
+                item, node.layer_id, node.layer_locked
+            )
             if callable(getattr(item, "set_visual_state", None)):
                 item.set_visual_state(VisualState.NORMAL)
             self._attach_realized_item(item, register_snap=True)
@@ -899,6 +921,7 @@ class SLDCanvasRenderSystem:
                 item.setZValue(self._layer_z(layer.order, self.EQUIPMENT_Z_VALUE))
                 item.setOpacity(float(layer.opacity))
                 item.setVisible(bool(layer.visible))
+                self._apply_layer_lock_presentation(item, layer.layer_id, layer.locked)
                 self._attach_realized_item(item, register_snap=True)
                 if previous_degraded is not None:
                     self._remove_realized(render_id)
@@ -964,6 +987,10 @@ class SLDCanvasRenderSystem:
                     )
                     fallback.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
                     self._scene.addItem(fallback)
+                    if self._selection_manager is not None:
+                        register_selection_item = getattr(self._selection_manager, "register_item", None)
+                        if callable(register_selection_item):
+                            register_selection_item(fallback)
                     self._items[render_id] = (fallback,)
                 fallback.setZValue(self._layer_z(layer.order, self.EQUIPMENT_Z_VALUE))
                 fallback.setOpacity(float(layer.opacity))
@@ -1120,6 +1147,9 @@ class SLDCanvasRenderSystem:
                 item.setOpacity(float(connection.layer_opacity))
                 item.setVisible(bool(connection.layer_visible))
                 item.set_visual_route(source, target, route_points, ownership=connection.route.ownership)
+                self._apply_layer_lock_presentation(
+                    item, connection.layer_id, connection.layer_locked
+                )
                 self._bind_route_edit_item(item)
                 if callable(getattr(item, "set_visual_state", None)):
                     item.set_visual_state(VisualState.NORMAL)
@@ -1181,6 +1211,7 @@ class SLDCanvasRenderSystem:
                 item.setZValue(self._layer_z(layer.order, self.CONNECTION_Z_VALUE))
                 item.setOpacity(float(layer.opacity))
                 item.setVisible(bool(layer.visible))
+                self._apply_layer_lock_presentation(item, layer.layer_id, layer.locked)
                 if callable(getattr(item, "set_visual_state", None)):
                     # Draft wires are authoring previews, not committed Core
                     # connectivity. Keep them visibly distinct until commit.
@@ -1246,6 +1277,9 @@ class SLDCanvasRenderSystem:
             item.setOpacity(float(annotation.layer_opacity))
             item.setVisible(bool(annotation.visible) and bool(annotation.layer_visible) and self._zoom_level >= self._annotation_min_zoom)
             item.setZValue(self._layer_z(annotation.layer_order, self.ANNOTATION_Z_VALUE))
+            self._apply_layer_lock_presentation(
+                item, annotation.layer_id, annotation.layer_locked
+            )
             self._attach_realized_item(item)
             if previous_item is not None:
                 self._remove_realized(render_id)
@@ -1564,6 +1598,66 @@ class SLDCanvasRenderSystem:
             connection.layer_order, connection.layer_locked,
         ))
 
+    @staticmethod
+    def _apply_layer_lock_presentation(item: Any, layer_id: str, locked: bool) -> None:
+        """Expose lock identity on realized graphics without disabling inspection."""
+        normalized_layer = str(layer_id).strip()
+        if not normalized_layer:
+            raise ValueError("SLD graphics lock metadata requires a layer identity.")
+        item.gridforge_layer_id = normalized_layer
+        item.gridforge_layer_locked = bool(locked)
+        tooltip_getter = getattr(item, "toolTip", None)
+        tooltip_setter = getattr(item, "setToolTip", None)
+        if not callable(tooltip_setter):
+            return
+        current_tooltip = str(tooltip_getter()) if callable(tooltip_getter) else ""
+        previous_lock_tooltip = getattr(item, "_gridforge_lock_tooltip", None)
+        base_tooltip = getattr(item, "_gridforge_base_tooltip", None)
+        if base_tooltip is None or (
+            previous_lock_tooltip is not None
+            and current_tooltip != previous_lock_tooltip
+        ):
+            base_tooltip = current_tooltip
+            item._gridforge_base_tooltip = base_tooltip
+        if locked:
+            prefix = f"🔒 Locked SLD layer: {normalized_layer}. Unlock this layer to edit."
+            composed_tooltip = f"{prefix}\n{base_tooltip}" if base_tooltip else prefix
+            tooltip_setter(composed_tooltip)
+            item._gridforge_lock_tooltip = composed_tooltip
+            badge = getattr(item, "_gridforge_lock_badge", None)
+            if badge is None:
+                badge = QGraphicsTextItem("🔒")
+                badge.setParentItem(item)
+                badge.setAcceptedMouseButtons(Qt.NoButton)
+                badge.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+                badge.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+                badge.setZValue(1000.0)
+                badge.setToolTip(prefix)
+                item._gridforge_lock_badge = badge
+            bounds = item.boundingRect()
+            badge_bounds = badge.boundingRect()
+            badge.setPos(
+                float(bounds.right()) - float(badge_bounds.width()),
+                float(bounds.top()),
+            )
+        else:
+            tooltip_setter(base_tooltip)
+            item._gridforge_lock_tooltip = None
+            badge = getattr(item, "_gridforge_lock_badge", None)
+            if badge is not None:
+                scene_getter = getattr(badge, "scene", None)
+                scene = scene_getter() if callable(scene_getter) else None
+                if scene is not None:
+                    scene.removeItem(badge)
+                badge.setParentItem(None)
+                delattr(item, "_gridforge_lock_badge")
+
+        # Terminal-block labels are selectable for inspection but must not
+        # retain Qt's independent drag path when their owning layer is locked.
+        set_flag = getattr(item, "setFlag", None)
+        if callable(set_flag) and hasattr(item, "_layout_identity"):
+            set_flag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, not bool(locked))
+
     def _attach_realized_item(self, item: Any, *, register_snap: bool = False) -> None:
         """Attach a transient item atomically with its optional snap registration.
 
@@ -1571,6 +1665,10 @@ class SLDCanvasRenderSystem:
         resources before propagating the failure to the caller.
         """
         self._scene.addItem(item)
+        if self._selection_manager is not None:
+            register_selection_item = getattr(self._selection_manager, "register_item", None)
+            if callable(register_selection_item):
+                register_selection_item(item)
         try:
             if (
                 register_snap
@@ -1579,6 +1677,13 @@ class SLDCanvasRenderSystem:
             ):
                 self._snap_system.register_item(item)
         except Exception:
+            try:
+                if self._selection_manager is not None:
+                    unregister_selection_item = getattr(self._selection_manager, "unregister_item", None)
+                    if callable(unregister_selection_item):
+                        unregister_selection_item(item)
+            except Exception:
+                _LOGGER.exception("Failed to roll back selection lookup registration")
             try:
                 self._snap_system.unregister_item(item)
             except Exception:
@@ -1590,31 +1695,70 @@ class SLDCanvasRenderSystem:
             raise
 
     def _remove_realized(self, item_id: str) -> None:
-        """Best-effort cleanup that cannot strand later items after one failure."""
-        items = self._items.pop(item_id, ())
-        try:
-            for item in items:
-                try:
-                    self._unbind_route_edit_item(item)
-                except Exception:
-                    _LOGGER.exception("Failed to unbind route-edit callback for SLD item %s", item_id)
-                try:
-                    if self._snap_system is not None and callable(getattr(self._snap_system, "unregister_item", None)):
-                        self._snap_system.unregister_item(item)
-                except Exception:
-                    _LOGGER.exception("Failed to unregister snap candidate for SLD item %s", item_id)
-                try:
-                    if item is not None and item.scene() is self._scene:
+        """Remove one realization without dropping ownership before cleanup succeeds."""
+        items = self._items.get(item_id, ())
+        retained: list[Any] = []
+        for item in items:
+            cleanup_failed = False
+            try:
+                self._unbind_route_edit_item(item)
+            except (RuntimeError, ReferenceError):
+                # A deleted Qt wrapper cannot retain a live callback target.
+                pass
+            except Exception:
+                cleanup_failed = True
+                _LOGGER.exception("Failed to unbind route-edit callback for SLD item %s", item_id)
+
+            try:
+                if self._selection_manager is not None:
+                    unregister_selection_item = getattr(self._selection_manager, "unregister_item", None)
+                    if callable(unregister_selection_item):
+                        unregister_selection_item(item)
+            except (RuntimeError, ReferenceError):
+                pass
+            except Exception:
+                cleanup_failed = True
+                _LOGGER.exception("Failed to unregister selection lookup item for SLD item %s", item_id)
+
+            try:
+                if self._snap_system is not None and callable(getattr(self._snap_system, "unregister_item", None)):
+                    self._snap_system.unregister_item(item)
+            except (RuntimeError, ReferenceError):
+                pass
+            except Exception:
+                cleanup_failed = True
+                _LOGGER.exception("Failed to unregister snap candidate for SLD item %s", item_id)
+
+            try:
+                if item is not None:
+                    scene = item.scene()
+                    if scene is self._scene:
                         self._scene.removeItem(item)
-                except Exception:
-                    _LOGGER.exception("Failed to remove SLD graphics item %s from scene", item_id)
-        finally:
-            self._render_signatures.pop(item_id, None)
-            self._annotation_base_visibility.pop(item_id, None)
-            self._annotation_priorities.pop(item_id, None)
-            self._degraded_diagnostics.pop(item_id, None)
-            self._clear_reported_diagnostic(item_id)
-            self._degraded_node_ids.discard(item_id)
+                    elif scene is not None:
+                        cleanup_failed = True
+            except (RuntimeError, ReferenceError):
+                # The C++ graphics object is already gone; there is no scene item to retry.
+                pass
+            except Exception:
+                cleanup_failed = True
+                _LOGGER.exception("Failed to remove SLD graphics item %s from scene", item_id)
+
+            if cleanup_failed:
+                retained.append(item)
+
+        if retained:
+            # Keep the exact objects reachable so a later synchronize()/clear()
+            # can retry unregister/detach operations that failed transiently.
+            self._items[item_id] = retained
+            return
+
+        self._items.pop(item_id, None)
+        self._render_signatures.pop(item_id, None)
+        self._annotation_base_visibility.pop(item_id, None)
+        self._annotation_priorities.pop(item_id, None)
+        self._degraded_diagnostics.pop(item_id, None)
+        self._clear_reported_diagnostic(item_id)
+        self._degraded_node_ids.discard(item_id)
 
     def clear(self) -> None:
         """Clear every tracked realization even if individual cleanup steps fail."""

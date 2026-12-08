@@ -98,6 +98,11 @@ class Controller(QObject):
             raise RuntimeError("Controller has no canonical SLDController deletion capability.")
         try:
             return bool(controller.delete_selection())
+        except ValueError as exc:
+            # Lock-aware deletion preflight is a user interaction result, not
+            # an unhandled canvas exception. Preserve selection for inspection.
+            self.show_status_message(str(exc))
+            return False
         finally:
             self.state_changed.emit()
 

@@ -34,7 +34,11 @@ class RTD(ElectricalObject):
     """Physical RTD element with configuration-specific lead terminals."""
 
     TYPE = "RTD"
-    __slots__ = ("_wiring_configuration", "_in_service", "_terminals")
+    __slots__ = (
+        "_wiring_configuration", "_in_service",
+        "_terminal_a", "_terminal_b", "_terminal_b1", "_terminal_b2",
+        "_terminal_a1", "_terminal_a2",
+    )
 
     def __init__(
         self, id: str, *, name: str = "",
@@ -57,15 +61,13 @@ class RTD(ElectricalObject):
         supplied = dict(endpoints or {})
         if set(supplied) - set(roles):
             raise ValueError("RTD endpoints contain roles not present in its declared wiring configuration.")
-        terminals = []
-        for role in roles:
-            terminal = Terminal(owner=self, role=role)
-            if supplied.get(role) is not None:
+        for role in ("A", "B", "B1", "B2", "A1", "A2"):
+            terminal = Terminal(owner=self, role=role) if role in roles else None
+            if terminal is not None and supplied.get(role) is not None:
                 terminal.attach(supplied[role])
-            terminals.append(terminal)
+            setattr(self, f"_terminal_{role.lower()}", terminal)
         self._wiring_configuration = configuration
         self._in_service = in_service
-        self._terminals = tuple(terminals)
 
     @property
     def wiring_configuration(self) -> RTDWiringConfiguration:
@@ -83,7 +85,12 @@ class RTD(ElectricalObject):
 
     @property
     def terminals(self) -> tuple[Terminal, ...]:
-        return self._terminals
+        roles = {
+            RTDWiringConfiguration.TWO_WIRE: ("A", "B"),
+            RTDWiringConfiguration.THREE_WIRE: ("A", "B1", "B2"),
+            RTDWiringConfiguration.FOUR_WIRE: ("A1", "A2", "B1", "B2"),
+        }[self._wiring_configuration]
+        return tuple(getattr(self, f"_terminal_{role.lower()}") for role in roles)
 
     def validate_parameters(self) -> bool:
         super().validate_parameters()
@@ -92,7 +99,7 @@ class RTD(ElectricalObject):
             RTDWiringConfiguration.THREE_WIRE: {"A", "B1", "B2"},
             RTDWiringConfiguration.FOUR_WIRE: {"A1", "A2", "B1", "B2"},
         }[self._wiring_configuration]
-        if {terminal.role for terminal in self._terminals} != expected:
+        if {terminal.role for terminal in self.terminals} != expected:
             raise ValueError("RTD terminal roles do not match its declared wiring configuration.")
         return True
 

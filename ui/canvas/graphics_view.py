@@ -33,15 +33,21 @@ Author:
 
 from __future__ import annotations
 
+from core.application.services.insertion_contract import INSERTION_CONTRACTS
+
 import math
+from collections import deque
+from collections.abc import Mapping
+from dataclasses import replace
+from time import perf_counter
 from typing import Any, Optional
 
-from ui.core.qt import QAction, QBrush, QGraphicsScene, QGraphicsView, QMenu, QPainter, QPointF, QRectF, Qt, Signal, QHBoxLayout, QToolButton, QWidget
+from ui.core.qt import QAction, QBrush, QComboBox, QDialog, QDialogButtonBox, QEvent, QFormLayout, QGraphicsScene, QGraphicsView, QMenu, QPainter, QPointF, QRectF, Qt, Signal, QHBoxLayout, QToolButton, QWidget, QLabel
 from ui.styling.presentation_style import token_color
 from ui.canvas.interaction_manager import InteractionManager
 from ui.canvas.navigation_controller import NavigationController
 from ui.canvas.mouse_event_adapter import CanvasMouseEvent
-from ui.canvas.canvas_hit import CanvasHitTarget
+from ui.canvas.canvas_hit import CanvasHitKind, CanvasHitTarget
 
 
 class GraphicsView(QGraphicsView):
@@ -77,6 +83,8 @@ class GraphicsView(QGraphicsView):
         self._last_cursor_scene_position: tuple[float, float] | None = None
         self.interaction_manager = interaction_manager
         self.navigation_controller = navigation_controller
+        self._terminal_zoom_listener = None
+        self._terminal_ambiguity_tooltip = ""
         self._palette_drag_equipment_type: str | None = None
         self._palette_drag_previous_tool_id: str | None = None
         self._palette_drag_insertion_started = False
@@ -84,10 +92,16 @@ class GraphicsView(QGraphicsView):
         self._palette_drag_preview_started = False
         self._space_pan_active = False
         self._navigation_pan_button: int | None = None
+        self._input_dispatch_samples: dict[str, deque[float]] = {}
+        self._paint_samples: deque[float] = deque(maxlen=512)
 
         if self._scene.parent() is None:
             self._scene.setParent(self)
         self.setScene(self._scene)
+        if self.navigation_controller is not None:
+            self._terminal_zoom_listener = self._apply_terminal_zoom_level
+            self.navigation_controller.add_zoom_changed_listener(self._terminal_zoom_listener)
+            self._apply_terminal_zoom_level(self.navigation_controller.get_zoom_level())
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)
         self.setObjectName("SLDCanvasView")
@@ -180,6 +194,7 @@ class GraphicsView(QGraphicsView):
 
         self._symbol_rotation_actions = []
         self._routed_shortcut_actions = []
+        self._action_router = None
 
         if sld_controller is not None:
             self.bind_sld_controller(sld_controller)
@@ -187,6 +202,85 @@ class GraphicsView(QGraphicsView):
         self._scene.selectionChanged.connect(self._refresh_contextual_tool_strip)
         self.horizontalScrollBar().valueChanged.connect(self._refresh_contextual_tool_strip)
         self.verticalScrollBar().valueChanged.connect(self._refresh_contextual_tool_strip)
+
+    @staticmethod
+    def _summarize_timing_samples(samples: Any) -> dict[str, float | int]:
+        """Summarize bounded monotonic timing samples without retaining Qt events."""
+        values = sorted(float(value) for value in samples)
+        if not values:
+            return {"count": 0, "last_ms": 0.0, "p50_ms": 0.0, "p95_ms": 0.0, "max_ms": 0.0}
+
+        def percentile(fraction: float) -> float:
+            index = max(0, min(len(values) - 1, math.ceil(fraction * len(values)) - 1))
+            return values[index] * 1000.0
+
+        return {
+            "count": len(values),
+            "last_ms": float(samples[-1]) * 1000.0,
+            "p50_ms": percentile(0.50),
+            "p95_ms": percentile(0.95),
+            "max_ms": values[-1] * 1000.0,
+        }
+
+    def _record_input_dispatch(self, event_name: str, started: float) -> None:
+        samples = self._input_dispatch_samples.setdefault(event_name, deque(maxlen=512))
+        samples.append(max(0.0, perf_counter() - started))
+
+    @property
+    def last_view_metrics(self) -> dict[str, dict[str, float | int]]:
+        """Return recent UI-thread paint and input-dispatch durations in milliseconds.
+
+        These are bounded diagnostic samples, not frame-rate or input-to-visible
+        measurements. They retain no Qt events and do not schedule extra paints.
+        """
+        return {
+            "paint": self._summarize_timing_samples(self._paint_samples),
+            "input_dispatch": {
+                name: self._summarize_timing_samples(samples)
+                for name, samples in self._input_dispatch_samples.items()
+            },
+        }
+
+    def paintEvent(self, event: Any) -> None:
+        started = perf_counter()
+        try:
+            super().paintEvent(event)
+        finally:
+            self._paint_samples.append(max(0.0, perf_counter() - started))
+
+    def viewportEvent(self, event: Any) -> bool:
+        """Measure viewport-delivered mouse/wheel dispatch at the Qt viewport boundary."""
+        event_names = (
+            (QEvent.Type.MouseButtonPress, "mouse_press"),
+            (QEvent.Type.MouseButtonRelease, "mouse_release"),
+            (QEvent.Type.MouseMove, "mouse_move"),
+            (QEvent.Type.MouseButtonDblClick, "mouse_double_click"),
+            (QEvent.Type.Wheel, "wheel"),
+        )
+        event_name = next(
+            (name for kind, name in event_names if event.type() == kind), None
+        )
+        if event_name is None:
+            return super().viewportEvent(event)
+        started = perf_counter()
+        try:
+            return super().viewportEvent(event)
+        finally:
+            self._record_input_dispatch(event_name, started)
+
+    def event(self, event: Any) -> bool:
+        """Measure key dispatch without changing Qt event routing."""
+        event_type = event.type()
+        if event_type not in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            return super().event(event)
+        event_name = (
+            "key_press" if event_type == QEvent.Type.KeyPress else "key_release"
+        )
+        started = perf_counter()
+        try:
+            return super().event(event)
+        finally:
+            self._record_input_dispatch(event_name, started)
 
     def bind_action_router(self, action_router: Any) -> None:
         """Bind SLD-scoped shortcuts to the canonical UIActionRouter.
@@ -197,6 +291,11 @@ class GraphicsView(QGraphicsView):
         """
         if action_router is None or not callable(getattr(action_router, "dispatch", None)):
             raise TypeError("action_router must provide dispatch().")
+        if not callable(getattr(action_router, "is_enabled", None)):
+            raise TypeError("action_router must provide is_enabled().")
+        if not hasattr(action_router, "definitions"):
+            raise TypeError("action_router must expose canonical definitions.")
+        self._action_router = action_router
         for action in tuple(self._routed_shortcut_actions):
             self.removeAction(action)
             action.deleteLater()
@@ -306,25 +405,116 @@ class GraphicsView(QGraphicsView):
         if active_nodes is not None and node.node_id not in active_nodes:
             return None, None
 
-        item = selection_manager.get_item_for_id(selected_ids[0], scene=self._scene)
-        if item is None or getattr(item, "symbol_instance", None) is None:
-            accepted_item_ids = {
-                selected_id,
-                str(getattr(node, "node_id", "")),
-                str(getattr(node, "equipment_id", "")),
-                f"presentation:{getattr(node, 'node_id', '')}",
-            }
-            item = next(
-                (
-                    candidate for candidate in self._scene.items()
-                    if str(getattr(candidate, "object_id", "")) in accepted_item_ids
-                    and getattr(candidate, "symbol_instance", None) is not None
-                ),
-                None,
-            )
+        accepted_item_ids = (
+            selected_id,
+            str(getattr(node, "node_id", "")),
+            str(getattr(node, "equipment_id", "")),
+            f"presentation:{getattr(node, 'node_id', '')}",
+        )
+        candidates = selection_manager.get_items_for_ids(
+            accepted_item_ids, scene=self._scene
+        )
+        item = next(
+            (
+                candidate for candidate in candidates
+                if str(getattr(candidate, "object_id", "")) in accepted_item_ids
+                and getattr(candidate, "symbol_instance", None) is not None
+            ),
+            None,
+        )
         if item is None or getattr(item, "symbol_instance", None) is None:
             return None, None
         return node, item
+
+    def _selected_draft_equipment(self):
+        """Resolve exactly one selected DraftNetwork equipment item in the active document."""
+        if self.tool_manager is None:
+            return None
+        application = getattr(self.controller, "application", None)
+        presentation = getattr(application, "presentation", None)
+        document_id = getattr(presentation, "document_id", None)
+        document = getattr(self.sld_controller, "active_document", None)
+        if (application is None or not isinstance(document_id, str) or not document_id.strip()
+                or document is None
+                or getattr(document, "document_id", document_id) != document_id
+                or getattr(document, "model", None) is not getattr(presentation, "model", None)):
+            return None
+        manager = getattr(self.tool_manager, "selection_manager", None)
+        if manager is None:
+            return None
+        selected = tuple(manager.get_selected_ids(domain=getattr(manager, "NODE", "node")))
+        if len(selected) != 1:
+            return None
+        draft_id = str(selected[0])
+        reader = getattr(application, "read_draft_network", None)
+        if not callable(reader):
+            return None
+        try:
+            snapshot = reader(document_id=document_id)
+        except (RuntimeError, TypeError, ValueError):
+            # A document switch can race selection refresh. Treat that as a
+            # stale selection, not as an exception escaping the Qt event path.
+            return None
+        if not isinstance(snapshot, Mapping):
+            return None
+        equipment = next((item for item in snapshot.get("equipment", ())
+                          if isinstance(item, dict) and str(item.get("draft_id", "")) == draft_id), None)
+        if equipment is None:
+            return None
+        candidates = manager.get_items_for_ids((draft_id,), scene=self._scene)
+        item = next((candidate for candidate in candidates
+                     if str(getattr(candidate, "object_id", "")) == draft_id
+                     and callable(getattr(candidate, "mapRectToScene", None))
+                     and callable(getattr(candidate, "boundingRect", None))), None)
+        if item is None:
+            return None
+        return draft_id, equipment, item
+
+    def _rotate_selected_draft_equipment(self, operation: str) -> bool:
+        """Persist DraftNetwork symbol rotation through its Application command."""
+        resolved = self._selected_draft_equipment()
+        if resolved is None:
+            return False
+        draft_id, equipment, _item = resolved
+        raw_presentation = equipment.get("presentation", {})
+        if not isinstance(raw_presentation, Mapping):
+            self.controller.show_status_message("Draft equipment rotation rejected: invalid presentation data.")
+            return False
+        presentation = dict(raw_presentation)
+        raw_rotation = presentation.get("rotation", presentation.get("orientation", 0.0))
+        if isinstance(raw_rotation, bool) or not isinstance(raw_rotation, (int, float)):
+            self.controller.show_status_message("Draft equipment rotation rejected: invalid current orientation.")
+            return False
+        rotation = float(raw_rotation)
+        if not math.isfinite(rotation):
+            self.controller.show_status_message("Draft equipment rotation rejected: non-finite current orientation.")
+            return False
+        if operation == "rotate_ccw":
+            rotation = (rotation - 90.0) % 360.0
+        elif operation == "rotate_cw":
+            rotation = (rotation + 90.0) % 360.0
+        else:
+            return False
+        presentation["rotation"] = rotation
+        application = getattr(self.controller, "application", None)
+        document_id = getattr(getattr(application, "presentation", None), "document_id", None)
+        try:
+            from core.application.commands.draft_commands import UpdateDraftEquipmentCommand
+            result = application.execute(UpdateDraftEquipmentCommand(
+                draft_id=draft_id, changes={"presentation": presentation}, document_id=document_id,
+            ))
+        except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+            self.controller.show_status_message(f"Draft equipment rotation rejected: {exc}")
+            return False
+        if not getattr(result, "success", False):
+            self.controller.show_status_message(
+                "Draft equipment rotation rejected: "
+                + str(getattr(result, "message", "Application command failed."))
+            )
+            return False
+        self.controller.show_status_message(f"Draft equipment orientation: {rotation:g}°")
+        self._refresh_contextual_tool_strip()
+        return True
 
     def _rotation_selection_mode(self) -> str | None:
         """Return single/group only for a complete, active-document symbol selection."""
@@ -342,7 +532,9 @@ class GraphicsView(QGraphicsView):
         selected_ids = tuple(selection_manager.get_selected_ids(domain=node_domain))
         if len(selected_ids) == 1:
             node, item = self._selected_presentation_node()
-            return "single" if node is not None and item is not None else None
+            if node is not None and item is not None:
+                return "single"
+            return "draft_single" if self._selected_draft_equipment() is not None else None
         if len(selected_ids) < 2:
             return None
         select_tool = (
@@ -364,7 +556,7 @@ class GraphicsView(QGraphicsView):
 
     def can_rotate_single_selection(self) -> bool:
         """Whether Q/E may rotate exactly one active SLD symbol."""
-        return self._rotation_selection_mode() == "single"
+        return self._rotation_selection_mode() in {"single", "draft_single"}
 
     def apply_selection_rotation(
         self,
@@ -381,7 +573,7 @@ class GraphicsView(QGraphicsView):
         ):
             raise ValueError("Selection rotation must be exactly +90 or -90 degrees.")
         mode = self._rotation_selection_mode()
-        if mode == "single":
+        if mode in {"single", "draft_single"}:
             operation = "rotate_cw" if rotation_degrees > 0 else "rotate_ccw"
             return bool(self._apply_contextual_symbol_action(operation))
         if mode == "group" and not single_symbol_only:
@@ -411,13 +603,21 @@ class GraphicsView(QGraphicsView):
             else None
         )
         group_mode = rotation_mode == "group"
-        for button in self._single_symbol_buttons:
-            button.setVisible(not group_mode)
+        draft_single_mode = rotation_mode == "draft_single"
+        for index, button in enumerate(self._single_symbol_buttons):
+            button.setVisible(not group_mode and (not draft_single_mode or index < 2))
         for button in self._group_transform_buttons:
             button.setVisible(group_mode)
-        self._annotation_quadrant_button.setVisible(not group_mode)
+        self._annotation_quadrant_button.setVisible(not group_mode and not draft_single_mode)
 
-        if group_mode:
+        if draft_single_mode:
+            resolved = self._selected_draft_equipment()
+            if resolved is None:
+                self._contextual_strip.hide()
+                return
+            _draft_id, _equipment, item = resolved
+            scene_bounds = item.mapRectToScene(item.boundingRect())
+        elif group_mode:
             selected = select_tool.selected_transform_nodes()
             active_model = getattr(document, "model", None)
             application = getattr(self.controller, "application", None)
@@ -429,21 +629,38 @@ class GraphicsView(QGraphicsView):
             if not selected:
                 self._contextual_strip.hide()
                 return
-            scene_bounds_list = []
+            selection_manager = getattr(self.tool_manager, "selection_manager", None)
+            if selection_manager is None:
+                self._contextual_strip.hide()
+                return
+            accepted_ids_by_node = []
+            requested_ids = []
             for node, _symbol in selected:
                 if active_nodes is not None and node.node_id not in active_nodes:
                     self._contextual_strip.hide()
                     return
-                accepted_ids = {
+                accepted_ids = (
                     str(node.node_id),
                     str(node.equipment_id),
                     f"presentation:{node.node_id}",
-                }
-                item = next((
-                    candidate for candidate in self._scene.items()
-                    if str(getattr(candidate, "object_id", "")) in accepted_ids
-                    and getattr(candidate, "symbol_instance", None) is not None
-                ), None)
+                )
+                accepted_ids_by_node.append(accepted_ids)
+                requested_ids.extend(accepted_ids)
+            candidates = selection_manager.get_items_for_ids(
+                requested_ids, scene=self._scene
+            )
+            candidates_by_id = {
+                str(getattr(candidate, "object_id", "")): candidate
+                for candidate in candidates
+                if getattr(candidate, "symbol_instance", None) is not None
+            }
+            scene_bounds_list = []
+            for accepted_ids in accepted_ids_by_node:
+                item = next(
+                    (candidates_by_id.get(object_id) for object_id in accepted_ids
+                     if candidates_by_id.get(object_id) is not None),
+                    None,
+                )
                 if item is None:
                     self._contextual_strip.hide()
                     return
@@ -552,6 +769,13 @@ class GraphicsView(QGraphicsView):
         if self.sld_controller is None:
             self.controller.show_status_message("Contextual SLD editing is not bound to the active document.")
             return False
+        if self._selected_draft_equipment() is not None:
+            if operation in {"rotate_ccw", "rotate_cw"}:
+                return self._rotate_selected_draft_equipment(operation)
+            self.controller.show_status_message(
+                "Draft equipment currently supports rotation only; mirror editing is not enabled."
+            )
+            return False
         node, item = self._selected_presentation_node()
         if node is None or item is None:
             return False
@@ -615,10 +839,19 @@ class GraphicsView(QGraphicsView):
         self._palette_drag_preview_started = False
         return True
 
+    def _map_viewport_to_scene_precise(self, position: Any) -> QPointF:
+        """Map viewport coordinates through the inverse transform without rounding."""
+        viewport_point = QPointF(float(position.x()), float(position.y()))
+        inverse, invertible = self.viewportTransform().inverted()
+        if invertible:
+            return QPointF(inverse.map(viewport_point))
+        # A singular view transform cannot be inverted; retain Qt's mapping fallback.
+        return QPointF(self.mapToScene(viewport_point.toPoint()))
+
     def _palette_event_without_hit(self, event: Any) -> CanvasMouseEvent:
         position = event.position()
         viewport_point = QPointF(float(position.x()), float(position.y()))
-        scene_point = self.mapToScene(viewport_point.toPoint())
+        scene_point = self._map_viewport_to_scene_precise(viewport_point)
         modifiers = int(event.modifiers())
         return CanvasMouseEvent(
             position=viewport_point,
@@ -641,10 +874,10 @@ class GraphicsView(QGraphicsView):
             viewport = semantic.position
             x, y = float(viewport.x()), float(viewport.y())
             center = semantic.scene_position
-            left = self.mapToScene(QPointF(x - 15.0, y).toPoint())
-            right = self.mapToScene(QPointF(x + 15.0, y).toPoint())
-            up = self.mapToScene(QPointF(x, y - 15.0).toPoint())
-            down = self.mapToScene(QPointF(x, y + 15.0).toPoint())
+            left = self._map_viewport_to_scene_precise(QPointF(x - 15.0, y))
+            right = self._map_viewport_to_scene_precise(QPointF(x + 15.0, y))
+            up = self._map_viewport_to_scene_precise(QPointF(x, y - 15.0))
+            down = self._map_viewport_to_scene_precise(QPointF(x, y + 15.0))
             tolerance = max(
                 math.hypot(float(left.x()) - float(center.x()), float(left.y()) - float(center.y())),
                 math.hypot(float(right.x()) - float(center.x()), float(right.y()) - float(center.y())),
@@ -667,6 +900,52 @@ class GraphicsView(QGraphicsView):
         except (AttributeError, TypeError, ValueError, RuntimeError):
             return None
 
+    def _request_pt_cvt_primary_configuration(self) -> dict[str, str] | None:
+        """Collect explicit PT/CVT primary arrangement and conductor roles."""
+        dialog = QDialog(self)
+        dialog.setWindowTitle("PT/CVT Primary Connection")
+        dialog.setModal(True)
+        form = QFormLayout(dialog)
+        form.addRow(QLabel("Select the measured primary conductors. Phase-to-earth insertion is not yet available."))
+        arrangement = QComboBox(dialog)
+        arrangement.addItem("Phase-to-phase", "PHASE_TO_PHASE")
+        arrangement.addItem("Phase-to-neutral", "PHASE_TO_NEUTRAL")
+        role_a = QComboBox(dialog)
+        role_b = QComboBox(dialog)
+        form.addRow("Primary conductor A", role_a)
+        form.addRow("Primary conductor B", role_b)
+        form.insertRow(0, "Primary arrangement", arrangement)
+        def refresh_roles(*_args: Any) -> None:
+            selected_a = role_a.currentData()
+            role_a.blockSignals(True)
+            role_a.clear()
+            for role in ("A", "B", "C"):
+                role_a.addItem(role, role)
+            if selected_a in {"A", "B", "C"}:
+                role_a.setCurrentIndex(("A", "B", "C").index(selected_a))
+            role_a.blockSignals(False)
+            role_b.clear()
+            if arrangement.currentData() == "PHASE_TO_NEUTRAL":
+                role_b.addItem("N — Neutral", "N")
+            else:
+                for role in ("A", "B", "C"):
+                    if role != role_a.currentData():
+                        role_b.addItem(role, role)
+        arrangement.currentIndexChanged.connect(refresh_roles)
+        role_a.currentIndexChanged.connect(refresh_roles)
+        refresh_roles()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=dialog)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return {
+            "primary_connection_arrangement": str(arrangement.currentData()),
+            "primary_conductor_role_a": str(role_a.currentData()),
+            "primary_conductor_role_b": str(role_b.currentData()),
+        }
+
     def _begin_palette_insertion(self, event: Any) -> bool:
         semantic = self._adapt_palette_event(event)
         if semantic is None:
@@ -679,6 +958,10 @@ class GraphicsView(QGraphicsView):
         if not creation_context.active:
             return False
         draft = creation_context.require_draft()
+        contract = INSERTION_CONTRACTS.get(self._palette_drag_equipment_type)
+        shunt_primary = contract is not None and contract.insertion_mode == "SHUNT_PRIMARY"
+        if shunt_primary and not bool(getattr(semantic, "insertion_intent", False)):
+            return False
         insertion_tool = self.tool_manager.get_tool("electrical-insertion")
         parameters = dict(draft.snapshot_values())
         orientation = float(draft.orientation)
@@ -693,11 +976,18 @@ class GraphicsView(QGraphicsView):
                 return False
             hit_connection_id = getattr(hit, "core_connection_id", None)
             if (
-                getattr(getattr(hit, "kind", None), "value", None) == "simple_wire_segment"
+                not shunt_primary
+                and getattr(getattr(hit, "kind", None), "value", None) == "simple_wire_segment"
                 and hit_connection_id
                 and str(candidate.get("connection_id", "")) != str(hit_connection_id)
             ):
                 return False
+            primary_configuration: dict[str, str] = {}
+            if shunt_primary:
+                selected = self._request_pt_cvt_primary_configuration()
+                if selected is None:
+                    return False
+                primary_configuration = selected
             return bool(
                 self.tool_manager.begin_equipment_insertion(
                     self._palette_drag_equipment_type,
@@ -705,6 +995,7 @@ class GraphicsView(QGraphicsView):
                     orientation=orientation,
                     equipment_id=None,
                     initial_event=semantic,
+                    **primary_configuration,
                 )
             )
         except (KeyError, TypeError, ValueError, RuntimeError):
@@ -884,13 +1175,62 @@ class GraphicsView(QGraphicsView):
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
-        if self.interaction_manager is not None and self.interaction_manager.mouse_press(event):
-            return
+        if self.interaction_manager is not None:
+            semantic_event = event
+            adapter = getattr(self.interaction_manager, "input_adapter", None)
+            if adapter is not None and button == left_button:
+                semantic_event = adapter.adapt(event)
+                hit = semantic_event.presentation_hit
+                if hit.kind is CanvasHitKind.AMBIGUOUS_TERMINALS:
+                    menu = QMenu(self)
+                    menu.setTitle("Overlapping electrical terminals — choose endpoint")
+                    menu.setAccessibleName("Ambiguous electrical terminal chooser")
+                    menu.setToolTipsVisible(True)
+                    menu.addSection("Overlapping electrical terminals — choose endpoint")
+                    action_candidates = []
+                    for candidate_index, candidate in enumerate(hit.terminal_candidates):
+                        label = (
+                            f"{candidate.equipment_id} — {candidate.terminal_role}"
+                            f" [{candidate.terminal_id}]"
+                        )
+                        action = menu.addAction(label)
+                        action.setToolTip(
+                            "Select this canonical equipment terminal as the pointer target."
+                        )
+                        action.setData(candidate_index)
+                        action_candidates.append(candidate)
+                    viewport_position = (
+                        event.position()
+                        if callable(getattr(event, "position", None))
+                        else QPointF(float(event.pos().x()), float(event.pos().y()))
+                    )
+                    selected_action = menu.exec(
+                        self.viewport().mapToGlobal(viewport_position.toPoint())
+                    )
+                    selected_index = selected_action.data() if selected_action is not None else None
+                    selected_candidate = (
+                        action_candidates[selected_index]
+                        if isinstance(selected_index, int)
+                        and not isinstance(selected_index, bool)
+                        and 0 <= selected_index < len(action_candidates)
+                        else None
+                    )
+                    if selected_candidate is None:
+                        event.accept()
+                        return
+                    semantic_event = replace(
+                        semantic_event,
+                        object_id=selected_candidate.object_id,
+                        presentation_hit=selected_candidate,
+                    )
+            if self.interaction_manager.mouse_press(semantic_event):
+                return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: Any) -> None:
         navigation = self.navigation_controller
         if navigation is not None and navigation.is_panning:
+            self._update_terminal_ambiguity_tooltip(CanvasHitTarget.none())
             navigation.update_pan(self._event_viewport_position(event))
             event.accept()
             self._refresh_contextual_tool_strip()
@@ -917,11 +1257,49 @@ class GraphicsView(QGraphicsView):
             point = self.mapToScene(integer_position)
         self._last_cursor_scene_position = (float(point.x()), float(point.y()))
         self.cursor_scene_position.emit(self._last_cursor_scene_position)
-        if self.interaction_manager is not None and self.interaction_manager.mouse_move(event):
-            self._refresh_contextual_tool_strip()
-            return
+        semantic_event = event
+        if self.interaction_manager is not None:
+            adapter = getattr(self.interaction_manager, "input_adapter", None)
+            if adapter is not None:
+                semantic_event = adapter.adapt(event)
+                self._update_terminal_ambiguity_tooltip(
+                    semantic_event.presentation_hit
+                )
+            else:
+                self._update_terminal_ambiguity_tooltip(CanvasHitTarget.none())
+            if self.interaction_manager.mouse_move(semantic_event):
+                self._refresh_contextual_tool_strip()
+                return
+        else:
+            self._update_terminal_ambiguity_tooltip(CanvasHitTarget.none())
         super().mouseMoveEvent(event)
         self._refresh_contextual_tool_strip()
+
+    def _update_terminal_ambiguity_tooltip(self, hit: CanvasHitTarget) -> None:
+        """Expose overlapping canonical terminal choices during pointer hover."""
+        candidates = (
+            hit.terminal_candidates
+            if hit.kind is CanvasHitKind.AMBIGUOUS_TERMINALS
+            else ()
+        )
+        if candidates:
+            labels = [
+                f"{candidate.equipment_id} — {candidate.terminal_role}"
+                for candidate in candidates
+            ]
+            tooltip = (
+                "Overlapping electrical terminals; click to choose an endpoint:\n"
+                + "\n".join(labels)
+            )
+        else:
+            tooltip = ""
+
+        if tooltip == self._terminal_ambiguity_tooltip:
+            return
+        self._terminal_ambiguity_tooltip = tooltip
+        # The viewport owns pointer delivery; its standard Qt tooltip is
+        # non-modal and does not intercept the subsequent click/menu action.
+        self.viewport().setToolTip(tooltip)
 
     def mouseReleaseEvent(self, event: Any) -> None:
         navigation = self.navigation_controller
@@ -956,12 +1334,54 @@ class GraphicsView(QGraphicsView):
         self._refresh_contextual_tool_strip()
 
     def contextMenuEvent(self, event: Any) -> None:
-        """Expose the canonical Layer Manager from the SLD canvas context menu."""
+        """Expose selection-aware canonical commands and the SLD layer manager."""
         if self.sld_controller is None:
             super().contextMenuEvent(event)
             return
+
         menu = QMenu(self)
+        menu.setObjectName("SLDCanvasContextMenu")
+        menu.setTitle("SLD Canvas")
+        router = self._action_router
+        if router is not None:
+            # The menu is a projection of the canonical action router. Keep
+            # unavailable commands visible, but let its live enabled provider
+            # decide whether the current complete selection can use them.
+            groups = (
+                (
+                    ("copy", "Copy"),
+                    ("edit.cut", "Cut"),
+                    ("delete", "Delete"),
+                ),
+                (
+                    ("edit.rotate", "Rotate 90° clockwise"),
+                    ("edit.rotate_ccw", "Rotate 90° counter-clockwise"),
+                    ("sld.rotate_symbol_cw", "Rotate symbol clockwise"),
+                    ("sld.rotate_symbol_ccw", "Rotate symbol counter-clockwise"),
+                ),
+                (
+                    ("edit.mirror_horizontal", "Mirror horizontally"),
+                    ("edit.mirror_vertical", "Mirror vertically"),
+                    ("paste", "Paste"),
+                ),
+            )
+            for group_index, group in enumerate(groups):
+                if group_index:
+                    menu.addSeparator()
+                for action_id, label in group:
+                    if action_id not in router.definitions:
+                        continue
+                    action = menu.addAction(label)
+                    action.setObjectName(f"context.action.{action_id}")
+                    action.setEnabled(bool(router.is_enabled(action_id)))
+                    action.triggered.connect(
+                        lambda _checked=False, selected_id=action_id, bound_router=router:
+                            bound_router.dispatch(selected_id)
+                    )
+            menu.addSeparator()
+
         manage_layers = menu.addAction("Manage SLD Layers…")
+        manage_layers.setObjectName("context.manage_sld_layers")
         selected = menu.exec(event.globalPos())
         if selected == manage_layers:
             self.layers_requested.emit()
@@ -1020,7 +1440,20 @@ class GraphicsView(QGraphicsView):
         super().resizeEvent(event)
         self._refresh_contextual_tool_strip()
 
+    def _apply_terminal_zoom_level(self, level: float) -> None:
+        """Project navigation scale into SLD terminal-marker presentation only."""
+        value = float(level)
+        self._scene.setProperty("gridforge_terminal_zoom_level", value)
+        for item in self._scene.items():
+            setter = getattr(item, "set_terminal_zoom_level", None)
+            if callable(setter):
+                setter(value)
+        self._scene.update()
+
     def dispose(self) -> None:
+        if self.navigation_controller is not None and self._terminal_zoom_listener is not None:
+            self.navigation_controller.remove_zoom_changed_listener(self._terminal_zoom_listener)
+            self._terminal_zoom_listener = None
         for action in tuple(self._routed_shortcut_actions):
             self.removeAction(action)
             action.deleteLater()

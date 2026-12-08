@@ -13,7 +13,7 @@ from core.application.commands.sld_commands import AddSLDNodeCommand, AddSLDConn
 from core.application.commands.selection_commands import DeleteSelectionBatchCommand
 from core.application.commands.model_commands import CreateBusCommand
 from core.application.events import SLDPresentationChanged
-from core.application.errors import ExecutionError
+from core.application.errors import ExecutionError, ValidationError
 from core.application.services.sld_service import SLDService
 from ui.sld.sld_document import SLDDocument
 from ui.sld.sld_model import SLDAnnotationBlock
@@ -162,6 +162,30 @@ def test_group_transform_undo_redo_restores_exact_complete_member_state() -> Non
     application.redo()
     assert _group_state(document) == after
     assert application.undo_count() == 1
+
+
+
+def test_group_transform_rolls_back_when_later_symbol_setter_fails(monkeypatch) -> None:
+    application, document, before, transforms = _group_transform_fixture()
+    second = document.model.get_node("bus-2")
+    original_set_presentation = second.set_presentation
+    calls = 0
+
+    def fail_once(presentation):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ValueError("simulated late presentation mutation failure")
+        original_set_presentation(presentation)
+
+    monkeypatch.setattr(second, "set_presentation", fail_once)
+
+    with pytest.raises(ExecutionError):
+        application.execute(SetSLDNodeTransformsCommand(transforms=transforms))
+
+    assert _group_state(document) == before
+    assert application.undo_count() == 0
+    assert application.redo_count() == 0
 
 
 def test_group_transform_stale_member_rejects_undo_without_partial_restore() -> None:
@@ -458,3 +482,37 @@ def test_atomic_selection_batch_rolls_back_sld_removal_when_later_core_wire_chil
     assert network.get_simple_wire_connection("batch-core-wire").endpoint_b == endpoint_b
     assert application.undo_count() == 0
     assert application.redo_count() == 0
+
+
+def test_insertion_rejects_stale_persisted_route_bend_snapshot_before_mutation():
+    route = {"ownership": "engineer", "points": [[40.0, 20.0], [40.0, 80.0]]}
+    stale_snapshot = {
+        "route_ownership": "engineer",
+        "points": ((40.0, 20.0), (55.0, 80.0)),
+    }
+
+    with pytest.raises(ValidationError) as error:
+        SLDService._validate_insertion_route_snapshot(
+            connection_id="core-wire-1",
+            presentation_id="sld-wire-core-wire-1",
+            route_geometry=stale_snapshot,
+            route=route,
+        )
+
+    assert error.value.code == "INSERTION_ROUTE_GEOMETRY_STALE"
+    assert error.value.details["reason"] == "route_points_changed"
+
+
+def test_insertion_accepts_snapshot_when_persisted_route_bends_and_ownership_match():
+    route = {"ownership": "engineer", "points": [[40.0, 20.0], [40.0, 80.0]]}
+    snapshot = {
+        "route_ownership": "engineer",
+        "points": ((40.0, 20.0), (40.0, 80.0)),
+    }
+
+    assert SLDService._validate_insertion_route_snapshot(
+        connection_id="core-wire-1",
+        presentation_id="sld-wire-core-wire-1",
+        route_geometry=snapshot,
+        route=route,
+    ) is None

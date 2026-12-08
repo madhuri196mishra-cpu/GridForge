@@ -182,3 +182,26 @@ def test_ui_activation_failure_closes_new_application_project():
     assert lifecycle.document is None
 
 # Current V2 fixture contract synchronized 2026-09-29.
+
+
+def test_ui_lifecycle_close_attempts_all_teardown_stages_after_failure():
+    calls = []
+    document_error = RuntimeError("document close failed")
+    workspace_error = RuntimeError("workspace teardown failed")
+
+    lifecycle = UILifecycle(
+        document_close=lambda: (_ for _ in ()).throw(document_error),
+        workspace_teardown=lambda: (
+            calls.append("workspace"),
+            (_ for _ in ()).throw(workspace_error),
+        ),
+        cleanup=lambda: calls.append("cleanup"),
+    )
+    lifecycle._phase = UILifecyclePhase.DOCUMENT_READY
+
+    with pytest.raises(RuntimeError, match="document close failed") as captured:
+        lifecycle.close()
+
+    assert calls == ["workspace", "cleanup"]
+    assert lifecycle.phase is UILifecyclePhase.CLOSED
+    assert any("workspace teardown failed" in note for note in getattr(captured.value, "__notes__", ()))

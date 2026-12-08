@@ -110,7 +110,9 @@ from .selection_commands import (
 
 from .draft_commands import (
     UPDATE_DRAFT_CONNECTION_ROUTE,
+    RECONNECT_DRAFT_CONNECTION,
     PASTE_DRAFT_SELECTION,
+    ReconnectDraftConnectionCommand,
     PasteDraftSelectionCommand,
     UpdateDraftConnectionRouteCommand,
 )

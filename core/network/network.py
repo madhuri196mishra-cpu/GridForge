@@ -74,6 +74,10 @@ class Network:
     @property
     def current_transformers(self) -> tuple[Any, ...]: return self.registry.current_transformers
     @property
+    def rtds(self) -> tuple[Any, ...]: return self.registry.rtds
+    @property
+    def thermocouples(self) -> tuple[Any, ...]: return self.registry.thermocouples
+    @property
     def capacitive_voltage_transformers(self) -> tuple[Any, ...]: return self.registry.capacitive_voltage_transformers
     @property
     def potential_transformers(self) -> tuple[Any, ...]: return self.registry.potential_transformers
@@ -303,6 +307,10 @@ class Network:
     def remove_disconnector(self, disconnector: Any) -> None: self._remove(self.registry.remove_disconnector, disconnector, affects_topology=True)
     def add_fuse(self, fuse: Any) -> None: self._add(self.registry.add_fuse, fuse, affects_topology=True)
     def remove_fuse(self, fuse: Any) -> None: self._remove(self.registry.remove_fuse, fuse, affects_topology=True)
+    def add_rtd(self, sensor: Any) -> None: self._add(self.registry.add_rtd, sensor, affects_topology=False)
+    def remove_rtd(self, sensor: Any) -> None: self._remove(self.registry.remove_rtd, sensor, affects_topology=False)
+    def add_thermocouple(self, sensor: Any) -> None: self._add(self.registry.add_thermocouple, sensor, affects_topology=False)
+    def remove_thermocouple(self, sensor: Any) -> None: self._remove(self.registry.remove_thermocouple, sensor, affects_topology=False)
 
     def build_phase_domain_conductor_snapshot(self):
         """Freeze explicit conductor graph against current canonical topology."""

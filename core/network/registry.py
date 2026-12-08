@@ -29,6 +29,8 @@ from core.model import (
     PT,
     Reactor,
     Relay,
+    RTD,
+    Thermocouple,
     Shunt,
     Solar,
     Switch,
@@ -60,6 +62,8 @@ _SUPPORTED_TYPES = (
     Switch,
     Disconnector,
     Fuse,
+    RTD,
+    Thermocouple,
 )
 
 _COLLECTION_TYPES: dict[str, tuple[type[Any], ...]] = {
@@ -85,6 +89,8 @@ _COLLECTION_TYPES: dict[str, tuple[type[Any], ...]] = {
     "switch": (Switch,),
     "disconnector": (Disconnector,),
     "fuse": (Fuse,),
+    "rtd": (RTD,),
+    "thermocouple": (Thermocouple,),
 }
 
 _TYPE_ALIASES = {
@@ -150,6 +156,10 @@ class NetworkRegistry:
     def batteries(self) -> tuple[Any, ...]: return self._typed("battery")
     @property
     def current_transformers(self) -> tuple[Any, ...]: return self._typed("current_transformer")
+    @property
+    def rtds(self) -> tuple[Any, ...]: return self._typed("rtd")
+    @property
+    def thermocouples(self) -> tuple[Any, ...]: return self._typed("thermocouple")
     @property
     def potential_transformers(self) -> tuple[Any, ...]: return self._typed("potential_transformer")
     @property
@@ -314,7 +324,11 @@ class NetworkRegistry:
     def add_disconnector(self, element: Any) -> None: self._add_typed("disconnector", element)
     def remove_disconnector(self, element: Any) -> None: self._remove_typed("disconnector", element)
     def add_fuse(self, element: Any) -> None: self._add_typed("fuse", element)
+    def add_rtd(self, element: Any) -> None: self._add_typed("rtd", element)
+    def add_thermocouple(self, element: Any) -> None: self._add_typed("thermocouple", element)
     def remove_fuse(self, element: Any) -> None: self._remove_typed("fuse", element)
+    def remove_rtd(self, element: Any) -> None: self._remove_typed("rtd", element)
+    def remove_thermocouple(self, element: Any) -> None: self._remove_typed("thermocouple", element)
 
     def get_by_identity(self, object_id: str) -> ElectricalObject:
         """Return the unique registered Core object for a canonical identity."""

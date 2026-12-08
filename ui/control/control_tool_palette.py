@@ -7,8 +7,8 @@ Application command contract is registered by the existing Application.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from collections.abc import Callable
+from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ui.core.qt import QVBoxLayout, QPushButton, QLabel, QWidget
@@ -23,6 +23,7 @@ class ControlToolDescriptor:
     icon: str
     command_type: str
     component_type: str | None = None
+    configuration: Mapping[str, Any] = field(default_factory=dict)
 
 
     def to_tool_definition(self) -> ToolDefinition:
@@ -37,7 +38,7 @@ class ControlToolDescriptor:
             supported_modes=("select", "create", "edit", "connect"),
             default_mode="create",
             category=self.category,
-            metadata={"command_type": self.command_type, "component_type": self.component_type},
+            metadata={"command_type": self.command_type, "component_type": self.component_type, "configuration": dict(self.configuration)},
         )
 
 
@@ -93,6 +94,7 @@ class ControlToolRegistry:
             ControlToolDescriptor("not", "NOT", "Logic", "", "control.add_component", "not_gate"),
             ControlToolDescriptor("xor", "XOR", "Logic", "", "control.add_component", "xor_gate"),
             ControlToolDescriptor("logic.interlock", "Interlock", "Protection / Interlock", "", "control.add_component", "interlock"),
+            ControlToolDescriptor("comparator.undervoltage", "Undervoltage Comparator", "Comparators", "", "control.add_component", "undervoltage_comparator", {"pickup": 0.0, "pickup_unit": "V"}),
             ControlToolDescriptor("control.interlock", "Control Interlock", "Control", "", "control.add_interlock"),
             ControlToolDescriptor("signal.connect", "Connect Signal", "Control", "", "control.connect_signals"),
             ControlToolDescriptor("signal.disconnect", "Disconnect Signal", "Control", "", "control.disconnect_signals"),

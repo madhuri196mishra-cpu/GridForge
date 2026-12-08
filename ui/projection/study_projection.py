@@ -66,8 +66,40 @@ def _flatten_result_value(
         rendered = repr(value) if isinstance(value, str) else str(value)
         return [f"{prefix}: {rendered}"]
 
+    # Array summaries must inspect metadata and a tiny CPU preview only. Calling
+    # ndarray.tolist() first materializes the entire numerical matrix as nested
+    # Python objects, even though the recursive formatter later truncates output.
+    shape = getattr(value, "shape", None)
+    dtype = getattr(value, "dtype", None)
+    size = getattr(value, "size", None)
+    if shape is not None and dtype is not None and size is not None:
+        try:
+            normalized_shape = tuple(int(dimension) for dimension in shape)
+            normalized_size = int(size)
+            if normalized_size < 0 or any(dimension < 0 for dimension in normalized_shape):
+                raise ValueError("array shape/size cannot be negative")
+            summary = (
+                f"{prefix}: array shape={normalized_shape}, dtype={dtype}, "
+                f"size={normalized_size}"
+            )
+            device = getattr(value, "device", None)
+            device_type = getattr(device, "type", None)
+            # Never index a non-CPU device array: scalar conversion can itself
+            # trigger a device-to-host transfer.
+            if normalized_size and (device is None or device_type == "cpu"):
+                flat = getattr(value, "flat", None)
+                if flat is not None:
+                    preview_count = min(normalized_size, 6)
+                    preview = tuple(str(flat[index]) for index in range(preview_count))
+                    summary += f", preview={preview}"
+                    if normalized_size > preview_count:
+                        summary += ", …"
+            return [summary]
+        except (TypeError, ValueError, OverflowError, IndexError):
+            return [f"{prefix}: numerical array (metadata unavailable)"]
+
     if depth >= max_depth:
-        return [f"{prefix}: {value!r}"]
+        return [f"{prefix}: {type(value).__name__} (depth limit)"]
 
     if isinstance(value, Mapping):
         if not value:
@@ -98,32 +130,29 @@ def _flatten_result_value(
         return output or [f"{prefix}: {type(value).__name__} (no fields)"]
 
     if isinstance(value, (tuple, list, set, frozenset)):
-        values = tuple(value)
-        if not values:
+        item_count = len(value)
+        if item_count == 0:
             return [f"{prefix}: []"]
+        if isinstance(value, (tuple, list)):
+            selected = ((index, value[index]) for index in range(min(item_count, 20)))
+        else:
+            selected = enumerate(item for _, item in zip(range(20), iter(value)))
         output = []
-        for index, item in enumerate(values[:20]):
+        for index, item in selected:
             output.extend(_flatten_result_value(
                 item, prefix=f"{prefix}[{index}]", depth=depth + 1,
                 max_depth=max_depth, budget=budget,
             ))
             if budget[0] <= 0:
                 break
-        if len(values) > 20:
-            output.append(f"{prefix}: … {len(values) - 20} additional items omitted")
+        if item_count > 20:
+            output.append(f"{prefix}: … {item_count - 20} additional items omitted")
         return output
 
-    # Numerical libraries may expose array-like results without being imported
-    # into the UI layer. Convert only through their public value conversion API.
-    tolist = getattr(value, "tolist", None)
-    if callable(tolist):
-        try:
-            return _flatten_result_value(
-                tolist(), prefix=prefix, depth=depth + 1,
-                max_depth=max_depth, budget=budget,
-            )
-        except Exception:
-            pass
+    # Unknown array-like objects are described without coercion. In particular,
+    # do not call tolist(), numpy.asarray(), item(), or implicit scalar casts here.
+    if callable(getattr(value, "tolist", None)):
+        return [f"{prefix}: array-like value (conversion intentionally omitted)"]
 
     return [f"{prefix}: {value!r}"]
 

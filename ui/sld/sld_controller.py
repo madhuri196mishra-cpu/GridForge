@@ -20,8 +20,7 @@ from typing import Any, Dict, Optional
 
 from core.application import Application
 from core.application.commands.selection_commands import DeleteSelectionBatchCommand
-from core.application.commands.model_commands import DeleteBusCommand, DeleteTransformerCommand
-from core.application.commands.breaker_commands import DeleteBreakerCommand
+from core.application.commands.equipment_deletion import create_equipment_delete_command
 from core.application.commands.simple_wire_commands import RemoveSimpleWireConnectionCommand
 from core.application.commands.draft_commands import RemoveDraftEquipmentCommand, RemoveDraftConnectionCommand
 from core.application.events import ProjectClosed, ProjectLoaded
@@ -505,6 +504,73 @@ class SLDController:
             str(item.get("connection_id", "")): item
             for item in draft_data.get("connections", ()) if isinstance(item, Mapping)
         }
+
+        # Give the engineer early, all-or-nothing feedback before composing a
+        # destructive batch. Application SLDService lock preflight remains the
+        # authoritative final guard for every committed mutation.
+        locked_layer_ids = {
+            str(layer.layer_id) for layer in document.layers if bool(layer.locked)
+        }
+
+        def reject_locked(layer_id: Any, identity: str) -> None:
+            normalized = str(layer_id or "default")
+            if normalized in locked_layer_ids:
+                raise ValueError(
+                    f"Cannot delete {identity!r}: SLD layer {normalized!r} is locked. "
+                    "Unlock the layer or move the object to an editable layer."
+                )
+
+        for selected_id in node_ids:
+            node = document.model.get_node_optional(selected_id)
+            if node is None:
+                by_equipment = getattr(document.model, "get_node_by_equipment_id_optional", None)
+                node = by_equipment(selected_id) if callable(by_equipment) else None
+            if node is not None:
+                reject_locked(node.layer_id, selected_id)
+                for connection in document.model.connections:
+                    if (
+                        connection.source_node_id == node.node_id
+                        or connection.target_node_id == node.node_id
+                    ):
+                        reject_locked(connection.layer_id, connection.connection_id)
+                for block in document.annotation_blocks:
+                    if block.node_id == node.node_id:
+                        reject_locked(block.layer_id, block.block_id)
+                continue
+
+            draft_item = draft_equipment.get(selected_id)
+            if draft_item is not None:
+                reject_locked(draft_item.get("layer_id", "default"), selected_id)
+                for draft_connection in draft_connections.values():
+                    attached = any(
+                        isinstance(draft_connection.get(endpoint_name), Mapping)
+                        and draft_connection[endpoint_name].get("scope") == "draft"
+                        and str(draft_connection[endpoint_name].get("object_id", "")).strip() == selected_id
+                        for endpoint_name in ("source", "target")
+                    )
+                    if attached:
+                        reject_locked(
+                            draft_connection.get("layer_id", "default"),
+                            str(draft_connection.get("connection_id", "")),
+                        )
+
+        for selected_id in selected_connection_ids:
+            connection = document.model.get_connection_optional(selected_id)
+            if connection is None:
+                matches = tuple(
+                    item for item in document.model.connections
+                    if str(item.properties.get("core_connection_id") or "") == selected_id
+                    or str(item.properties.get("draft_connection_id") or "") == selected_id
+                )
+                connection = matches[0] if len(matches) == 1 else None
+            if connection is not None:
+                reject_locked(connection.layer_id, selected_id)
+            elif selected_id in draft_connections:
+                reject_locked(
+                    draft_connections[selected_id].get("layer_id", "default"),
+                    selected_id,
+                )
+
         commands: list[Any] = []
         command_keys: set[tuple[str, str]] = set()
         selected_core_equipment: set[str] = set()
@@ -539,16 +605,7 @@ class SLDController:
             if node is None:
                 if node_id in elements:
                     element_type = str(elements[node_id].element_type).strip().upper()
-                    if element_type == "BUS":
-                        append(DeleteBusCommand(bus_id=node_id), node_id)
-                    elif element_type == "TRANSFORMER":
-                        append(DeleteTransformerCommand(transformer_id=node_id), node_id)
-                    elif element_type == "BREAKER":
-                        append(DeleteBreakerCommand(breaker_id=node_id), node_id)
-                    else:
-                        raise ValueError(
-                            f"Deletion of Core equipment type {element_type!r} is unsupported; selection was not changed."
-                        )
+                    append(create_equipment_delete_command(element_type, node_id), node_id)
                     selected_core_equipment.add(node_id)
                     continue
                 if node_id in draft_equipment:
@@ -559,16 +616,7 @@ class SLDController:
             equipment_id = str(node.equipment_id or "").strip()
             if equipment_id and equipment_id in elements:
                 element_type = str(elements[equipment_id].element_type).strip().upper()
-                if element_type == "BUS":
-                    append(DeleteBusCommand(bus_id=equipment_id), equipment_id)
-                elif element_type == "TRANSFORMER":
-                    append(DeleteTransformerCommand(transformer_id=equipment_id), equipment_id)
-                elif element_type == "BREAKER":
-                    append(DeleteBreakerCommand(breaker_id=equipment_id), equipment_id)
-                else:
-                    raise ValueError(
-                        f"Deletion of Core equipment type {element_type!r} is unsupported; selection was not changed."
-                    )
+                append(create_equipment_delete_command(element_type, equipment_id), equipment_id)
                 selected_core_equipment.add(equipment_id)
                 continue
             properties = node.properties if isinstance(node.properties, Mapping) else {}

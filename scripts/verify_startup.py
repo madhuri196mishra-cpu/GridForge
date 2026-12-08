@@ -111,13 +111,28 @@ def verify_application_lifecycle() -> None:
             )
         verify_workspace_composition(window, plugin_manager, workspace_controller)
     finally:
+        # Use the same authoritative resource registry as production main().
+        # The verifier builds a full shell, so it must release every composed
+        # subscriber and Application-owned worker before returning.
+        resources = getattr(window, "_gridforge_resources", {})
+        if not isinstance(resources, dict):
+            resources = {}
         main._shutdown_components(
             ui_lifecycle=ui_lifecycle,
             workspace_controller=workspace_controller,
             ui_update_boundary=ui_update_boundary,
             plugin_manager=plugin_manager,
-            engineering_plugin_host=getattr(window, "_engineering_plugin_host", None),
-            motor_dynamics_dashboard=getattr(window, "_motor_dynamics_dashboard", None),
+            engineering_plugin_host=getattr(
+                window, "_engineering_plugin_host",
+                resources.get("engineering_plugin_host"),
+            ),
+            motor_dynamics_dashboard=getattr(
+                window, "_motor_dynamics_dashboard",
+                resources.get("motor_dynamics_dashboard"),
+            ),
+            application=resources.get("application"),
+            control_workspace=resources.get("control_workspace"),
+            protection_workspace=resources.get("protection_workspace"),
         )
 
 

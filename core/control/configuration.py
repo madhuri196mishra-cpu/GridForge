@@ -21,6 +21,7 @@ from .interlock import (
 )
 from .logic import LadderProgram
 from .logic.contacts import NormallyClosedContact, NormallyOpenContact
+from .logic.comparators import UndervoltageComparator
 from .logic.coils import LogicCoil, LogicResetCoil, LogicSetCoil
 from .logic.gates.and_gate import ANDGate
 from .logic.gates.not_gate import NOTGate
@@ -120,14 +121,14 @@ class DynamicControlAssociation:
 
 def _component_configuration(component: Any) -> dict[str, Any]:
     values: dict[str, Any] = {}
-    for name in ("contact_type", "mode", "preset", "condition_count"):
+    for name in ("contact_type", "mode", "preset", "condition_count", "pickup", "pickup_unit"):
         if hasattr(component, name):
             value = getattr(component, name)
             values[name] = getattr(value, "value", value)
     return values
 
 def _component_factory(component_type: str) -> Callable[..., Any] | None:
-    return {"normally_open_contact": NormallyOpenContact, "normally_closed_contact": NormallyClosedContact, "and_gate": ANDGate, "or_gate": ORGate, "not_gate": NOTGate, "xor_gate": XORGate, "coil": LogicCoil, "set_coil": LogicSetCoil, "reset_coil": LogicResetCoil, "timer": LogicTONTimer, "ton_timer": LogicTONTimer, "tof_timer": LogicTOFTimer, "tp_timer": LogicTPTimer, "latch": LogicLatch, "sr_latch": LogicSRLatch, "rs_latch": LogicRSLatch, "interlock": LogicInterlock}.get(component_type)
+    return {"normally_open_contact": NormallyOpenContact, "normally_closed_contact": NormallyClosedContact, "and_gate": ANDGate, "or_gate": ORGate, "not_gate": NOTGate, "xor_gate": XORGate, "coil": LogicCoil, "set_coil": LogicSetCoil, "reset_coil": LogicResetCoil, "timer": LogicTONTimer, "ton_timer": LogicTONTimer, "tof_timer": LogicTOFTimer, "tp_timer": LogicTPTimer, "latch": LogicLatch, "sr_latch": LogicSRLatch, "rs_latch": LogicRSLatch, "interlock": LogicInterlock, "undervoltage_comparator": UndervoltageComparator}.get(component_type)
 
 @dataclass
 class ControlConfiguration:
@@ -214,6 +215,10 @@ class ControlConfiguration:
                     raise ValueError(f"Unsupported persisted Control component type {component_type!r}.")
                 if factory is LogicInterlock:
                     component = factory(component_id, condition_count=int(configuration.get("condition_count", 1)))
+                elif factory is UndervoltageComparator:
+                    if "pickup" not in configuration or not str(configuration.get("pickup_unit", "")).strip():
+                        raise ValueError("Persisted undervoltage_comparator requires pickup and pickup_unit.")
+                    component = factory(component_id, pickup=float(configuration["pickup"]), pickup_unit=str(configuration["pickup_unit"]))
                 else:
                     component = factory(component_id)
             rung = next((r for r in rung_data if any(str(e["component_id"]) == component_id for e in r.get("elements", ()))), None)
