@@ -12494,3 +12494,57 @@ Verification:
 - Tests remain authored but not executed. No imports, compilation, pytest,
   Qt, CAD/ODA, AutoCAD or GUI execution was performed.
 ======================================================================
+
+ 
+======================================================================
+GridForge V2 — Upstream Control/Ladder-to-DWG Snapshot Adapter
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: feature/dwg-export-upstream-aligned-2026-12-08
+Authoritative upstream parent: SubhenduMishra29/GridForge main @ 94bf44d7b2c8ecb48973692af3b9ce00314de803
+
+Changes:
+- Extended ApplicationDrawingSnapshotAdapter with capture_control(), using
+  Application.read_control() and the immutable ControlProgramReadModel.
+  It verifies project identity, Application revision and activation
+  generation around snapshot construction; source_id is the program_id.
+- Added ui/plugins/dwg_export_control_adapter.py. It consumes only
+  ControlProgramReadModel and the canonical LadderGeometryPolicy used by
+  ControlCanvas. It does not instantiate Core logic, inspect Qt graphics
+  items, or mutate Application.
+- Component positions and rung ordering come from persisted read-model
+  positions. Rung rails, rung lines and labels use the same layout constants
+  as the current Control canvas.
+- Component type to DWG symbol mapping is explicit. Every component symbol
+  must resolve through the supplied reviewed SymbolRegistry. Port anchors
+  must match the exact input:<port-name> and output:<port-name> vocabulary;
+  missing mappings or anchors fail closed.
+- Control connections are emitted from the source-output and target-input
+  identities in ControlConnectionReadModel using the reviewed symbol's
+  terminal anchors. No port geometry is guessed from component IDs or list
+  positions.
+- All output geometry passes through the pinned ControlCoordinateTransform,
+  whose contract is a reviewed rigid mapping from Control ladder-local mm
+  to world mm. Rung enabled state and component/rung provenance are retained
+  in entity metadata.
+- Added tests/test_dwg_export_control_adapter.py for read-model provenance,
+  component placement, terminal-to-terminal connection geometry, missing
+  component mappings and missing port anchors.
+
+Fail-closed limitations:
+- A reviewed DWG symbol catalogue for every Control component type is not
+  established. The adapter will not export a component until an explicit
+  reviewed component-to-symbol mapping and all required port anchors exist.
+- This snapshot covers the ladder drawing projection. It does not yet create
+  separate action-binding, interlock, dynamic-association or control
+  documentation schedules.
+- Drawing Manager composition, file publication, ODA/AutoCAD conversion,
+  CAD interoperability and runtime/GUI acceptance remain outstanding.
+
+Verification:
+- Root contracts were source-inspected: Application.read_control(),
+  ControlProgramReadModel, ControlCanvas, LadderGeometryPolicy and
+  ControlCoordinateTransform.
+- Regression tests were authored but not executed. No imports, compilation,
+  pytest, Qt, CAD/ODA, AutoCAD, CI or GUI execution was performed.
+======================================================================
