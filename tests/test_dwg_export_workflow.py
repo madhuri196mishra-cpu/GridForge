@@ -178,6 +178,82 @@ def test_workflow_commits_register_callback_only_after_all_files_publish(tmp_pat
 
 
 
+
+def test_workflow_compensates_register_commit_if_completion_journal_write_fails(tmp_path, monkeypatch) -> None:
+    workflow = DWGExportWorkflow(lambda kind, _profile: _plan(kind), _export)
+    committed = []
+    compensated = []
+
+    def write_journal(path, record) -> None:
+        if record["state"] == "COMPLETE":
+            raise OSError("simulated completion journal failure")
+        DWGExportWorkflow._write_journal_original(path, record)
+
+    monkeypatch.setattr(
+        DWGExportWorkflow,
+        "_write_journal_original",
+        staticmethod(DWGExportWorkflow._write_journal),
+        raising=False,
+    )
+    monkeypatch.setattr(DWGExportWorkflow, "_write_journal", staticmethod(write_journal))
+
+    def commit(results) -> None:
+        committed.extend(results)
+
+    def compensate(results) -> None:
+        assert tuple(results) == tuple(committed)
+        compensated.extend(results)
+
+    with pytest.raises(OSError, match="completion journal failure"):
+        workflow.execute(
+            drawing_types=("sld",),
+            symbol_profile="ansi_ieee",
+            output_directory=tmp_path,
+            file_stem="plant_A",
+            on_published=commit,
+            on_publish_rollback=compensate,
+        )
+
+    assert len(committed) == 1
+    assert compensated == committed
+    assert not (tmp_path / "plant_A_SLD.dwg").exists()
+    assert not list((tmp_path / ".gridforge-export-journal").glob("*.json"))
+
+
+def test_workflow_retains_published_files_when_register_compensation_is_unavailable(tmp_path, monkeypatch) -> None:
+    workflow = DWGExportWorkflow(lambda kind, _profile: _plan(kind), _export)
+
+    def write_journal(path, record) -> None:
+        if record["state"] == "COMPLETE":
+            raise OSError("simulated completion journal failure")
+        DWGExportWorkflow._write_journal_original(path, record)
+
+    monkeypatch.setattr(
+        DWGExportWorkflow,
+        "_write_journal_original",
+        staticmethod(DWGExportWorkflow._write_journal),
+        raising=False,
+    )
+    monkeypatch.setattr(DWGExportWorkflow, "_write_journal", staticmethod(write_journal))
+
+    with pytest.raises(RuntimeError, match="files were retained"):
+        workflow.execute(
+            drawing_types=("sld",),
+            symbol_profile="ansi_ieee",
+            output_directory=tmp_path,
+            file_stem="plant_A",
+            on_published=lambda _results: None,
+        )
+
+    published = tmp_path / "plant_A_SLD.dwg"
+    assert published.is_file()
+    journals = list((tmp_path / ".gridforge-export-journal").glob("*.json"))
+    assert len(journals) == 1
+    record = json.loads(journals[0].read_text(encoding="utf-8"))
+    assert record["state"] == "RECOVERY_REQUIRED"
+    assert "compensation" in record["register_compensation_error"].lower()
+
+
 def test_workflow_writes_completed_durable_recovery_journal(tmp_path) -> None:
     workflow = DWGExportWorkflow(lambda kind, _profile: _plan(kind), _export)
 
