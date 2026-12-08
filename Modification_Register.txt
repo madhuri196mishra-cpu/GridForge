@@ -3467,3 +3467,28 @@ Verification:
 - Regression tests added but not executed; no imports, runtime, GUI, or CI verification
   is claimed.
 ======================================================================
+======================================================================
+GridForge V2 — CT/PT Draft endpoint conversion to canonical Core types
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: fix/draftnetwork-monotonic-revision-contract-2026-12-08
+PR: #257
+
+Correction:
+- DraftEndpointReference.to_core_reference now maps the Application authoring
+  aliases potential_transformer -> Core EquipmentType("pt") and
+  current_transformer -> Core EquipmentType("ct").
+- Canonical Core equipment type names pass through unchanged.
+- Bus and Junction endpoint conversion paths are unchanged.
+- Added focused tests for PT, CT, and an unaffected canonical generator type.
+
+Architecture:
+- Alias conversion remains at the Application DraftEndpointReference boundary.
+- No Core enum/schema, physical equipment identity, terminal role, or topology
+  behavior is modified.
+- No changes to WireTool, snap resolution, or presentation code in this correction.
+
+Verification:
+- Static comparison with current Subhendu main conversion mapping.
+- Tests added but not executed; no runtime or CI verification is claimed.
+======================================================================
