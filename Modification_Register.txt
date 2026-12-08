@@ -13381,3 +13381,37 @@ Verification:
 - GitHub fetch-back and source-level contract inspection only.
 - Tests/imports/CI/GUI/runtime were not executed.
 ======================================================================
+
+======================================================================
+GridForge V2 — Add transaction-safe Drawing Register compensation
+Date: 2026-12-08
+Issue: #259
+
+Correction:
+- Added immutable RESTORE_DRAWING_RECORD command and a compare-and-restore
+  operation on DrawingRegisterSnapshot.
+- Compensation requires the exact expected current DrawingRecord, and either
+  replaces it with the captured prior record or removes the exact record
+  created by the failed publication. A stale or concurrently changed record
+  is rejected; project/drawing identity cannot be changed.
+- Registered the handler through the existing Application project CommandManager
+  attachment and included the operation in Drawing Register semantic events.
+- Exported the command identifier and factory from the public Application
+  package for composition adapters.
+- Added focused source regressions for exact restore, stale-state rejection,
+  removal of a newly created record, and immutable command payloads.
+
+Architecture boundary:
+- The DWG integration must execute publication and its register mutation inside
+  one outer Application command transaction, using CommandManager's existing
+  execute_in_transaction child-command path. The exact restore command can
+  then be executed in that same transaction if the export journal requires
+  compensation. Do not call global undo/redo or rewind unrelated user history.
+- This is the Application compensation primitive only; no DWG plugin import,
+  GUI action, or production export workflow is wired by this change.
+
+Verification:
+- Source fetch-back and branch comparison only. Tests, imports, CI, GUI, ODA
+  conversion and CAD runtime were not run.
+======================================================================
+
