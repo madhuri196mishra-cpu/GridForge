@@ -37,7 +37,7 @@ def _control_transform() -> ControlCoordinateTransform:
     )
 
 
-def _symbol_registry() -> SymbolRegistry:
+def _symbol_registry(*, contact_output_x: float = 90.0) -> SymbolRegistry:
     contact = SymbolDefinition(
         symbol_id="ladder-contact-no",
         profile=SymbolProfile.ANSI_IEEE,
@@ -56,7 +56,7 @@ def _symbol_registry() -> SymbolRegistry:
         reviewed_on="2026-12-08",
         review_reference="GF-DWG-CONTROL-SYMBOL-001",
         standard_reference="IEC 60617 / ANSI IEEE reviewed test mapping",
-        terminal_anchors={"input:in": (0.0, 23.0), "output:out": (90.0, 23.0)},
+        terminal_anchors={"input:in": (0.0, 23.0), "output:out": (contact_output_x, 23.0)},
     )
     coil = SymbolDefinition(
         symbol_id="ladder-coil",
@@ -144,7 +144,11 @@ class _Application:
         return self._program
 
 
-def _adapter(mapping: dict[str, str] | None = None) -> ControlDrawingSnapshotAdapter:
+def _adapter(
+    mapping: dict[str, str] | None = None,
+    *,
+    contact_output_x: float = 90.0,
+) -> ControlDrawingSnapshotAdapter:
     application_adapter = ApplicationDrawingSnapshotAdapter(
         _Application(),
         project_id="project-01",
@@ -152,7 +156,7 @@ def _adapter(mapping: dict[str, str] | None = None) -> ControlDrawingSnapshotAda
     return ControlDrawingSnapshotAdapter(
         application_adapter,
         coordinate_transform=_control_transform(),
-        symbol_registry=_symbol_registry(),
+        symbol_registry=_symbol_registry(contact_output_x=contact_output_x),
         component_symbol_mapping=(
             {
                 "normally_open_contact": "ladder-contact-no",
@@ -199,3 +203,9 @@ def test_control_adapter_rejects_missing_reviewed_port_anchor():
             "normally_open_contact": "ladder-coil",
             "coil": "ladder-coil",
         }).capture(symbol_profile=SymbolProfile.ANSI_IEEE)
+
+def test_control_adapter_rejects_port_anchors_that_disagree_with_canvas_geometry():
+    with pytest.raises(RuntimeError, match="does not match canonical ControlCanvas port geometry"):
+        _adapter(contact_output_x=89.0).capture(
+            symbol_profile=SymbolProfile.ANSI_IEEE,
+        )
