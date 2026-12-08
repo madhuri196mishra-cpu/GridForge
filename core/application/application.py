@@ -1018,6 +1018,8 @@ class Application:
             raise TypeError("record must be a DrawingRecord.")
         with self._execution_lock:
             self._reject_during_async_commit()
+            if self._save_in_progress:
+                raise RuntimeError("Drawing Register cannot change during project save.")
             context = self.project_lifecycle.context
             if context is None or record.project_id != context.project_id:
                 raise ValueError("Drawing record must belong to the active project.")
@@ -1041,6 +1043,8 @@ class Application:
             raise TypeError("revision must be a DrawingRevision.")
         with self._execution_lock:
             self._reject_during_async_commit()
+            if self._save_in_progress:
+                raise RuntimeError("Drawing Register cannot change during project save.")
             context = self.project_lifecycle.context
             if context is None:
                 raise RuntimeError("Drawing revision authoring requires an active project.")
@@ -3349,6 +3353,11 @@ class Application:
             return rollback
 
         service.compose_project_state_activator(activate_drawing_register)
+        active_context = service.context
+        if active_context is not None and self._drawing_register_saved_snapshot is None:
+            initial_register = DrawingRegisterSnapshot(project_id=active_context.project_id)
+            self._drawing_register = initial_register
+            self._drawing_register_saved_snapshot = initial_register
 
         if self._measurement_lifecycle_service is not service and self._measurement_channel_service is not None:
             measurement_service = self._measurement_channel_service
@@ -3619,6 +3628,7 @@ class Application:
         starting_project_id = starting_context.project_id
         starting_generation = lifecycle.activation_generation
         revision_snapshot = self._revision_service.revision
+        drawing_register_snapshot = self.drawing_register_snapshot
 
         context = (
             lifecycle.save_project_as(path) if save_as
@@ -3650,6 +3660,8 @@ class Application:
             )
 
         self._revision_service.mark_persisted(revision_snapshot)
+        if self._drawing_register == drawing_register_snapshot:
+            self._drawing_register_saved_snapshot = drawing_register_snapshot
         self._event_bus.publish(ProjectSaved(metadata={
             "project_id": starting_project_id,
             "path": str(context.path) if context.path else None,
