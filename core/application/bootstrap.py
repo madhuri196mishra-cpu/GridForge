@@ -1236,6 +1236,7 @@ def create_application(
             temperature_instruments=temperature_instrument_service.inventory,
             configuration_reviews=application.configuration_reviews,
             acquisition_profiles=acquisition_profile_registry.serialize_definitions(),
+            drawing_register=application.drawing_register_snapshot,
             protection_presentation=(                application.protection_presentation.to_dict()
                 if callable(getattr(getattr(application, "protection_presentation", None), "to_dict", None))
                 else getattr(application, "protection_presentation", None)
