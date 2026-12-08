@@ -168,7 +168,8 @@ def test_sld_adapter_captures_reviewed_symbols_and_terminal_connected_routes():
     assert route.geometry["points"] == ((5.0, 0.0), (15.0, 0.0))
     assert route.metadata["coordinate_transform"]["target_units"] == "mm"
     assert all(item.metadata["symbol_review_status"] == "reviewed" for item in inserts)
-    assert inserts[0].metadata["symbol_terminal_anchor_positions"]["right"] == (5.0, 0.0)
+    first_insert = next(item for item in inserts if item.metadata["source_node_id"] == "node-1")
+    assert first_insert.metadata["symbol_terminal_anchor_positions"]["right"] == (5.0, 0.0)
 
 
 def test_sld_adapter_rejects_canvas_owned_automatic_routes():
