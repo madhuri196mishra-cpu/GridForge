@@ -7,7 +7,9 @@ model, and every symbol/coordinate mapping must be explicitly reviewed.
 from __future__ import annotations
 
 from hashlib import sha256
+from types import MappingProxyType
 from math import cos, radians, sin
+from collections.abc import Mapping
 
 from core.application.read_models import NetworkReadModel
 from plugins.dwg_export.application_adapter import ApplicationDrawingSnapshotAdapter
@@ -35,6 +37,7 @@ class SLDDrawingSnapshotAdapter:
         *,
         coordinate_transform: SLDCoordinateTransform,
         symbol_registry: SymbolRegistry,
+        symbol_id_mapping: Mapping[str, str],
     ) -> None:
         if not isinstance(application_adapter, ApplicationDrawingSnapshotAdapter):
             raise TypeError("application_adapter must be an ApplicationDrawingSnapshotAdapter.")
@@ -42,9 +45,21 @@ class SLDDrawingSnapshotAdapter:
             raise TypeError("coordinate_transform must be a reviewed SLDCoordinateTransform.")
         if not isinstance(symbol_registry, SymbolRegistry):
             raise TypeError("symbol_registry must be a SymbolRegistry.")
+        if not isinstance(symbol_id_mapping, Mapping) or not symbol_id_mapping:
+            raise TypeError("symbol_id_mapping must be a non-empty mapping of SLD definition IDs to DWG symbol IDs.")
+        normalized_mapping: dict[str, str] = {}
+        for source_id, target_id in symbol_id_mapping.items():
+            if not isinstance(source_id, str) or not source_id.strip():
+                raise ValueError("SLD symbol definition mapping keys must be non-empty strings.")
+            if not isinstance(target_id, str) or not target_id.strip():
+                raise ValueError("DWG symbol mapping values must be non-empty strings.")
+            normalized_mapping[source_id.strip()] = target_id.strip()
+        if len(normalized_mapping) != len(symbol_id_mapping):
+            raise ValueError("symbol_id_mapping contains duplicate normalized SLD definition IDs.")
         self._application_adapter = application_adapter
         self._coordinate_transform = coordinate_transform
         self._symbol_registry = symbol_registry
+        self._symbol_id_mapping = MappingProxyType(normalized_mapping)
 
     def capture(
         self,
@@ -94,7 +109,7 @@ class SLDDrawingSnapshotAdapter:
                 )
             if not node.presentation.visible:
                 continue
-            definition = self._symbol_registry.resolve(node.presentation.definition_id, profile)
+            definition = self._resolve_definition(node.presentation, profile)
             visible_nodes[node.node_id] = node
             entities.append(self._symbol_entity(node, layer.name, definition, profile))
 
@@ -235,7 +250,15 @@ class SLDDrawingSnapshotAdapter:
         elif endpoint.kind is SLDEndpointKind.BUS:
             if endpoint.bus_id != node.equipment_id:
                 raise RuntimeError("SLD bus endpoint identity does not match its node.")
-        return self._symbol_registry.resolve(node.presentation.definition_id, profile)
+        return self._resolve_definition(node.presentation, profile)
+
+    def _resolve_definition(self, presentation: SymbolBase, profile: SymbolProfile) -> SymbolDefinition:
+        mapped_symbol_id = self._symbol_id_mapping.get(presentation.definition_id)
+        if mapped_symbol_id is None:
+            raise RuntimeError(
+                f"SLD symbol definition {presentation.definition_id!r} has no explicit DWG symbol mapping."
+            )
+        return self._symbol_registry.resolve(mapped_symbol_id, profile)
 
     def _terminal_offset(
         self,
