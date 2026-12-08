@@ -12854,3 +12854,35 @@ Verification boundary:
 - Updated the handler on PR #231 branch; fetch-back verification pending.
 - No tests, imports, CI, runtime, GUI, or transaction acceptance executed.
 ======================================================================
+
+======================================================================
+GridForge V2 — Audit finding: document-scoped command history sync gap
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: sync/root-main-preserve-fork-work-2026-11-30
+Authoritative reference: SubhenduMishra29/GridForge main
+
+Finding:
+- Application.set_draft_network() and core/application/draft/collection.py
+  match the authoritative root implementation; no changes were needed.
+- Madhuri is missing the root document/project history-scope integration:
+  Application._command_history_scope(), scope-key selection for undo/redo,
+  document-history purge on document retirement, and the
+  CommandManager history-scope provider / scoped history APIs.
+- core/application/history.py in Madhuri has no scope_key, scope_kind,
+  project_id, activation_generation or document_id record metadata and
+  lacks scoped purge operations. Root main contains these contracts.
+- Root main includes tests/core/application/test_document_scoped_history.py;
+  the corresponding test file is not present on this branch.
+
+Disposition:
+- No partial file replacement was made. Application, CommandManager and
+  CommandHistory changes form one coordinated history-boundary contract;
+  copying only one layer would leave undo/redo and document-retirement
+  behavior inconsistent.
+- Required next reconciliation is a focused multi-file port of the root
+  history-scope contract, preserving Madhuri-only changes in all three
+  files and adding the root regression coverage.
+- This is an open sync finding, not a completed correction. No tests or
+  runtime/GUI acceptance were executed.
+======================================================================
