@@ -3434,3 +3434,145 @@ Verification:
   CI were executed.
 ======================================================================
 
+======================================================================
+GridForge V2 — DraftNetwork monotonic revision and snapshot fencing
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: fix/draftnetwork-monotonic-revision-contract-2026-12-08
+Base: 9d55ab566c796097b3b74ab19fdb1f08009edcb3
+PR: #257
+
+Correction:
+- Added runtime-only DraftNetwork revision, snapshot lineage ID, and version token.
+- Successful equipment/connection add, update, remove, route-update, and commit-clear
+  mutations advance the monotonic revision; no-op clear does not.
+- Transaction state restoration and snapshot restoration advance the revision
+  rather than rewinding it, fencing in-flight readers after undo/rollback.
+- DraftNetwork.from_dict validates optional runtime revision metadata and can
+  preserve an explicitly supplied snapshot lineage for detached copies.
+- DraftNetworkCollection now preserves version tokens in set/snapshot copies and
+  provides detached_copy fencing against a previous collection.
+- Added focused source-level regression cases for mutation, undo, snapshot restore,
+  rehydration, validation of revision metadata, and collection copy behavior.
+
+Ownership and scope:
+- Core remains unchanged; DraftNetwork remains Application-owned authoring state.
+- Runtime revision/snapshot metadata is not serialized into project data.
+- Endpoint compatibility, junction projection, reconnect workflow, and UI behavior
+  are deliberately outside this correction.
+- Madhuri main, synchronization PR #231, DWG PR #19, and other open PRs remain untouched.
+
+Verification:
+- Static source comparison against current Subhendu main and fetch-back inspection.
+- Regression tests added but not executed; no imports, runtime, GUI, or CI verification
+  is claimed.
+======================================================================
+======================================================================
+GridForge V2 — CT/PT Draft endpoint conversion to canonical Core types
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: fix/draftnetwork-monotonic-revision-contract-2026-12-08
+PR: #257
+
+Correction:
+- DraftEndpointReference.to_core_reference now maps the Application authoring
+  aliases potential_transformer -> Core EquipmentType("pt") and
+  current_transformer -> Core EquipmentType("ct").
+- Canonical Core equipment type names pass through unchanged.
+- Bus and Junction endpoint conversion paths are unchanged.
+- Added focused tests for PT, CT, and an unaffected canonical generator type.
+
+Architecture:
+- Alias conversion remains at the Application DraftEndpointReference boundary.
+- No Core enum/schema, physical equipment identity, terminal role, or topology
+  behavior is modified.
+- No changes to WireTool, snap resolution, or presentation code in this correction.
+
+Verification:
+- Static comparison with current Subhendu main conversion mapping.
+- Tests added but not executed; no runtime or CI verification is claimed.
+======================================================================
+======================================================================
+GridForge V2 — WireTool same-equipment endpoint rejection
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: fix/draftnetwork-monotonic-revision-contract-2026-12-08
+PR: #257
+
+Correction:
+- WireTool now rejects a Simple Wire between two terminals owned by the
+  same equipment, during both cursor preview validation and endpoint commit.
+- Owner identity compares equipment family and equipment ID; terminal roles
+  remain distinct and are not treated as separate equipment.
+- Bus attachments are excluded from the same-equipment terminal rule.
+- Expected ApplicationError and ValueError validation failures are presented
+  as actionable wire-preview/status feedback rather than re-raised through
+  the Qt mouse event path.
+- Added focused tests for Core terminals, draft terminals, distinct equipment
+  families sharing a local ID, and Bus attachments.
+
+Master reconciliation / bounded gaps:
+- Duplicate draft endpoint-pair detection (both directions), active draft layer
+  capture, preview owner isolation, and draft route/layer payload were already
+  present in Madhuri and retained.
+- Root's exact terminal snap resolution, ambiguous-terminal fail-closed path,
+  and terminal-marker feedback depend on CanvasHitTarget terminal metadata,
+  SnapSystem exact-terminal methods, and marker interaction-state APIs that
+  are absent from Madhuri's current main baseline. They are not copied as
+  dangling calls.
+- Core Simple Wire command in Madhuri does not yet carry presentation_layer_id;
+  captured layer is currently preserved for draft connections only. Root's
+  command contract extension and downstream layer projection need a separate
+  coordinated reconciliation.
+- Do not claim the full root WireTool parity is complete until these dependent
+  presentation and command contracts are reconciled.
+
+Verification:
+- Static source comparison against Subhendu main.
+- Tests added but not executed. No GUI, runtime, or CI verification claimed.
+======================================================================
+======================================================================
+GridForge V2 — Exact terminal hit-testing and ambiguity-safe WireTool acquisition
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: fix/draftnetwork-monotonic-revision-contract-2026-12-08
+PR: #257
+
+Reconciliation:
+- Added canonical terminal hit metadata to CanvasHitTarget, including explicit
+  equipment terminal, DraftNetwork terminal, draft Bus attachment, and
+  ambiguous-terminal outcomes.
+- MouseEventAdapter now enumerates overlapping selectable terminal markers,
+  collapses duplicate projections of the same endpoint, and fails closed when
+  multiple distinct endpoints occupy the pointer hit region.
+- Added zoom-aware viewport endpoint acquisition tolerance.
+- GraphicsView now presents an explicit chooser for ambiguous overlapping
+  terminals; cancelling the chooser does not dispatch a wire command.
+- SnapSystem now provides exact resolution for Core equipment terminals,
+  DraftNetwork equipment terminals, and DraftNetwork Bus attachments. Each
+  resolver requires one unique live visible candidate within tolerance.
+- WireTool consumes explicit terminal hit identity and does not fall back to
+  nearest-point snapping when the canvas marks a terminal hit ambiguous.
+- EquipmentItem now exposes selectable canonical terminal marker children.
+- SymbolPreviewItem now exposes selectable DraftNetwork terminal and Bus
+  attachment marker children.
+- Added focused tests for terminal hit identity, draft type/attachment identity,
+  ambiguity representation, and invalid identity fail-closed behavior.
+
+Architecture:
+- CanvasHitTarget and markers carry presentation identity only.
+- SnapSystem re-resolves the selected endpoint from its live registered source.
+- EndpointIdentityAdapter remains the single presentation-to-Application
+  canonical endpoint conversion boundary.
+- No direct UI-to-Core mutation or topology changes were introduced.
+
+Scope / limitations:
+- Core BusItem attachment acquisition continues through its existing snap
+  candidate contract; explicit marker chooser is implemented for equipment
+  terminals and DraftNetwork Bus attachments.
+- Full visual/interaction verification remains pending.
+
+Verification:
+- Static comparison and source inspection against Subhendu main.
+- Tests added but not executed. No GUI/runtime/CI verification is claimed.
+======================================================================
