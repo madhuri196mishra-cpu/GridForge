@@ -143,7 +143,7 @@ def _adapter(symbol_mapping: dict[str, str] | None = None) -> SLDDrawingSnapshot
         application_adapter,
         coordinate_transform=_coordinate_transform(),
         symbol_registry=_symbol_registry(),
-        symbol_id_mapping=symbol_mapping or {"breaker": "breaker"},
+        symbol_id_mapping=({"breaker": "breaker"} if symbol_mapping is None else symbol_mapping),
     )
 
 
@@ -168,6 +168,7 @@ def test_sld_adapter_captures_reviewed_symbols_and_terminal_connected_routes():
     assert route.geometry["points"] == ((5.0, 0.0), (15.0, 0.0))
     assert route.metadata["coordinate_transform"]["target_units"] == "mm"
     assert all(item.metadata["symbol_review_status"] == "reviewed" for item in inserts)
+    assert inserts[0].metadata["symbol_terminal_anchor_positions"]["right"] == (5.0, 0.0)
 
 
 def test_sld_adapter_rejects_canvas_owned_automatic_routes():
@@ -195,3 +196,7 @@ def test_sld_adapter_rejects_unmapped_presentation_symbol_definitions():
             _document(),
             symbol_profile=SymbolProfile.ANSI_IEEE,
         )
+
+def test_sld_adapter_requires_an_explicit_nonempty_symbol_mapping():
+    with pytest.raises(TypeError, match="symbol_id_mapping"):
+        _adapter({})
