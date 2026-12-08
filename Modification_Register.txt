@@ -12922,3 +12922,33 @@ Verification boundary:
 - Fetch-back verification pending.
 - No tests, imports, CI, runtime, GUI, or end-to-end acceptance executed.
 ======================================================================
+
+======================================================================
+GridForge V2 — Reconcile document identity for DraftNetwork commit callers
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: sync/root-main-preserve-fork-work-2026-11-30
+Authoritative reference: SubhenduMishra29/GridForge main
+
+Correction:
+- Confirmed the current PR branch already contains the authoritative strict
+  CommitNetworkCommand constructor contract; retained it without rewriting.
+- Updated the runtime engineering smoke workflow to capture the active SLD
+  document identity and pass it into CommitNetworkCommand.
+- Ported document-scoped project setup and snapshot capture into the draft
+  commit test helpers, including the SLD-backed helper.
+- Updated stale-snapshot command construction and document-scoped draft
+  authoring in the corresponding regression test.
+- Added constructor rejection coverage for missing/blank document identity,
+  invalid project identity, invalid activation generation and non-Mapping
+  draft payloads.
+
+Files:
+- scripts/runtime_engineering_smoke.py
+- tests/core/application/test_draft_core_commit_boundary.py
+- Modification_Register.txt
+
+Verification boundary:
+- GitHub fetch-back/static source inspection only.
+- No tests, imports, CI, runtime, GUI, or save/reopen acceptance executed.
+======================================================================
