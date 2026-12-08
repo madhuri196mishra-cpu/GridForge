@@ -127,7 +127,7 @@ class DrawingRecord:
         if not isinstance(data, Mapping):
             raise TypeError("Drawing record must be an object.")
         revisions = data.get("revisions")
-        if not isinstance(revisions, list):
+        if not isinstance(revisions, (list, tuple)):
             raise ValueError("Drawing revisions must be an array.")
         return cls(
             project_id=data.get("project_id"),
