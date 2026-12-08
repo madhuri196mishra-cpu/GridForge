@@ -3434,3 +3434,36 @@ Verification:
   CI were executed.
 ======================================================================
 
+======================================================================
+GridForge V2 — DraftNetwork monotonic revision and snapshot fencing
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: fix/draftnetwork-monotonic-revision-contract-2026-12-08
+Base: 9d55ab566c796097b3b74ab19fdb1f08009edcb3
+PR: #257
+
+Correction:
+- Added runtime-only DraftNetwork revision, snapshot lineage ID, and version token.
+- Successful equipment/connection add, update, remove, route-update, and commit-clear
+  mutations advance the monotonic revision; no-op clear does not.
+- Transaction state restoration and snapshot restoration advance the revision
+  rather than rewinding it, fencing in-flight readers after undo/rollback.
+- DraftNetwork.from_dict validates optional runtime revision metadata and can
+  preserve an explicitly supplied snapshot lineage for detached copies.
+- DraftNetworkCollection now preserves version tokens in set/snapshot copies and
+  provides detached_copy fencing against a previous collection.
+- Added focused source-level regression cases for mutation, undo, snapshot restore,
+  rehydration, validation of revision metadata, and collection copy behavior.
+
+Ownership and scope:
+- Core remains unchanged; DraftNetwork remains Application-owned authoring state.
+- Runtime revision/snapshot metadata is not serialized into project data.
+- Endpoint compatibility, junction projection, reconnect workflow, and UI behavior
+  are deliberately outside this correction.
+- Madhuri main, synchronization PR #231, DWG PR #19, and other open PRs remain untouched.
+
+Verification:
+- Static source comparison against current Subhendu main and fetch-back inspection.
+- Regression tests added but not executed; no imports, runtime, GUI, or CI verification
+  is claimed.
+======================================================================
