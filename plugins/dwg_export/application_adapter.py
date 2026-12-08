@@ -5,6 +5,7 @@ from collections.abc import Callable
 from uuid import uuid4
 
 from core.application.read_models import NetworkReadModel
+from core.application.services.control_service import ControlProgramReadModel
 
 from .drawing_plan import DrawingEntity, SymbolProfile
 from .source_snapshot import ApplicationDrawingSnapshot
@@ -70,6 +71,55 @@ class ApplicationDrawingSnapshotAdapter:
             drawing_types=drawing_types,
             symbol_profile=symbol_profile,
             entity_builder=entity_builder,
+        )
+
+    def capture_control(
+        self,
+        *,
+        drawing_types: tuple[str, ...],
+        symbol_profile: SymbolProfile,
+        entity_builder: Callable[[ControlProgramReadModel], tuple[DrawingEntity, ...]],
+    ) -> ApplicationDrawingSnapshot:
+        """Capture the active Control program through Application.read_control()."""
+        if not callable(entity_builder):
+            raise TypeError("entity_builder must be callable.")
+        read_control = getattr(self._application, "read_control", None)
+        if not callable(read_control):
+            raise TypeError("application must expose read_control().")
+
+        lifecycle = self._application.project_lifecycle
+        context = lifecycle.context
+        if context is None or context.project_id != self._project_id:
+            raise RuntimeError("requested project does not match active Application project")
+        activation_generation_before = lifecycle.activation_generation
+        revision_before = self._application.revision
+        read_model = read_control()
+        if not isinstance(read_model, ControlProgramReadModel):
+            raise TypeError("Application.read_control() must return ControlProgramReadModel.")
+        if read_model.project_id != self._project_id:
+            raise RuntimeError("Control read model project does not match the active Application project.")
+        entities = tuple(entity_builder(read_model))
+        if any(not isinstance(item, DrawingEntity) for item in entities):
+            raise TypeError("entity_builder must return only DrawingEntity values.")
+        revision_after = self._application.revision
+        if revision_before != revision_after:
+            raise RuntimeError("Application revision changed during Control DWG snapshot capture; retry the export.")
+        if (
+            self._application.project_lifecycle is not lifecycle
+            or lifecycle.context is not context
+            or lifecycle.activation_generation != activation_generation_before
+            or context.project_id != self._project_id
+        ):
+            raise RuntimeError("Application project identity or activation changed during Control DWG snapshot capture; retry the export.")
+        return ApplicationDrawingSnapshot(
+            project_id=self._project_id,
+            export_id=str(uuid4()),
+            source_revision=str(revision_before),
+            source_kind="control_program_read_model",
+            source_id=read_model.program_id,
+            symbol_profile=symbol_profile,
+            drawing_types=tuple(drawing_types),
+            entities=entities,
         )
 
     def _capture(
