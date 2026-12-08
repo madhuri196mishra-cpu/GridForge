@@ -140,6 +140,7 @@ class DrawingRecord:
 
 CREATE_DRAWING_RECORD = "drawing_register.create_record"
 APPEND_DRAWING_REVISION = "drawing_register.append_revision"
+RESTORE_DRAWING_RECORD = "drawing_register.restore_record"
 
 
 def create_drawing_record_command(record: DrawingRecord) -> Command:
@@ -167,6 +168,27 @@ def append_drawing_revision_command(
     )
 
 
+def restore_drawing_record_command(
+    expected_current: DrawingRecord, replacement: DrawingRecord | None
+) -> Command:
+    """Build an exact compare-and-restore compensation command."""
+    if not isinstance(expected_current, DrawingRecord):
+        raise TypeError("expected_current must be a DrawingRecord.")
+    if replacement is not None and not isinstance(replacement, DrawingRecord):
+        raise TypeError("replacement must be a DrawingRecord or None.")
+    if replacement is not None and (
+        replacement.project_id != expected_current.project_id
+        or replacement.drawing_id != expected_current.drawing_id
+    ):
+        raise ValueError("replacement must preserve the expected record's project and drawing identity.")
+    return Command(
+        RESTORE_DRAWING_RECORD,
+        {
+            "expected_current": expected_current.to_dict(),
+            "replacement": None if replacement is None else replacement.to_dict(),
+        },
+        command_id=uuid4(),
+    )
 @dataclass(frozen=True)
 class DrawingRegisterSnapshot:
     """Detached, serializable drawing register state for one project."""
@@ -215,6 +237,38 @@ class DrawingRegisterSnapshot:
         updated[index] = updated[index].append_revision(revision)
         return DrawingRegisterSnapshot(self.project_id, tuple(updated))
 
+    def restore_record(
+        self, *, expected_current: DrawingRecord, replacement: DrawingRecord | None
+    ) -> "DrawingRegisterSnapshot":
+        """Restore one record only when its current value matches exactly."""
+        if not isinstance(expected_current, DrawingRecord):
+            raise TypeError("expected_current must be a DrawingRecord.")
+        if expected_current.project_id != self.project_id:
+            raise ValueError("expected drawing record belongs to a different project.")
+        if replacement is not None and not isinstance(replacement, DrawingRecord):
+            raise TypeError("replacement must be a DrawingRecord or None.")
+        if replacement is not None and (
+            replacement.project_id != self.project_id
+            or replacement.drawing_id != expected_current.drawing_id
+        ):
+            raise ValueError("replacement must preserve project and drawing identity.")
+        matches = [
+            index for index, item in enumerate(self.records)
+            if item.drawing_id == expected_current.drawing_id
+        ]
+        if len(matches) != 1 or self.records[matches[0]] != expected_current:
+            raise RuntimeError(
+                f"Drawing {expected_current.drawing_id!r} changed after publication; "
+                "refusing stale compensation."
+            )
+        index = matches[0]
+        updated = list(self.records)
+        if replacement is None:
+            del updated[index]
+        else:
+            updated[index] = replacement
+        return DrawingRegisterSnapshot(self.project_id, tuple(updated))
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema": self.schema,
@@ -239,4 +293,9 @@ class DrawingRegisterSnapshot:
         )
 
 
-__all__ = ["DRAWING_REGISTER_SCHEMA", "DrawingRevision", "DrawingRecord", "DrawingRegisterSnapshot", "CREATE_DRAWING_RECORD", "APPEND_DRAWING_REVISION", "create_drawing_record_command", "append_drawing_revision_command"]
+__all__ = [
+    "DRAWING_REGISTER_SCHEMA", "DrawingRevision", "DrawingRecord",
+    "DrawingRegisterSnapshot", "CREATE_DRAWING_RECORD", "APPEND_DRAWING_REVISION",
+    "RESTORE_DRAWING_RECORD", "create_drawing_record_command",
+    "append_drawing_revision_command", "restore_drawing_record_command",
+]
