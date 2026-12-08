@@ -328,3 +328,30 @@ def test_draft_reconnect_rejects_core_endpoint_without_active_network():
         raise AssertionError("Core endpoint reconnect without active Network must be rejected")
 
     assert draft.connections[0] is original
+
+
+def test_draft_connection_rejects_non_simple_wire_kinds_and_normalizes_supported_kind():
+    source, target = map(_junction, ("J-kind-source", "J-kind-target"))
+
+    for unsupported_kind in ("line", "cable", "transmission_line", "unknown"):
+        try:
+            DraftConnection(
+                "draft-wire-invalid-kind",
+                source,
+                target,
+                connection_kind=unsupported_kind,
+            )
+        except ValueError as exc:
+            assert "only a Simple Wire" in str(exc)
+        else:
+            raise AssertionError(
+                f"unsupported DraftConnection kind {unsupported_kind!r} should be rejected"
+            )
+
+    supported = DraftConnection(
+        "draft-wire-normalized-kind",
+        source,
+        target,
+        connection_kind=" Simple_Wire ",
+    )
+    assert supported.connection_kind == "simple_wire"
