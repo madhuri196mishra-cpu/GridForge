@@ -12784,3 +12784,29 @@ Verification boundary:
   rotation/wire-selection acceptance was performed.
 - Issue #771 remains open pending 45/90-degree, mirror, wire-anchor and
   selection-hit-test acceptance in the desktop application.
+
+======================================================================
+GridForge V2 — Require captured document identity for DraftNetwork commit
+Date: 2026-12-08
+Issue: #258 (CommitNetworkCommand document identity correction)
+Repository: madhuri196mishra-cpu/GridForge
+Branch: sync/root-main-preserve-fork-work-2026-11-30
+
+Correction:
+- Aligned CommitNetworkCommand with the authoritative root-main command
+  contract: document_id is mandatory, non-empty and normalized before it
+  enters the immutable command payload.
+- Added fail-closed validation for non-empty project_id, positive integer
+  activation_generation (excluding bool), and Mapping draft_network input.
+- Confirmed the PR branch's synchronous and asynchronous Application commit
+  paths already capture and pass the active SLD document_id; no parallel
+  document identity source or caller fallback was introduced.
+
+Verification boundary:
+- Static source comparison against SubhenduMishra29/GridForge main.
+- Command source updated and fetched back for verification.
+- No tests, imports, CI, runtime, GUI, commit/undo or save/reopen acceptance
+  was executed.
+- Full #258 lifecycle acceptance remains open; this correction addresses the
+  command-construction contract only.
+======================================================================
