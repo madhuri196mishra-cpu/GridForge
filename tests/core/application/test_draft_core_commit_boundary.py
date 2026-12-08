@@ -635,3 +635,52 @@ def test_draft_connection_presentation_layer_round_trips_and_survives_route_upda
         project_id="project-layer-wire",
         activation_generation=1,
     ).connections[0].layer_id == "protection"
+
+
+def test_commit_network_command_requires_captured_document_identity():
+    with pytest.raises(TypeError):
+        CommitNetworkCommand(
+            project_id="project-command-contract",
+            activation_generation=1,
+            draft_network={"equipment": [], "connections": []},
+        )
+
+    with pytest.raises(ValueError, match="captured, non-empty document_id"):
+        CommitNetworkCommand(
+            project_id="project-command-contract",
+            activation_generation=1,
+            draft_network={"equipment": [], "connections": []},
+            document_id="   ",
+        )
+
+
+@pytest.mark.parametrize("project_id", ["", "   ", None])
+def test_commit_network_command_rejects_invalid_project_identity(project_id):
+    with pytest.raises(ValueError, match="non-empty project_id"):
+        CommitNetworkCommand(
+            project_id=project_id,
+            activation_generation=1,
+            draft_network={"equipment": [], "connections": []},
+            document_id="sld-document-1",
+        )
+
+
+@pytest.mark.parametrize("generation", [0, -1, True, 1.5, "1"])
+def test_commit_network_command_rejects_invalid_activation_generation(generation):
+    with pytest.raises(ValueError, match="positive activation_generation"):
+        CommitNetworkCommand(
+            project_id="project-command-contract",
+            activation_generation=generation,
+            draft_network={"equipment": [], "connections": []},
+            document_id="sld-document-1",
+        )
+
+
+def test_commit_network_command_requires_mapping_payload():
+    with pytest.raises(TypeError, match="draft_network must be a mapping"):
+        CommitNetworkCommand(
+            project_id="project-command-contract",
+            activation_generation=1,
+            draft_network=[{"draft_id": "bus-1"}],
+            document_id="sld-document-1",
+        )
