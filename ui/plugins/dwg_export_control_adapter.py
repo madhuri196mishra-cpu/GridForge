@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from hashlib import sha256
+from math import isclose
 from types import MappingProxyType
 
 from core.application.services.control_service import (
@@ -239,6 +240,32 @@ class ControlDrawingSnapshotAdapter:
                 f"Reviewed Control symbol {definition.symbol_id!r} lacks port anchors: "
                 + ", ".join(missing)
             )
+        expected_ports = {
+            **{
+                f"input:{name}": (
+                    0.0,
+                    LadderGeometryPolicy.port_local_y(index, len(component.inputs)),
+                )
+                for index, name in enumerate(component.inputs)
+            },
+            **{
+                f"output:{name}": (
+                    LadderGeometryPolicy.COMPONENT_WIDTH,
+                    LadderGeometryPolicy.port_local_y(index, len(component.outputs)),
+                )
+                for index, name in enumerate(component.outputs)
+            },
+        }
+        for port_name, expected in expected_ports.items():
+            actual = definition.terminal_anchors[port_name]
+            if not (
+                isclose(float(actual[0]), expected[0], rel_tol=0.0, abs_tol=1e-6)
+                and isclose(float(actual[1]), expected[1], rel_tol=0.0, abs_tol=1e-6)
+            ):
+                raise RuntimeError(
+                    f"Reviewed Control symbol {definition.symbol_id!r} port {port_name!r} "
+                    f"does not match canonical ControlCanvas port geometry {expected!r}."
+                )
 
     def _component_entities(
         self,
