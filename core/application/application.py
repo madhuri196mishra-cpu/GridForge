@@ -25,7 +25,11 @@ from core.network.topology_snapshot import TopologySnapshot
 
 from .command import Command
 from .configuration_review import ConfigurationReviewRecord
-from .drawing_register import DrawingRecord, DrawingRevision, DrawingRegisterSnapshot
+from .drawing_register import (
+    DrawingRecord, DrawingRevision, DrawingRegisterSnapshot,
+    CREATE_DRAWING_RECORD, APPEND_DRAWING_REVISION,
+    create_drawing_record_command, append_drawing_revision_command,
+)
 from .creation import CreationCommitIntent, CreationCommandPreparer, CreationContractRegistry
 from .engineering_configuration import EngineeringUpdatePreparer
 from .command_manager import CommandManager
@@ -1013,51 +1017,20 @@ class Application:
             )
 
     def create_drawing_record(self, record: DrawingRecord) -> DrawingRegisterSnapshot:
-        """Create one project-scoped drawing record through the Application boundary."""
+        """Create a drawing through the immutable Application command pipeline."""
         if not isinstance(record, DrawingRecord):
             raise TypeError("record must be a DrawingRecord.")
-        with self._execution_lock:
-            self._reject_during_async_commit()
-            if self._save_in_progress:
-                raise RuntimeError("Drawing Register cannot change during project save.")
-            context = self.project_lifecycle.context
-            if context is None or record.project_id != context.project_id:
-                raise ValueError("Drawing record must belong to the active project.")
-            updated = DrawingRegisterSnapshot(
-                project_id=context.project_id,
-                records=(*self._drawing_register.records, record),
-            )
-            self._drawing_register = updated
-            self._event_bus.publish(ApplicationEvent(
-                "drawing_register.changed",
-                {"operation": "create", "project_id": context.project_id,
-                 "drawing_id": record.drawing_id, "drawing_number": record.drawing_number},
-            ))
-            return updated
+        result = self.execute(create_drawing_record_command(record))
+        return result.value
 
     def append_drawing_revision(
         self, drawing_id: str, revision: DrawingRevision
     ) -> DrawingRegisterSnapshot:
-        """Append an immutable drawing revision without rewriting prior issues."""
+        """Append a drawing issue through the immutable Application command pipeline."""
         if not isinstance(revision, DrawingRevision):
             raise TypeError("revision must be a DrawingRevision.")
-        with self._execution_lock:
-            self._reject_during_async_commit()
-            if self._save_in_progress:
-                raise RuntimeError("Drawing Register cannot change during project save.")
-            context = self.project_lifecycle.context
-            if context is None:
-                raise RuntimeError("Drawing revision authoring requires an active project.")
-            if self._drawing_register.project_id != context.project_id:
-                raise RuntimeError("Drawing Register is not bound to the active project.")
-            updated = self._drawing_register.append_revision(drawing_id, revision)
-            self._drawing_register = updated
-            self._event_bus.publish(ApplicationEvent(
-                "drawing_register.changed",
-                {"operation": "append_revision", "project_id": context.project_id,
-                 "drawing_id": drawing_id, "revision": revision.revision},
-            ))
-            return updated
+        result = self.execute(append_drawing_revision_command(drawing_id, revision))
+        return result.value
 
     @property
     def revision(self) -> ProjectRevision: return self._revision_service.revision
@@ -3353,6 +3326,67 @@ class Application:
             return rollback
 
         service.compose_project_state_activator(activate_drawing_register)
+
+        def handle_create_drawing_record(command: Command, _context: Any, transaction: Any) -> ApplicationResult:
+            if self._save_in_progress:
+                raise RuntimeError("Drawing Register cannot change during project save.")
+            active_context = service.context
+            if active_context is None:
+                raise RuntimeError("Drawing Register commands require an active project.")
+            record = DrawingRecord.from_dict(command.payload.get("record", {}))
+            if record.project_id != active_context.project_id:
+                raise ValueError("Drawing record must belong to the active project.")
+            previous = self._drawing_register
+            if previous.project_id != active_context.project_id:
+                raise RuntimeError("Drawing Register is not bound to the active project.")
+            updated = DrawingRegisterSnapshot(
+                project_id=active_context.project_id,
+                records=(*previous.records, record),
+            )
+
+            def restore() -> None:
+                if self._drawing_register != updated:
+                    raise RuntimeError("Drawing Register changed after the command; refusing stale undo.")
+                self._drawing_register = previous
+
+            transaction.record_undo(restore)
+            self._drawing_register = updated
+            return ApplicationResult.success_result(
+                value=updated,
+                metadata={"project_id": active_context.project_id,
+                          "drawing_id": record.drawing_id,
+                          "drawing_number": record.drawing_number},
+            )
+
+        def handle_append_drawing_revision(command: Command, _context: Any, transaction: Any) -> ApplicationResult:
+            if self._save_in_progress:
+                raise RuntimeError("Drawing Register cannot change during project save.")
+            active_context = service.context
+            if active_context is None:
+                raise RuntimeError("Drawing Register commands require an active project.")
+            if self._drawing_register.project_id != active_context.project_id:
+                raise RuntimeError("Drawing Register is not bound to the active project.")
+            drawing_id = command.payload.get("drawing_id")
+            revision = DrawingRevision.from_dict(command.payload.get("revision", {}))
+            previous = self._drawing_register
+            updated = previous.append_revision(drawing_id, revision)
+
+            def restore() -> None:
+                if self._drawing_register != updated:
+                    raise RuntimeError("Drawing Register changed after the command; refusing stale undo.")
+                self._drawing_register = previous
+
+            transaction.record_undo(restore)
+            self._drawing_register = updated
+            return ApplicationResult.success_result(
+                value=updated,
+                metadata={"project_id": active_context.project_id,
+                          "drawing_id": drawing_id,
+                          "revision": revision.revision},
+            )
+
+        self._command_manager.register_handler(CREATE_DRAWING_RECORD, handle_create_drawing_record)
+        self._command_manager.register_handler(APPEND_DRAWING_REVISION, handle_append_drawing_revision)
         active_context = service.context
         if active_context is not None and self._drawing_register_saved_snapshot is None:
             initial_register = DrawingRegisterSnapshot(project_id=active_context.project_id)
@@ -6681,6 +6715,22 @@ class Application:
             active_document_id = getattr(active_presentation, "document_id", None) if active_presentation is not None else None
             if isinstance(active_document_id, str) and active_document_id.strip():
                 metadata["document_id"] = active_document_id.strip()
+        if command.command_type in {CREATE_DRAWING_RECORD, APPEND_DRAWING_REVISION}:
+            payload = {
+                **metadata,
+                "drawing_id": result.metadata.get("drawing_id") or command.payload.get("drawing_id")
+                    or (command.payload.get("record", {}).get("drawing_id")
+                        if isinstance(command.payload.get("record"), Mapping) else None),
+                "drawing_number": result.metadata.get("drawing_number"),
+                "revision": result.metadata.get("revision"),
+            }
+            self._event_bus.publish(ApplicationEvent(
+                "drawing_register.changed",
+                payload,
+                correlation_id=command.correlation_id,
+                causation_id=command.causation_id,
+            ))
+            return
         if command.command_type in {
             "measurement.create_channel",
             "measurement.update_channel",
