@@ -6,6 +6,10 @@ from core.application.drawing_register import (
     DrawingRecord,
     DrawingRegisterSnapshot,
     DrawingRevision,
+    CREATE_DRAWING_RECORD,
+    APPEND_DRAWING_REVISION,
+    create_drawing_record_command,
+    append_drawing_revision_command,
 )
 
 
@@ -87,3 +91,27 @@ def test_drawing_register_payload_must_match_project_metadata():
 
     with pytest.raises(ValueError, match="does not match"):
         DrawingRegisterSnapshot.from_dict(snapshot.to_dict(), project_id="project-2")
+
+
+def test_drawing_register_create_command_is_immutable_and_project_scoped():
+    command = create_drawing_record_command(_record())
+
+    assert command.command_type == CREATE_DRAWING_RECORD
+    assert command.payload["record"]["project_id"] == "project-1"
+    with pytest.raises(TypeError):
+        command.payload["record"]["drawing_id"] = "tampered"
+
+
+def test_drawing_register_revision_command_preserves_frozen_revision_payload():
+    command = append_drawing_revision_command("drawing-1", _revision("B"))
+
+    assert command.command_type == APPEND_DRAWING_REVISION
+    restored = DrawingRevision.from_dict(command.payload["revision"])
+    assert restored == _revision("B")
+
+
+def test_drawing_record_command_payload_round_trips_frozen_revision_sequence():
+    command = create_drawing_record_command(_record())
+    restored = DrawingRecord.from_dict(command.payload["record"])
+
+    assert restored == _record()
