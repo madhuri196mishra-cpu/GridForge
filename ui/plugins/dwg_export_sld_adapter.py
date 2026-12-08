@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from hashlib import sha256
 from math import cos, radians, sin
+import re
 from types import MappingProxyType
 
 from core.application.read_models import NetworkReadModel
@@ -326,8 +327,9 @@ class SLDDrawingSnapshotAdapter:
 
     @staticmethod
     def _cad_layer(source_layer_id: str) -> str:
-        digest = sha256(source_layer_id.encode("utf-8")).hexdigest()[:12].upper()
-        return f"GF_SLD_{digest}"
+        readable = re.sub(r"[^A-Za-z0-9]+", "_", source_layer_id).strip("_")[:40] or "DEFAULT"
+        digest = sha256(source_layer_id.encode("utf-8")).hexdigest()[:8].upper()
+        return f"GF_SLD_{readable}_{digest}"
 
     @staticmethod
     def _entity_id(kind: str, source_id: str) -> str:
