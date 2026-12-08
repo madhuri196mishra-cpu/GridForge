@@ -12832,3 +12832,25 @@ Verification boundary:
 - Updated source and regression file on the PR branch and fetched them back.
 - No tests, imports, CI, runtime or GUI acceptance was executed.
 ======================================================================
+
+======================================================================
+GridForge V2 — Normalize DraftNetwork commit snapshot comparison
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: sync/root-main-preserve-fork-work-2026-11-30
+
+Correction:
+- Aligned the active DraftNetwork stale-snapshot comparison with
+  SubhenduMishra29/GridForge main.
+- Normalize the Application-owned DraftNetwork dictionary through the
+  existing _thaw_payload helper before comparing it with the immutable
+  command snapshot. This prevents tuple/list freezing at the command
+  boundary from producing a false stale-snapshot rejection.
+- Preserve fail-closed rejection when the actual active draft differs.
+
+Verification boundary:
+- Static source comparison identified the exact four-line normalization
+  gap in the Madhuri commit handler.
+- Updated the handler on PR #231 branch; fetch-back verification pending.
+- No tests, imports, CI, runtime, GUI, or transaction acceptance executed.
+======================================================================
