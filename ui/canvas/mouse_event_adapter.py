@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Any, Optional
 
 from ui.core.qt import QGraphicsItem, QPointF, Qt
@@ -35,6 +36,7 @@ class CanvasMouseEvent:
     timestamp: Optional[int] = None
     insertion_intent: bool = False
     insertion_tolerance_scene: float = 0.0
+    endpoint_snap_tolerance_scene: float | None = None
 
     @property
     def hit_target(self) -> CanvasHitTarget:
@@ -45,13 +47,47 @@ class CanvasMouseEvent:
 class MouseEventAdapter:
     """Convert a native QMouseEvent into a semantic CanvasMouseEvent."""
 
-    def __init__(self, *, view: Any, scene: Any) -> None:
+    DEFAULT_ENDPOINT_SNAP_RADIUS_DIP = 10.0
+    MAX_ENDPOINT_SNAP_RADIUS_DIP = 64.0
+
+    def __init__(
+        self,
+        *,
+        view: Any,
+        scene: Any,
+        endpoint_snap_radius_dip: float = DEFAULT_ENDPOINT_SNAP_RADIUS_DIP,
+    ) -> None:
         if view is None:
             raise ValueError("view must not be None.")
         if scene is None:
             raise ValueError("scene must not be None.")
         self._view = view
         self._scene = scene
+        self._endpoint_snap_radius_dip = self._validate_endpoint_snap_radius_dip(
+            endpoint_snap_radius_dip
+        )
+
+    @classmethod
+    def _validate_endpoint_snap_radius_dip(cls, value: float) -> float:
+        try:
+            radius = float(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise TypeError("endpoint snap radius must be a finite number of DIPs.") from exc
+        if not math.isfinite(radius) or not 0.0 < radius <= cls.MAX_ENDPOINT_SNAP_RADIUS_DIP:
+            raise ValueError(
+                f"endpoint snap radius must be greater than zero and no more than "
+                f"{cls.MAX_ENDPOINT_SNAP_RADIUS_DIP:g} DIPs."
+            )
+        return radius
+
+    @property
+    def endpoint_snap_radius_dip(self) -> float:
+        """Return the interactive electrical endpoint acquisition radius in DIPs."""
+        return self._endpoint_snap_radius_dip
+
+    def set_endpoint_snap_radius_dip(self, value: float) -> None:
+        """Set the viewport-space wire endpoint acquisition radius in DIPs."""
+        self._endpoint_snap_radius_dip = self._validate_endpoint_snap_radius_dip(value)
 
     @property
     def view(self) -> Any:
@@ -68,6 +104,9 @@ class MouseEventAdapter:
             return event
         viewport_position = self._event_position(event)
         scene_position = self._map_to_scene(viewport_position)
+        endpoint_snap_tolerance_scene = self._scene_radius_for_viewport_pixels(
+            viewport_position, self._endpoint_snap_radius_dip
+        )
         viewport_point = self._point(viewport_position)
         scene_point = self._point(scene_position)
         hit = self._hit_test(scene_point)
@@ -84,6 +123,7 @@ class MouseEventAdapter:
             insertion_intent=bool(modifiers & shift_mask),
             event_type=self._event_flag(event, "type", allow_none=True),
             timestamp=self._event_integer(event, "timestamp", allow_none=True),
+            endpoint_snap_tolerance_scene=endpoint_snap_tolerance_scene,
         )
 
     @staticmethod
@@ -102,13 +142,65 @@ class MouseEventAdapter:
             raise TypeError("mouse position must be QPointF-compatible.")
 
     def _map_to_scene(self, position: Any) -> Any:
+        """Map a fractional viewport point without integer QPoint conversion."""
+        viewport_transform = getattr(self._view, "viewportTransform", None)
+        if callable(viewport_transform):
+            try:
+                inverted = viewport_transform().inverted()
+                if isinstance(inverted, tuple):
+                    inverse, invertible = inverted
+                else:
+                    inverse, invertible = inverted, True
+                if invertible:
+                    point = self._point(position)
+                    return inverse.map(point)
+            except (AttributeError, TypeError, ValueError):
+                # Lightweight/legacy adapters may expose an incomplete transform.
+                pass
+
         mapper = getattr(self._view, "mapToScene", None)
         if not callable(mapper):
-            raise TypeError("view must provide mapToScene().")
+            raise TypeError("view must provide viewportTransform() or mapToScene().")
         to_point = getattr(position, "toPoint", None)
         if callable(to_point):
             return mapper(to_point())
         return mapper(position)
+
+    def _scene_radius_for_viewport_pixels(self, position: Any, pixels: float) -> float:
+        """Convert a device-independent viewport-pixel radius to scene units."""
+        radius = float(pixels)
+        if not math.isfinite(radius) or radius <= 0.0:
+            raise ValueError("viewport snap radius must be finite and positive.")
+        transform_getter = getattr(self._view, "viewportTransform", None)
+        if not callable(transform_getter):
+            raise TypeError("view must provide viewportTransform() for zoom-aware snapping.")
+        inverse, invertible = transform_getter().inverted()
+        if not invertible:
+            raise ValueError("Cannot convert viewport snap tolerance through a singular view transform.")
+        # The scene-space snap resolver accepts one scalar Euclidean
+        # tolerance. Use the largest singular value of the inverse affine
+        # transform so the converted radius bounds every viewport direction,
+        # including rotated non-uniform scale/shear. Sampling only the four
+        # viewport axes can underestimate the true radius when the principal
+        # stretch direction lies diagonally.
+        a = float(inverse.m11())
+        b = float(inverse.m12())
+        c = float(inverse.m21())
+        d = float(inverse.m22())
+        frobenius_squared = a * a + b * b + c * c + d * d
+        determinant = a * d - b * c
+        discriminant = max(
+            0.0,
+            frobenius_squared * frobenius_squared
+            - 4.0 * determinant * determinant,
+        )
+        maximum_stretch = math.sqrt(
+            0.5 * (frobenius_squared + math.sqrt(discriminant))
+        )
+        result = radius * maximum_stretch
+        if not math.isfinite(result) or result <= 0.0:
+            raise ValueError("Converted scene snap tolerance is invalid.")
+        return result
 
     def _hit_test(self, scene_position: Any) -> CanvasHitTarget:
         x = float(scene_position.x())
@@ -144,6 +236,7 @@ class MouseEventAdapter:
                 return CanvasHitTarget.none()
 
         wire_hits = []
+        terminal_hits = []
         for item in tuple(candidates):
             current = item
             while current is not None and not self._is_selectable(current):
@@ -152,12 +245,41 @@ class MouseEventAdapter:
             if current is None:
                 continue
             hit = self._presentation_hit_for_item(current, (x, y))
+            if hit.kind == CanvasHitKind.TERMINAL and hit.terminal_kind in {"equipment_terminal", "draft_equipment_terminal", "draft_bus_attachment"}:
+                terminal_hits.append(hit)
+                continue
             if hit.kind == CanvasHitKind.SIMPLE_WIRE_SEGMENT:
                 wire_hits.append(hit)
+                continue
+            # A terminal marker is above its owning equipment body in the
+            # scene's z-order. Once one is found, lower-z symbol bodies must
+            # not mask it; distinct overlapping terminal markers are resolved
+            # together below instead of accepting the first stacked marker.
+            if terminal_hits:
+                # Continue collecting terminal markers even when an
+                # overlapping equipment body appears between them in Qt's
+                # stacking order. This deliberately fails closed for
+                # coincident endpoints hidden beneath another symbol.
                 continue
             # A selectable node or non-wire connection remains higher
             # priority than wires beneath its visual footprint.
             return hit
+
+        if terminal_hits:
+            # Qt returns overlapping marker shapes in stacking order. Never
+            # turn that order into electrical endpoint identity: a pointer
+            # hit is usable only when exactly one distinct canonical terminal
+            # occupies the hit area. Duplicate projections of the same
+            # endpoint are collapsed; different endpoints fail closed.
+            unique_terminals = {}
+            for hit in terminal_hits:
+                identity = (hit.terminal_kind, hit.equipment_id, hit.terminal_role, hit.attachment_id)
+                unique_terminals.setdefault(identity, hit)
+            if len(unique_terminals) != 1:
+                return CanvasHitTarget.ambiguous_terminals(
+                    tuple(unique_terminals.values())
+                )
+            return next(iter(unique_terminals.values()))
 
         if not wire_hits:
             return CanvasHitTarget.none()
@@ -172,6 +294,16 @@ class MouseEventAdapter:
     @classmethod
     def _presentation_hit_for_item(cls, item: Any, position: tuple[float, float]) -> CanvasHitTarget:
         object_id = getattr(item, "object_id", None)
+        terminal_kind = getattr(item, "terminal_selection_kind", None)
+        if terminal_kind is not None:
+            return CanvasHitTarget.terminal(
+                object_id, str(terminal_kind),
+                equipment_id=getattr(item, "equipment_id", None),
+                terminal_id=getattr(item, "terminal_id", None),
+                terminal_role=getattr(item, "terminal_role", None),
+                attachment_id=getattr(item, "attachment_id", None),
+                draft_equipment_type=getattr(item, "draft_equipment_type", None),
+            )
         connection_kind = str(getattr(item, "connection_kind", "") or "").upper()
         resolver = getattr(item, "insertion_target", None)
         if connection_kind == "SIMPLE_WIRE" and callable(resolver):

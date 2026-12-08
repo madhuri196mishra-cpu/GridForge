@@ -249,6 +249,7 @@ class LadderInteraction:
                 component_type=descriptor.component_type,
                 rung_id=str(rung.rung_id),
                 position=position,
+                configuration=dict(descriptor.configuration),
             )
         )
         if getattr(result, "success", True):

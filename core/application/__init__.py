@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from .application import Application
+from .configuration_review import ConfigurationReviewRecord
 from .bootstrap import create_application, recover_application
 from .dynamic_control_cycle import DynamicControlCycleResult, DynamicControlCycleService
 from .control_cycle import ControlCycleResult, ControlCycleService, ControlDiagnostic
@@ -30,6 +31,8 @@ from .control_signal_mapping import (
 from .protection_execution_audit import ProtectionExecutionAuditRecord, ProtectionExecutionAuditStore
 from .protection_execution import (
     PostconditionStatus,
+    ProtectionElementCycleOutcome,
+    ProtectionElementCycleStatus,
     ProtectionActionOutcome,
     ProtectionExecutionResult,
     ProtectionExecutionService,
@@ -47,9 +50,16 @@ from .protection_dependency import (
 from .project_transition import ProjectTransitionDecision, ProjectTransitionRequired
 from .recovery import ApplicationRecoveryStatus, ApplicationRecoveryComposition
 from .project_presentation import ProjectPresentationCollection
+from .instrumentation_wiring_endpoint_resolver import resolve_signal_endpoint_bindings
+from .instrumentation_wiring_schedules import build_instrumentation_wiring_schedules
 from .read_models import (
+    ConfigurationReviewReadModel,
+    InstrumentationWiringReadModel,
+    InstrumentationWiringSchedulesReadModel,
     ElementReadModel,
     MeasurementChannelReadModel,
+    MeasurementChannelConfigurationReadModel,
+    SignalEndpointResolutionReadModel,
     NetworkReadModel,
     ProtectionReadModel,
     RelayInputBindingReadModel,
@@ -73,6 +83,11 @@ from .read_service import (
 )
 from .revision import ProjectRevision
 from .study import StudyCaseDefinition, StudyRequest, StudyResult
+from .transient_playback import (
+    TransientPlaybackFrame,
+    TransientPlaybackSignalSample,
+    TransientPlaybackSession,
+)
 from .protection_study import (
     ProtectionFaultScenario,
     ProtectionCoordinationTimingEnvelopeConfiguration,
@@ -85,9 +100,27 @@ from .protection_study import (
 from .revision_service import RevisionService
 from .validation import ValidationIssue, ValidationResult, ValidationSeverity, ValidationSummary
 from .services.validation_service import ValidationService
+from .services.instrumentation_wiring_service import (
+    InstrumentationWiringService,
+    InstrumentationWiringServiceState,
+    InstrumentationWiringCommandHandlers,
+)
+from .services.temperature_instrument_service import (
+    TemperatureInstrumentService,
+    TemperatureInstrumentServiceState,
+    TemperatureInstrumentCommandHandlers,
+)
+from .services.voltage_instrument_measurement_association_service import (
+    VoltageInstrumentMeasurementAssociationService,
+)
 
 __all__ = [
     "Application",
+    "InstrumentationWiringReadModel",
+    "InstrumentationWiringService",
+    "InstrumentationWiringServiceState",
+    "InstrumentationWiringCommandHandlers",
+    "ConfigurationReviewRecord",
     "create_application",
     "recover_application",
     "ControlDiagnostic",
@@ -111,6 +144,8 @@ __all__ = [
     "StaleProtectionDecisionError",
     "ProtectionTargetUnavailableError",
     "PostconditionStatus",
+    "ProtectionElementCycleOutcome",
+    "ProtectionElementCycleStatus",
     "ProtectionPostconditionVerification",
     "ProtectionActionOutcome",
     "ProtectionExecutionResult",
@@ -127,6 +162,12 @@ __all__ = [
     "ProjectTransitionRequired",
     "ProjectPresentationCollection",
     "MeasurementChannelReadModel",
+    "MeasurementChannelConfigurationReadModel",
+    "SignalEndpointResolutionReadModel",
+    "resolve_signal_endpoint_bindings",
+    "build_instrumentation_wiring_schedules",
+    "InstrumentationWiringSchedulesReadModel",
+    "ConfigurationReviewReadModel",
     "ElementReadModel",
     "NetworkReadModel",
     "ProtectionReadModel",
@@ -145,6 +186,9 @@ __all__ = [
     "StudyCaseDefinition",
     "StudyRequest",
     "StudyResult",
+    "TransientPlaybackFrame",
+    "TransientPlaybackSignalSample",
+    "TransientPlaybackSession",
     "ProtectionFaultScenario",
     "ProtectionCoordinationTimingEnvelopeConfiguration",
     "ProtectionCoordinationPairConfiguration",
@@ -163,4 +207,8 @@ __all__ = [
     "ValidationSeverity",
     "ValidationSummary",
     "ValidationService",
+    "TemperatureInstrumentService",
+    "TemperatureInstrumentServiceState",
+    "TemperatureInstrumentCommandHandlers",
+    "VoltageInstrumentMeasurementAssociationService",
 ]

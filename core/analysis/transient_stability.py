@@ -15,6 +15,7 @@ from typing import Any, Callable, Mapping
 from core.solver.dynamics import TransientStabilityResult, TransientStabilitySolver
 from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
 from core.analysis.transient_scenario import TransientEventScenario
+from core.model.conductor import ConductorThermalEnvironment
 
 
 def _freeze_metadata_value(value: Any) -> Any:
@@ -38,6 +39,7 @@ class TransientStabilityStudyConfiguration:
     metadata: Mapping[str, Any] = MappingProxyType({})
     power_flow_configuration: PowerFlowStudyConfiguration | None = None
     event_scenario: TransientEventScenario = field(default_factory=TransientEventScenario)
+    thermal_environment: ConductorThermalEnvironment | None = None
 
     def __post_init__(self) -> None:
         start = float(self.start_time)
@@ -61,6 +63,8 @@ class TransientStabilityStudyConfiguration:
             raise TypeError("power_flow_configuration must be PowerFlowStudyConfiguration or None.")
         if not isinstance(self.event_scenario, TransientEventScenario):
             raise TypeError("event_scenario must be a TransientEventScenario.")
+        if self.thermal_environment is not None and not isinstance(self.thermal_environment, ConductorThermalEnvironment):
+            raise TypeError("thermal_environment must be ConductorThermalEnvironment or None.")
 
 
 # Compatibility alias: the solver's immutable TransientStabilityResult is

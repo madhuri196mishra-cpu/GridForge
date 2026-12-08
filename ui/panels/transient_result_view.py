@@ -1,10 +1,11 @@
-"""Dedicated presentation widget for complete transient-stability results."""
+"""Dedicated presentation widget for bounded transient-stability result windows."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
 from core.application.read_models import TransientResultPresentationReadModel
+from core.application.transient_playback import TransientPlaybackFrame, TransientPlaybackSession
 from ui.core.qt import (
     QChart,
     QChartView,
@@ -13,6 +14,9 @@ from ui.core.qt import (
     QLabel,
     QLineSeries,
     QListWidget,
+    QPushButton,
+    QSlider,
+    QTimer,
     QValueAxis,
     QVBoxLayout,
     Qt,
@@ -21,10 +25,10 @@ from ui.core.qt import (
 
 
 class TransientResultViewWidget(QWidget):
-    """Inspect complete transient signals and ordered event history.
+    """Inspect bounded transient signals and complete event/discontinuity history.
 
-    The widget renders every source sample. It does not down-sample, interpolate,
-    reorder or regenerate solver data.
+    The Application projection supplies exact source indices. Display down-sampling
+    never changes the authoritative solver/archive trajectory.
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -38,6 +42,32 @@ class TransientResultViewWidget(QWidget):
         self._solver_provenance.setWordWrap(True)
         self._chart_view = QChartView(self)
         self._chart_view.setMinimumHeight(260)
+        self._playback_session: TransientPlaybackSession | None = None
+        self._playback_frame_handler = None
+        self._playback_timer = QTimer(self)
+        self._playback_timer.setInterval(33)
+        self._playback_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._playback_timer.timeout.connect(self._advance_playback)
+        self._play = QPushButton("Play", self)
+        self._pause = QPushButton("Pause", self)
+        self._stop = QPushButton("Stop", self)
+        self._previous = QPushButton("◀ Step", self)
+        self._next = QPushButton("Step ▶", self)
+        self._rate = QComboBox(self)
+        for rate in (0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0):
+            self._rate.addItem(f"{rate:g}×", rate)
+        self._rate.setCurrentIndex(3)
+        self._cursor = QSlider(Qt.Orientation.Horizontal, self)
+        self._cursor.setRange(0, 0)
+        self._cursor.setEnabled(False)
+        self._playback_time = QLabel("Playback unavailable", self)
+        self._playback_controls = QHBoxLayout()
+        for control in (self._play, self._pause, self._stop, self._previous, self._next):
+            self._playback_controls.addWidget(control)
+        self._playback_controls.addWidget(QLabel("Rate", self))
+        self._playback_controls.addWidget(self._rate)
+        self._playback_controls.addWidget(self._cursor, 1)
+        self._playback_controls.addWidget(self._playback_time)
         self._event_list = QListWidget(self)
         self._event_details = QLabel("Select an event to inspect its complete transition evidence.", self)
         self._quality_list = QListWidget(self)
@@ -59,6 +89,7 @@ class TransientResultViewWidget(QWidget):
         layout.addWidget(self._solver_provenance)
         layout.addLayout(signal_row)
         layout.addWidget(self._chart_view)
+        layout.addLayout(self._playback_controls)
         layout.addWidget(QLabel("Event timeline (solver dispatch order)", self))
         layout.addWidget(self._event_list)
         layout.addWidget(self._event_details)
@@ -71,15 +102,180 @@ class TransientResultViewWidget(QWidget):
         layout.addWidget(self._message)
 
         self._signal_combo.currentIndexChanged.connect(self._render_selected_signal)
+        self._play.clicked.connect(self._play_transient)
+        self._pause.clicked.connect(self._pause_transient)
+        self._stop.clicked.connect(self._stop_transient)
+        self._previous.clicked.connect(lambda: self._step_transient(-1))
+        self._next.clicked.connect(lambda: self._step_transient(1))
+        self._rate.currentIndexChanged.connect(self._change_playback_rate)
+        self._cursor.valueChanged.connect(self._seek_playback)
+        self._set_playback_enabled(False)
         self._event_list.currentRowChanged.connect(self._show_selected_event_details)
         self._quality_list.currentRowChanged.connect(self._show_selected_quality_details)
         self._discontinuity_list.currentRowChanged.connect(self._show_selected_discontinuity_details)
         self.setVisible(False)
 
+    def set_playback_frame_handler(self, handler) -> None:
+        """Attach a read-only consumer for exact Application playback frames.
+
+        A host may project frames onto an SLD overlay. The callback receives
+        immutable Application data only; it must not mutate Core or actuate
+        protection/control devices.
+        """
+        self._playback_frame_handler = handler
+        if self._playback_session is not None:
+            self._publish_playback_frame(self._playback_session.frame)
+
+    def _set_playback_enabled(self, enabled: bool) -> None:
+        for control in (self._play, self._pause, self._stop, self._previous,
+                        self._next, self._rate):
+            control.setEnabled(enabled)
+        self._cursor.setEnabled(enabled)
+
+    def _publish_playback_frame(self, frame: TransientPlaybackFrame) -> None:
+        model = self._model
+        if model is None:
+            return
+        blocked = self._cursor.blockSignals(True)
+        try:
+            self._cursor.setValue(frame.sample_index)
+        finally:
+            self._cursor.blockSignals(blocked)
+        self._playback_time.setText(
+            f"{frame.simulation_time_s:.6g} s  |  {frame.sample_index + 1}/{model.sample_count}  |  {frame.playback_state}"
+        )
+        if self._playback_frame_handler is not None:
+            self._playback_frame_handler(frame)
+
+    def _play_transient(self) -> None:
+        session = self._playback_session
+        if session is None:
+            return
+        try:
+            self._publish_playback_frame(session.play())
+        except (RuntimeError, ValueError):
+            self._stop_playback_scheduler()
+            return
+        self._playback_timer.start()
+
+    def _pause_transient(self) -> None:
+        session = self._playback_session
+        if session is None:
+            return
+        self._stop_playback_scheduler()
+        try:
+            self._publish_playback_frame(session.pause())
+        except RuntimeError:
+            self._clear_playback()
+
+    def _stop_transient(self) -> None:
+        session = self._playback_session
+        self._stop_playback_scheduler()
+        if session is None:
+            return
+        try:
+            self._publish_playback_frame(session.stop())
+        except RuntimeError:
+            self._clear_playback()
+
+    def _step_transient(self, samples: int) -> None:
+        session = self._playback_session
+        if session is None:
+            return
+        self._stop_playback_scheduler()
+        try:
+            self._publish_playback_frame(session.step(samples))
+        except RuntimeError:
+            self._clear_playback()
+
+    def _seek_playback(self, sample_index: int) -> None:
+        session = self._playback_session
+        if session is None:
+            return
+        try:
+            self._publish_playback_frame(session.seek_sample(int(sample_index)))
+        except (RuntimeError, ValueError, IndexError):
+            self._clear_playback()
+
+    def _change_playback_rate(self, _index: int) -> None:
+        session = self._playback_session
+        if session is None:
+            return
+        rate = self._rate.currentData()
+        try:
+            self._publish_playback_frame(session.set_rate(float(rate)))
+        except (RuntimeError, ValueError, TypeError):
+            self._clear_playback()
+
+    def _advance_playback(self) -> None:
+        session = self._playback_session
+        if session is None:
+            self._stop_playback_scheduler()
+            return
+        try:
+            frame = session.tick()
+        except RuntimeError:
+            self._clear_playback()
+            return
+        self._publish_playback_frame(frame)
+        if frame.playback_state != "playing":
+            self._stop_playback_scheduler()
+
+    def _stop_playback_scheduler(self) -> None:
+        if self._playback_timer.isActive():
+            self._playback_timer.stop()
+
+    def _clear_playback(self) -> None:
+        self._stop_playback_scheduler()
+        session, self._playback_session = self._playback_session, None
+        if session is not None and session.state != "invalidated":
+            session.invalidate("Transient result view playback context was replaced or closed.")
+        self._set_playback_enabled(False)
+        self._playback_time.setText("Playback unavailable")
+        if self._playback_frame_handler is not None:
+            self._playback_frame_handler(None)
+
+    def clear_result(self) -> None:
+        """Detach the current result and stop all playback resources."""
+        self._clear_playback()
+        self._model = None
+        self.setVisible(False)
+
+    def closeEvent(self, event) -> None:
+        self.clear_result()
+        super().closeEvent(event)
+
     def set_result(self, model: TransientResultPresentationReadModel) -> None:
         if not isinstance(model, TransientResultPresentationReadModel):
             raise TypeError("TransientResultViewWidget requires TransientResultPresentationReadModel.")
+        self._clear_playback()
         self._model = model
+        if (
+            model.status == "completed"
+            and model.current
+            and not model.historical
+            and model.sample_count
+            and model.is_full_source_trajectory
+        ):
+            try:
+                self._playback_session = TransientPlaybackSession(model)
+            except (TypeError, ValueError):
+                self._playback_session = None
+        if self._playback_session is not None:
+            self._cursor.setRange(0, model.sample_count - 1)
+            self._set_playback_enabled(True)
+            self._publish_playback_frame(self._playback_session.frame)
+        else:
+            self._cursor.setRange(0, max(0, model.sample_count - 1))
+            self._set_playback_enabled(False)
+            self._playback_time.setText(
+                (
+                    "Playback unavailable — it requires a completed, current, non-historical "
+                    "full-source trajectory; this result is a bounded display projection."
+                    if model.sample_count and not model.is_full_source_trajectory
+                    else "Playback unavailable — result must be completed, current and non-historical."
+                )
+            )
 
         blocked = self._signal_combo.blockSignals(True)
         try:
@@ -104,7 +300,7 @@ class TransientResultViewWidget(QWidget):
             f"Activation: {model.activation_generation}",
             f"Source revision: {model.source_revision}",
             f"Study type/status: {model.study_type} / {model.status}",
-            f"Samples: {model.sample_count}",
+            f"Displayed samples: {model.sample_count} / source samples: {model.source_sample_count}",
             f"Signals: {len(model.signals)}",
             f"Events: {len(model.events)}",
             f"Algebraic quality records: {len(model.algebraic_quality)}",
@@ -383,9 +579,10 @@ class TransientResultViewWidget(QWidget):
         line = QLineSeries()
         line.setName(signal.label)
         for position, source_index in enumerate(signal.source_indices):
-            # Source indices are retained by the Application read model and
-            # map directly to the original solver time vector.
-            line.append(model.time_s[source_index], signal.values[position])
+            # The time vector is the bounded display window; source_index is
+            # provenance into the authoritative solver trajectory, not a
+            # positional index into this compacted display vector.
+            line.append(model.time_s[position], signal.values[position])
         chart.addSeries(line)
 
         x_min = model.time_s[0]
@@ -431,8 +628,9 @@ class TransientResultViewWidget(QWidget):
         chart.legend().hide()
         self._chart_view.setChart(chart)
         self._message.setText(
-            f"Displaying {len(signal.values)} of {model.sample_count} source samples "
+            f"Displaying {len(signal.values)} of {model.source_sample_count} source samples "
             f"using original indices {signal.source_indices[0]}–{signal.source_indices[-1]}."
+            if signal.source_indices else "No source samples are available for this signal."
         )
 
 

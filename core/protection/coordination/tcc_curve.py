@@ -1,160 +1,51 @@
 """
-GridForge TCC Curve Engine
-==========================
+Legacy IEC TCC compatibility facade.
 
-File:
-    core/protection/coordination/tcc_curve.py
-
-Purpose
--------
-Pure IEC inverse-time Time-Current Characteristic (TCC)
-calculation engine for protection coordination.
-
-Supported IEC 60255 inverse-time characteristics:
-
-    NORMAL_INVERSE
-    VERY_INVERSE
-    EXTREMELY_INVERSE
-
-Responsibilities
-----------------
-- Provide IEC inverse-time curve constants.
-- Calculate relay operating time.
-- Generate TCC curve points.
-- Expose characteristic information.
-
-This module MUST remain a pure calculation layer.
-
-It does NOT:
-- Store relay state.
-- Store relay measurements.
-- Operate relays.
-- Operate circuit breakers.
-- Modify the network model.
-- Perform fault calculations.
-- Coordinate multiple relays.
-- Execute protection trips.
-
-Relay coordination is implemented by:
-
-    core/protection/coordination/relay_coordination.py
-
-IEC relay protection uses the shared IEC calculation layer:
-
-    core/protection/relay_functions.py
-
-Architecture
-------------
-
-    IEC relay
-        |
-        v
-    relay_functions.py
-        |
-        +----------------+
-        |                |
-        v                v
-    Protection       TCCCurve
-                         |
-                         v
-                 RelayCoordination
-
-The mathematical definition of the IEC curves is kept
-consistent across the protection stack.
-
-Copyright © 2026 Subhendu Mishra
-All Rights Reserved.
-Proprietary and confidential.
+All IEC curve normalization, constants, operating-time calculations and
+numerical behavior are delegated to core.protection.relay_functions. This
+module retains the historical TCCCurve API for callers that have not yet
+migrated; it is not an independent calculation engine.
 """
 
 from __future__ import annotations
 
-import math
+from types import MappingProxyType
 from typing import Iterable
+
+from core.protection.relay_functions import (
+    iec_curve_constants,
+    iec_time,
+    normalize_iec_curve,
+)
 
 
 class TCCCurve:
-    """
-    IEC inverse-time TCC calculation engine.
+    """Backward-compatible facade over the canonical IEC calculation layer."""
 
-    Parameters
-    ----------
-    curve_type:
-        IEC inverse-time curve name.
-
-    Supported curves
-    ----------------
-    NORMAL_INVERSE
-        IEC Standard/Normal Inverse.
-
-    VERY_INVERSE
-        IEC Very Inverse.
-
-    EXTREMELY_INVERSE
-        IEC Extremely Inverse.
-    """
-
-    # =========================================================
-    # IEC CURVE DEFINITIONS
-    # =========================================================
-
-    IEC_CURVES = {
-        "NORMAL_INVERSE": {
-            "k": 0.14,
-            "alpha": 0.02,
-        },
-        "VERY_INVERSE": {
-            "k": 13.5,
-            "alpha": 1.0,
-        },
-        "EXTREMELY_INVERSE": {
-            "k": 80.0,
-            "alpha": 2.0,
-        },
+    _LEGACY_NAMES = {
+        "SI": "NORMAL_INVERSE",
+        "VI": "VERY_INVERSE",
+        "EI": "EXTREMELY_INVERSE",
     }
 
-    # =========================================================
-    # INITIALIZATION
-    # =========================================================
-
-    def __init__(
-        self,
-        curve_type: str = "NORMAL_INVERSE",
-    ) -> None:
-        """
-        Initialize the TCC calculation engine.
-        """
-
-        curve_type = str(
-            curve_type
-        ).upper()
-
-        if curve_type not in self.IEC_CURVES:
-            raise ValueError(
-                f"Unsupported IEC curve: "
-                f"{curve_type}. Supported curves: "
-                f"{sorted(self.IEC_CURVES)}"
-            )
-
-        self.curve_type = curve_type
-
-        characteristics = (
-            self.IEC_CURVES[
-                curve_type
-            ]
+    # Retain read-only-compatible public shape without owning coefficients.
+    IEC_CURVES = MappingProxyType({
+        legacy_name: MappingProxyType(iec_curve_constants(canonical))
+        for canonical, legacy_name in (
+            ("SI", "NORMAL_INVERSE"),
+            ("VI", "VERY_INVERSE"),
+            ("EI", "EXTREMELY_INVERSE"),
         )
+    })
 
-        self.k = float(
-            characteristics["k"]
-        )
-
-        self.alpha = float(
-            characteristics["alpha"]
-        )
-
-    # =========================================================
-    # OPERATING TIME
-    # =========================================================
+    def __init__(self, curve_type: str = "NORMAL_INVERSE") -> None:
+        if not isinstance(curve_type, str):
+            raise TypeError("curve_type must be a string.")
+        canonical = normalize_iec_curve(curve_type)
+        self.curve_type = self._LEGACY_NAMES[canonical]
+        constants = iec_curve_constants(canonical)
+        self.k = constants["k"]
+        self.alpha = constants["alpha"]
 
     def calculate_time(
         self,
@@ -162,113 +53,13 @@ class TCCCurve:
         pickup_current: float,
         TMS: float = 1.0,
     ) -> float:
-        """
-        Calculate IEC inverse-time operating time.
-
-        Equation
-        --------
-
-            t = TMS * k / (M^alpha - 1)
-
-        where:
-
-            M = |I| / Ip
-
-        Parameters
-        ----------
-        fault_current:
-            Fault current magnitude.
-
-        pickup_current:
-            Relay pickup current.
-
-        TMS:
-            IEC Time Multiplier Setting.
-
-        Returns
-        -------
-        float
-            Operating time in seconds.
-
-            infinity:
-                Current is at or below pickup.
-        """
-
-        pickup_current = float(
-            pickup_current
+        """Calculate operating time through the canonical IEC equation."""
+        return iec_time(
+            current=fault_current,
+            pickup=pickup_current,
+            curve=self.curve_type,
+            TMS=TMS,
         )
-
-        TMS = float(
-            TMS
-        )
-
-        if not math.isfinite(
-            pickup_current
-        ):
-            raise ValueError(
-                "Pickup current must be finite."
-            )
-
-        if pickup_current <= 0.0:
-            raise ValueError(
-                "Pickup current must be > 0."
-            )
-
-        if not math.isfinite(
-            TMS
-        ):
-            raise ValueError(
-                "TMS must be finite."
-            )
-
-        if TMS < 0.0:
-            raise ValueError(
-                "TMS must be >= 0."
-            )
-
-        current = abs(
-            float(fault_current)
-        )
-
-        if not math.isfinite(
-            current
-        ):
-            raise ValueError(
-                "Fault current must be finite."
-            )
-
-        M = (
-            current
-            /
-            pickup_current
-        )
-
-        # -----------------------------------------------------
-        # Below or exactly at pickup
-        # -----------------------------------------------------
-
-        if M <= 1.0:
-            return float("inf")
-
-        denominator = (
-            M ** self.alpha
-            - 1.0
-        )
-
-        if denominator <= 0.0:
-            return float("inf")
-
-        return (
-            TMS
-            *
-            self.k
-            /
-            denominator
-        )
-
-    # =========================================================
-    # CURVE DATA GENERATION
-    # =========================================================
 
     def generate_curve(
         self,
@@ -276,144 +67,39 @@ class TCCCurve:
         TMS: float = 1.0,
         multiplier_range: Iterable[float] | None = None,
     ) -> list[dict]:
-        """
-        Generate TCC curve points.
-
-        Parameters
-        ----------
-        pickup_current:
-            Relay pickup current.
-
-        TMS:
-            IEC Time Multiplier Setting.
-
-        multiplier_range:
-            Iterable containing current multiples relative
-            to pickup.
-
-            Example:
-
-                range(1, 21)
-
-            produces:
-
-                1x, 2x, ... 20x pickup.
-
-        Returns
-        -------
-        list[dict]
-            Curve points containing:
-
-                current
-                multiple
-                time
-        """
-
-        pickup_current = float(
-            pickup_current
-        )
-
-        if not math.isfinite(
-            pickup_current
-        ):
-            raise ValueError(
-                "Pickup current must be finite."
-            )
-
-        if pickup_current <= 0.0:
-            raise ValueError(
-                "Pickup current must be > 0."
-            )
-
+        """Generate legacy-shaped points using canonical operating times."""
         if multiplier_range is None:
-            multiplier_range = range(
-                1,
-                21,
-            )
-
-        curve = []
-
-        for multiplier in (
-            multiplier_range
-        ):
-
-            multiplier = float(
-                multiplier
-            )
-
-            if not math.isfinite(
-                multiplier
-            ):
-                raise ValueError(
-                    "Current multiplier must be finite."
-                )
-
-            if multiplier <= 0.0:
-                raise ValueError(
-                    "Current multiplier must "
-                    "be > 0."
-                )
-
-            current = (
-                pickup_current
-                *
-                multiplier
-            )
-
-            operating_time = (
-                self.calculate_time(
+            multiplier_range = range(1, 21)
+        pickup = float(pickup_current)
+        points: list[dict] = []
+        for multiplier in multiplier_range:
+            multiple = float(multiplier)
+            current = pickup * multiple
+            points.append({
+                "current": current,
+                "multiple": multiple,
+                "time": self.calculate_time(
                     fault_current=current,
-                    pickup_current=pickup_current,
+                    pickup_current=pickup,
                     TMS=TMS,
-                )
-            )
+                ),
+            })
+        return points
 
-            curve.append(
-                {
-                    "current": current,
-                    "multiple": multiplier,
-                    "time": operating_time,
-                }
-            )
-
-        return curve
-
-    # =========================================================
-    # CHARACTERISTIC INFORMATION
-    # =========================================================
-
-    def characteristic(
-        self,
-    ) -> dict:
-        """
-        Return the IEC characteristic constants.
-        """
-
+    def characteristic(self) -> dict:
+        """Return canonical IEC curve identity and coefficients."""
+        constants = iec_curve_constants(self.curve_type)
         return {
             "curve_type": self.curve_type,
-            "k": self.k,
-            "alpha": self.alpha,
+            "k": constants["k"],
+            "alpha": constants["alpha"],
         }
 
-    # =========================================================
-    # DEBUG
-    # =========================================================
-
-    def __repr__(
-        self,
-    ) -> str:
-        """
-        Developer-friendly representation.
-        """
-
+    def __repr__(self) -> str:
         return (
-            f"<TCCCurve "
-            f"curve={self.curve_type}, "
-            f"k={self.k}, "
-            f"alpha={self.alpha}>"
+            f"<TCCCurve curve={self.curve_type}, "
+            f"k={self.k}, alpha={self.alpha}>"
         )
 
 
-__all__ = [
-    "TCCCurve",
-]
+__all__ = ["TCCCurve"]

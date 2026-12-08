@@ -124,3 +124,122 @@ def test_repr_describes_local_state():
     representation = repr(manager)
     assert "SelectionManager(" in representation
     assert "selected=1" in representation
+
+
+def test_registered_item_lookup_avoids_scene_wide_scan():
+    class CountingScene(FakeScene):
+        def __init__(self, items=()):
+            super().__init__(items)
+            self.scan_count = 0
+
+        def items(self):
+            self.scan_count += 1
+            return super().items()
+
+        def clearSelection(self):
+            for item in self._items:
+                item.setSelected(False)
+
+    class AttachedItem(FakeItem):
+        def __init__(self, object_id, scene):
+            super().__init__(object_id)
+            self._scene = scene
+
+        def scene(self):
+            return self._scene
+
+    scene = CountingScene()
+    item = AttachedItem("node-1", scene)
+    scene._items.append(item)
+    manager = SelectionManager(scene)
+    manager.register_item(item)
+
+    assert manager.get_item_for_id("node-1") is item
+    assert manager.get_items_for_ids(("node-1",)) == (item,)
+    assert scene.scan_count == 0
+
+
+def test_registered_item_lookup_prunes_detached_wrappers_and_falls_back():
+    class AttachedItem(FakeItem):
+        def __init__(self, object_id, scene):
+            super().__init__(object_id)
+            self._scene = scene
+
+        def scene(self):
+            return self._scene
+
+    scene = FakeScene()
+    item = AttachedItem("node-1", scene)
+    scene._items.append(item)
+    manager = SelectionManager(scene)
+    manager.register_item(item)
+
+    scene._items.remove(item)
+    item._scene = None
+    assert manager.get_item_for_id("node-1") is None
+    assert "node-1" not in manager._items_by_object_id
+
+
+def test_unregister_item_removes_only_matching_wrapper():
+    class AttachedItem(FakeItem):
+        def __init__(self, object_id, scene):
+            super().__init__(object_id)
+            self._scene = scene
+
+        def scene(self):
+            return self._scene
+
+    scene = FakeScene()
+    first = AttachedItem("node-1", scene)
+    second = AttachedItem("node-1", scene)
+    scene._items.extend((first, second))
+    manager = SelectionManager(scene)
+    manager.register_item(first)
+    manager.register_item(second)
+
+    manager.unregister_item(first)
+    assert manager.get_item_for_id("node-1") is second
+    assert manager.get_items_for_ids(("node-1",)) == (second,)
+
+
+def test_qt_selection_projection_uses_index_without_scene_scan():
+    class CountingScene(FakeScene):
+        def __init__(self):
+            super().__init__()
+            self.scan_count = 0
+
+        def items(self):
+            self.scan_count += 1
+            return super().items()
+
+        def clearSelection(self):
+            for item in self._items:
+                item.setSelected(False)
+
+    class AttachedItem(FakeItem):
+        def __init__(self, object_id, scene):
+            super().__init__(object_id)
+            self._scene = scene
+
+        def scene(self):
+            return self._scene
+
+    scene = CountingScene()
+    first = AttachedItem("node-1", scene)
+    second = AttachedItem("node-2", scene)
+    scene._items.extend((first, second))
+    manager = SelectionManager(scene)
+    manager.register_item(first)
+    manager.register_item(second)
+
+    manager.select("node-1")
+    assert first.selected is True
+    assert second.selected is False
+    manager.select_single("node-2")
+    assert first.selected is False
+    assert second.selected is True
+    assert scene.scan_count == 0
+
+    manager.clear()
+    assert second.selected is False
+    assert scene.scan_count == 0

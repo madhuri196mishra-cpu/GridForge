@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional, TypeAlias
 
-from ui.core.qt import QAction, QMainWindow, QMenu, QMenuBar, QObject
+from ui.core.qt import QAction, QMainWindow, QMenu, QMenuBar, QObject, Qt
 from ui.core.action_definition import ActionDefinition
 from ui.core.action_router import UIActionRouter
 from ui.plugins.plugin_context import PluginContext
@@ -146,6 +146,12 @@ class MenuPlugin(QObject):
             shortcut = item.shortcut or definition.shortcut
             if shortcut:
                 action.setShortcut(shortcut)
+                # SLD shortcuts are installed on the focused SLD canvas. Keep
+                # their menu QAction visible for discoverability without
+                # competing for the same keystroke at MainWindow scope.
+                editor_type = definition.metadata.get("editor_type")
+                if definition.scope == "sld" or editor_type == "sld":
+                    action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
             action.triggered.connect(
                 lambda _checked=False, action_id=item.action_id: self._dispatch_action(action_id)
             )
@@ -295,12 +301,14 @@ def default_menus() -> tuple[MenuSpec, ...]:
         MenuSpec("edit", "Edit", (
             a("edit.undo", "Undo", "Ctrl+Z"),
             a("edit.redo", "Redo", "Ctrl+Y"),
+            a("edit.undo_project", "Undo Project Change", separator_before=True),
+            a("edit.redo_project", "Redo Project Change"),
             a("edit.delete_selection", "Delete Selection", "Delete", True),
             a("edit.select_all", "Select All", "Ctrl+A"),
             a("edit.copy", "Copy", "Ctrl+C"),
             a("edit.paste", "Paste", "Ctrl+V"),
             a("edit.cut", "Cut", "Ctrl+X"),
-            a("edit.rotate", "Rotate 90° Clockwise", "R", True),
+            a("edit.rotate", "Rotate 90° Clockwise", "R", separator_before=True),
             a("edit.rotate_ccw", "Rotate 90° Counter-clockwise", "Shift+R"),
         )),
         MenuSpec("view", "View", (
@@ -337,7 +345,9 @@ def default_menus() -> tuple[MenuSpec, ...]:
             a("study.cases", "Study Cases"),
         )),
         MenuSpec("help", "Help", (
-            a("help.about", "About GridForge"),
+            a("help.command_palette", "Command Palette", "Ctrl+K"),
+            a("help.getting_started", "Getting Started"),
+            a("help.about", "About GridForge", separator_before=True),
         )),
     )
 

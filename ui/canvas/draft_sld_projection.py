@@ -62,6 +62,13 @@ class DraftSLDCanvasConnection:
     def __post_init__(self) -> None:
         object.__setattr__(self, "source", DraftEndpointReference.from_value(self.source))
         object.__setattr__(self, "target", DraftEndpointReference.from_value(self.target))
+        connection_kind = str(self.connection_kind).strip().lower()
+        if connection_kind != "simple_wire":
+            raise ValueError(
+                "Draft SLD canvas connections represent Simple Wire only; "
+                "Line and Cable are equipment assets."
+            )
+        object.__setattr__(self, "connection_kind", connection_kind)
         object.__setattr__(
             self,
             "route",
@@ -86,7 +93,7 @@ class DraftSLDCanvasSnapshot:
 
 
 class DraftSLDProjection:
-    """Application/UI presentation projection for the authoritative DraftNetwork."""
+    """Document-keyed UI projections of Application-owned DraftNetworks."""
 
     event_types = (DraftChanged, ProjectLoaded, ProjectClosed)
 
@@ -95,41 +102,61 @@ class DraftSLDProjection:
             raise TypeError("application must expose read_draft_network().")
         self._application = application
         self._snapshot = DraftSLDCanvasSnapshot(nodes=(), connections=())
+        self._snapshots: dict[str, DraftSLDCanvasSnapshot] = {}
+        self._active_document_id: str | None = None
         self._disposed = False
 
     @property
     def snapshot(self) -> DraftSLDCanvasSnapshot:
+        """Return the projection currently bound to the active canvas."""
         return self._snapshot
 
-    def project(self) -> DraftSLDCanvasSnapshot:
-        """Read and deterministically project the current DraftNetwork."""
-        data = self._application.read_draft_network()
-        if data is None:
-            self._snapshot = DraftSLDCanvasSnapshot(nodes=(), connections=())
-            return self._snapshot
+    def snapshot_for_document(self, document_id: str) -> DraftSLDCanvasSnapshot:
+        """Return one document's cached projection, refreshing it if not cached."""
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("A persistent document_id is required.")
+        key = document_id.strip()
+        snapshot = self._snapshots.get(key)
+        if snapshot is None:
+            snapshot = self.project(document_id=key)
+        return snapshot
 
-        equipment = tuple(
-            sorted(
+    def project(self, document_id: str | None = None) -> DraftSLDCanvasSnapshot:
+        """Read and deterministically project one document without activating it."""
+        if self._disposed:
+            return DraftSLDCanvasSnapshot(nodes=(), connections=())
+        if document_id is None:
+            presentation = getattr(self._application, "presentation", None)
+            target_id = getattr(presentation, "document_id", None) if presentation is not None else None
+            if isinstance(target_id, str) and target_id.strip():
+                self._active_document_id = target_id.strip()
+            data = self._application.read_draft_network()
+        else:
+            if not isinstance(document_id, str) or not document_id.strip():
+                raise ValueError("A persistent document_id is required.")
+            target_id = document_id.strip()
+            data = self._application.read_draft_network(document_id=target_id)
+
+        if data is None:
+            snapshot = DraftSLDCanvasSnapshot(nodes=(), connections=())
+        else:
+            equipment = tuple(sorted(
                 tuple(data.get("equipment", ())),
                 key=lambda item: str(item.get("draft_id", "")),
-            )
-        )
-        connections = tuple(
-            sorted(
+            ))
+            connections = tuple(sorted(
                 tuple(data.get("connections", ())),
                 key=lambda item: str(item.get("connection_id", "")),
-            )
-        )
+            ))
 
-        nodes: list[DraftSLDCanvasNode] = []
-        for item in equipment:
-            placement = item.get("placement")
-            if placement is None:
-                continue
-            presentation = dict(item.get("presentation", {}))
-            rotation = presentation.get("rotation", presentation.get("orientation", 0.0))
-            nodes.append(
-                DraftSLDCanvasNode(
+            nodes: list[DraftSLDCanvasNode] = []
+            for item in equipment:
+                placement = item.get("placement")
+                if placement is None:
+                    continue
+                presentation = dict(item.get("presentation", {}))
+                rotation = presentation.get("rotation", presentation.get("orientation", 0.0))
+                nodes.append(DraftSLDCanvasNode(
                     draft_id=str(item["draft_id"]),
                     equipment_type=str(item["equipment_type"]),
                     display_name=str(item.get("display_name") or item["equipment_type"]),
@@ -140,19 +167,17 @@ class DraftSLDProjection:
                     presentation=presentation,
                     validation_state=dict(item.get("validation_state", {})),
                     layer_id=str(item.get("layer_id", "default")),
-                )
-            )
+                ))
 
-        draft_connections: list[DraftSLDCanvasConnection] = []
-        for item in connections:
-            route_data = item.get("route", {})
-            points = ()
-            if isinstance(route_data, Mapping):
-                points = route_data.get("points", ())
-            elif isinstance(route_data, (tuple, list)):
-                points = route_data
-            draft_connections.append(
-                DraftSLDCanvasConnection(
+            draft_connections: list[DraftSLDCanvasConnection] = []
+            for item in connections:
+                route_data = item.get("route", {})
+                points = ()
+                if isinstance(route_data, Mapping):
+                    points = route_data.get("points", ())
+                elif isinstance(route_data, (tuple, list)):
+                    points = route_data
+                draft_connections.append(DraftSLDCanvasConnection(
                     connection_id=str(item["connection_id"]),
                     source=DraftEndpointReference.from_value(item["source"]),
                     target=DraftEndpointReference.from_value(item["target"]),
@@ -160,24 +185,72 @@ class DraftSLDProjection:
                     route=tuple(points),
                     validation_state=dict(item.get("validation_state", {})),
                     layer_id=str(item.get("layer_id", "default")),
-                )
+                ))
+
+            snapshot = DraftSLDCanvasSnapshot(
+                nodes=tuple(nodes),
+                connections=tuple(draft_connections),
             )
 
-        self._snapshot = DraftSLDCanvasSnapshot(
-            nodes=tuple(nodes),
-            connections=tuple(draft_connections),
-        )
-        return self._snapshot
+        if isinstance(target_id, str) and target_id.strip():
+            key = target_id.strip()
+            self._snapshots[key] = snapshot
+            active_presentation = getattr(self._application, "presentation", None)
+            active_id = getattr(active_presentation, "document_id", None) if active_presentation is not None else None
+            if key == self._active_document_id or key == active_id:
+                self._active_document_id = key
+                self._snapshot = snapshot
+        else:
+            self._snapshot = snapshot
+        return snapshot
+
+    def activate_document(self, document_id: str) -> DraftSLDCanvasSnapshot:
+        """Bind the cached projection for a newly active SLD document."""
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("A persistent document_id is required.")
+        self._active_document_id = document_id.strip()
+        # Re-read the authoritative per-document DraftNetwork on activation.
+        # The cache serves inactive projections; it is not the source of truth.
+        snapshot = self.project(document_id=self._active_document_id)
+        self._snapshot = snapshot
+        return snapshot
+
+    def retain_documents(self, document_ids: Any) -> None:
+        """Release cached projections for documents removed from the project."""
+        live = {str(value).strip() for value in document_ids if isinstance(value, str) and value.strip()}
+        for document_id in tuple(self._snapshots):
+            if document_id not in live:
+                self._snapshots.pop(document_id, None)
+        if self._active_document_id not in live:
+            self._active_document_id = None
+            self._snapshot = DraftSLDCanvasSnapshot(nodes=(), connections=())
+
+    def remove_document(self, document_id: str) -> None:
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("A persistent document_id is required.")
+        key = document_id.strip()
+        self._snapshots.pop(key, None)
+        if self._active_document_id == key:
+            self._active_document_id = None
+            self._snapshot = DraftSLDCanvasSnapshot(nodes=(), connections=())
 
     def refresh(self, event: Any) -> None:
-        if self._disposed:
+        if self._disposed or not isinstance(event, self.event_types):
             return
-        if not isinstance(event, self.event_types):
-            return
+        if isinstance(event, DraftChanged):
+            document_id = event.payload.get("document_id")
+            if isinstance(document_id, str) and document_id.strip():
+                self.project(document_id=document_id.strip())
+                return
         self.project()
 
-    def dispose(self) -> None:
+    def clear(self) -> None:
+        self._snapshots.clear()
+        self._active_document_id = None
         self._snapshot = DraftSLDCanvasSnapshot(nodes=(), connections=())
+
+    def dispose(self) -> None:
+        self.clear()
         self._disposed = True
 
 

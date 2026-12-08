@@ -1,32 +1,34 @@
-"""Detached Protection Study measurement samples from explicit fault contributions.
+"""Detached CT-current and PT/CVT-voltage samples from explicit fault contributions.
 
-The terminal-current adapter consumes the exact equipment endpoint persisted
-in the protection binding. The legacy Branch FROM/TO conversion remains
-available for compatibility. Neither path updates live MeasurementChannel
-state. Values use canonical CT-secondary amperes and retain instrument/channel
-basis identity.
+All scenario samples preserve binding, channel, instrument, topology and study
+provenance without mutating live MeasurementChannel state.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from math import isfinite
+from numbers import Real
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from core.measurement.measurement_channel import MeasurementChannel
+from core.measurement.measurement_channel import MeasurementChannel, MeasurementSignalType
 from core.measurement.measurement_generation import (
     MeasurementGeneration,
     PreparedMeasurementContext,
 )
 from core.model import EndpointReference
-from core.network import CTMeasurementAssociation
+from core.network import CTMeasurementAssociation, TopologyEndpointReference
+from core.network.voltage_instrument_measurement_association import VoltageInstrumentMeasurementAssociationResolver
 from core.protection.protection_measurement_binding import ProtectionMeasurementBinding
 from core.solver.short_circuit.result import ContributionStatus, ShortCircuitResult
 
 
+_CBCT_MEMBER_CONVERSION_TOKEN = object()
+
+
 @dataclass(frozen=True, slots=True)
 class ProtectionScenarioMeasurementSample:
-    """Immutable secondary-side measurement produced for one study scenario."""
+    """Immutable CT-current or PT/CVT-voltage sample for one study scenario."""
 
     scenario_id: str
     binding_id: str
@@ -36,7 +38,7 @@ class ProtectionScenarioMeasurementSample:
     instrument_id: str
     quantity_key: str
     phase_or_sequence: str
-    value: complex
+    value: float | complex
     unit: str
     reference_basis_id: str
     provenance: Mapping[str, Any]
@@ -51,24 +53,286 @@ class ProtectionScenarioMeasurementSample:
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string.")
             object.__setattr__(self, name, value.strip())
-        current = complex(self.value)
-        if not isfinite(current.real) or not isfinite(current.imag):
-            raise ValueError("Scenario measurement value must be finite.")
-        object.__setattr__(self, "value", current)
-        if self.unit != "A":
-            raise ValueError("CT scenario current samples must use the canonical ampere unit A.")
+        if isinstance(self.value, bool):
+            raise TypeError("Scenario measurement value must be a real scalar or complex phasor.")
+        if isinstance(self.value, complex):
+            if not isfinite(self.value.real) or not isfinite(self.value.imag):
+                raise ValueError("Scenario measurement phasor must be finite.")
+        elif isinstance(self.value, Real):
+            scalar = float(self.value)
+            if not isfinite(scalar):
+                raise ValueError("Scenario measurement scalar must be finite.")
+            object.__setattr__(self, "value", scalar)
+        else:
+            raise TypeError("Scenario measurement value must be a real scalar or complex phasor.")
+        if self.unit not in {"A", "V", "kV"}:
+            raise ValueError("Protection scenario samples must use canonical secondary units A, V or kV.")
         if not isinstance(self.provenance, Mapping):
             raise TypeError("provenance must be a mapping.")
         object.__setattr__(self, "provenance", MappingProxyType(dict(self.provenance)))
 
 
 class ProtectionScenarioMeasurementAdapter:
-    """Convert explicitly bound terminal/Branch contributions into detached CT samples."""
+    """Convert explicitly bound CT and PT/CVT contributions into detached samples."""
 
     def __init__(self, generation: MeasurementGeneration | None = None) -> None:
         self._generation = generation or MeasurementGeneration()
         if not isinstance(self._generation, MeasurementGeneration):
             raise TypeError("generation must be a MeasurementGeneration.")
+
+    @staticmethod
+    def _validate_phase_channel(
+        binding: ProtectionMeasurementBinding,
+        channel: MeasurementChannel,
+        *,
+        cbct_member_token: object | None = None,
+    ) -> None:
+        """Reject a CT binding whose declared phase differs from its channel."""
+        if cbct_member_token is _CBCT_MEMBER_CONVERSION_TOKEN:
+            return
+        declared = binding.phase_or_sequence.strip().upper()
+        aliases = {
+            "IA": "A", "IB": "B", "IC": "C",
+            "I1": "POSITIVE_SEQUENCE",
+            "I2": "NEGATIVE_SEQUENCE",
+            "I0": "ZERO_SEQUENCE",
+        }
+        expected_phase = aliases.get(declared, declared)
+        channel_phase = getattr(channel.phase, "value", channel.phase)
+        if expected_phase not in {
+            "A", "B", "C", "N",
+            "POSITIVE_SEQUENCE", "NEGATIVE_SEQUENCE", "ZERO_SEQUENCE",
+        }:
+            raise ValueError(
+                f"Protection CT binding phase {binding.phase_or_sequence!r} "
+                "has no canonical MeasurementChannel phase mapping."
+            )
+        if channel_phase != expected_phase:
+            raise ValueError(
+                f"Protection CT binding phase {binding.phase_or_sequence!r} "
+                f"does not match MeasurementChannel phase {channel_phase!r}."
+            )
+
+    def convert_voltage_pt_cvt_sample(
+        self,
+        *,
+        scenario_id: str,
+        binding: ProtectionMeasurementBinding,
+        result: ShortCircuitResult,
+        instrument: Any,
+        channel: MeasurementChannel,
+        network: Any,
+    ) -> ProtectionScenarioMeasurementSample:
+        """Convert an explicitly bound PT/CVT sequence-voltage result to a detached V sample."""
+        if not isinstance(binding, ProtectionMeasurementBinding):
+            raise TypeError("binding must be a ProtectionMeasurementBinding.")
+        if not isinstance(result, ShortCircuitResult):
+            raise TypeError("result must be a ShortCircuitResult.")
+        if not isinstance(channel, MeasurementChannel):
+            raise TypeError("channel must be a MeasurementChannel.")
+        if binding.measurement_type.strip().lower() != "voltage":
+            raise ValueError("PT/CVT scenario adapter only accepts voltage bindings.")
+        if binding.instrument_id != getattr(instrument, "id", None):
+            raise ValueError("Binding instrument identity does not match the supplied PT/CVT.")
+        if binding.channel_id != channel.id:
+            raise ValueError("Binding channel identity does not match the supplied MeasurementChannel.")
+        if binding.result_quantity != "sequence_bus_voltages_pu":
+            raise ValueError(
+                "PT/CVT post-fault voltage binding must explicitly select sequence_bus_voltages_pu."
+            )
+        if channel.signal_type is not MeasurementSignalType.VOLTAGE or str(channel.unit).strip().upper() not in {"V", "KV"}:
+            raise ValueError("PT/CVT scenario voltage channels must be VOLTAGE signals in V or kV.")
+        if getattr(channel, "source_id", None) != instrument.id:
+            raise ValueError("MeasurementChannel source identity must match the bound PT/CVT.")
+        if not result.success or result.status.value != "COMPLETE":
+            raise ValueError("PT/CVT scenario samples require a complete successful short-circuit result.")
+        if result.provenance.get("calculation_domain") == "PHASE_DOMAIN":
+            raise ValueError(
+                "Phase-domain short-circuit results do not publish the sequence Bus-voltage contract."
+            )
+        sequence_status = result.values.get("sequence_bus_voltage_status")
+        if sequence_status is not ContributionStatus.COMPLETE:
+            raise ValueError("PT/CVT scenario samples require COMPLETE sequence Bus-voltage coverage.")
+
+        try:
+            association = VoltageInstrumentMeasurementAssociationResolver(network).resolve(instrument)
+        except (AttributeError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            raise ValueError(f"PT/CVT primary topology could not be resolved: {exc}") from exc
+        if not association.in_service:
+            raise ValueError("PT/CVT primary association is out of service.")
+        topology_revision = result.provenance.get("topology_revision")
+        if (
+            isinstance(topology_revision, bool)
+            or not isinstance(topology_revision, int)
+            or topology_revision != association.topology_revision
+        ):
+            raise ValueError("PT/CVT primary topology revision does not match the solved scenario result.")
+        project_id = result.provenance.get("project_id")
+        activation_generation = result.provenance.get("activation_generation")
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError("PT/CVT scenario result lacks project provenance.")
+        if (
+            isinstance(activation_generation, bool)
+            or not isinstance(activation_generation, int)
+            or activation_generation < 1
+        ):
+            raise ValueError("PT/CVT scenario result lacks valid activation-generation provenance.")
+
+        endpoint = binding.source_endpoint_reference
+        if endpoint.is_bus:
+            selected_topology_endpoint = TopologyEndpointReference.from_bus(endpoint)
+            expected_side = "bus"
+        elif endpoint.is_terminal:
+            selected_topology_endpoint = TopologyEndpointReference.from_terminal(endpoint)
+            expected_side = (
+                "from" if endpoint.terminal_role.upper() == "FROM"
+                else "to" if endpoint.terminal_role.upper() == "TO"
+                else "equipment"
+            )
+        else:
+            raise ValueError("PT/CVT voltage binding source must be an explicit Bus attachment or equipment terminal.")
+        if binding.electrical_side.strip().lower() != expected_side:
+            raise ValueError(
+                f"Voltage binding electrical_side must be {expected_side!r} for its configured source endpoint."
+            )
+        primary_components = {
+            "primary_a": association.primary_a_component,
+            "primary_b": association.primary_b_component,
+        }
+        matching_primary_sides = tuple(
+            side for side, component in primary_components.items()
+            if selected_topology_endpoint in component
+        )
+        if len(matching_primary_sides) != 1:
+            raise ValueError(
+                "Configured measured Bus/line endpoint must belong to exactly one PT/CVT primary topology component."
+            )
+        selected_primary_side = matching_primary_sides[0]
+        if selected_primary_side == "primary_a":
+            selected_primary_terminal = association.primary_a_terminal_reference
+        else:
+            selected_primary_terminal = association.primary_b_terminal_reference
+        primary_bus_endpoints = (
+            association.primary_a_network_endpoint,
+            association.primary_b_network_endpoint,
+        )
+        if any(not item.is_bus for item in primary_bus_endpoints):
+            raise ValueError(
+                "PT/CVT sequence-voltage measurement requires both primary leads to resolve directly to Core Buses."
+            )
+        measurement_bus_id = (
+            association.primary_a_network_endpoint.bus_reference.object_id
+            if selected_primary_side == "primary_a"
+            else association.primary_b_network_endpoint.bus_reference.object_id
+        )
+
+        phase_pair = frozenset((
+            association.primary_a_conductor_role,
+            association.primary_b_conductor_role,
+        ))
+        phase_designation = {
+            frozenset(("A", "B")): "AB",
+            frozenset(("B", "C")): "BC",
+            frozenset(("C", "A")): "CA",
+        }.get(phase_pair)
+        if phase_designation is None:
+            raise ValueError("PT/CVT voltage binding requires an explicit phase-to-phase A/B/C primary pair.")
+        bound_phase = binding.phase_or_sequence.strip().upper()
+        channel_phase = str(getattr(channel.phase, "value", channel.phase)).upper()
+        if bound_phase != phase_designation or binding.phase_or_sequence != phase_designation or channel_phase != phase_designation:
+            raise ValueError(
+                f"PT/CVT voltage binding and channel phase must both use canonical {phase_designation}."
+            )
+        secondary_pair = (
+            association.secondary_a_terminal_reference,
+            association.secondary_b_terminal_reference,
+        )
+        if (channel.source_terminal, channel.secondary_terminal) != secondary_pair:
+            raise ValueError(
+                "PT/CVT voltage channel must reference the canonical secondary A/X1 then B/X2 terminal pair."
+            )
+
+        ratio = float(getattr(instrument, "voltage_ratio"))
+        if (
+            not isfinite(ratio)
+            or ratio <= 0.0
+            or abs(ratio - binding.instrument_ratio) > max(1e-9, ratio * 1e-9)
+        ):
+            raise ValueError("Configured binding ratio does not match the authoritative PT/CVT voltage ratio.")
+
+        context = PreparedMeasurementContext(
+            source_id=instrument.id,
+            source_terminal=selected_primary_terminal,
+            bus_id=measurement_bus_id,
+            electrical_side=binding.electrical_side,
+            quantity=result,
+        )
+        secondary_voltage_v = self._generation.generate_short_circuit_voltage(
+            context,
+            instrument,
+            channel,
+            network=network,
+            update_channel=False,
+        )
+        unit_key = str(channel.unit).strip().upper()
+        if unit_key not in {"V", "KV"}:
+            raise ValueError(
+                f"PT/CVT voltage channel unit must be V or kV; received {channel.unit!r}."
+            )
+        output_unit = "V" if unit_key == "V" else "kV"
+        value = secondary_voltage_v if unit_key == "V" else secondary_voltage_v / 1000.0
+        ordered_primary_phases = (
+            f"{association.primary_a_conductor_role}-{association.primary_b_conductor_role}"
+        )
+        provenance = {
+            "project_id": project_id,
+            "activation_generation": activation_generation,
+            "topology_revision": topology_revision,
+            "fault_bus_id": result.fault_bus_id,
+            "fault_type": getattr(result.fault_type, "value", str(result.fault_type)),
+            "calculation_domain": result.provenance.get("calculation_domain", "SEQUENCE_DOMAIN"),
+            "sequence_bus_voltage_status": sequence_status.value,
+            "sequence_bus_voltage_diagnostics": tuple(
+                result.values.get("sequence_bus_voltage_diagnostics", ())
+            ),
+            "measurement_bus_id": measurement_bus_id,
+            "pt_cvt_id": instrument.id,
+            "pt_cvt_type": association.instrument_type,
+            "primary_terminal_role": selected_primary_terminal.terminal_role,
+            "source_equipment_id": binding.source_equipment_id,
+            "source_endpoint_reference": str(endpoint),
+            "electrical_side": binding.electrical_side.strip().lower(),
+            "primary_phase_order": ordered_primary_phases,
+            "measurement_phase_pair": phase_designation,
+            "primary_a_bus_id": association.primary_a_network_endpoint.bus_reference.object_id,
+            "primary_b_bus_id": association.primary_b_network_endpoint.bus_reference.object_id,
+            "secondary_a_terminal": str(association.secondary_a_terminal_reference),
+            "secondary_b_terminal": str(association.secondary_b_terminal_reference),
+            "instrument_ratio": ratio,
+            "secondary_voltage_v": secondary_voltage_v,
+            "secondary_voltage_unit": output_unit,
+            "voltage_base_a_kv": result.provenance.get("bus_voltage_bases_kv", {}).get(
+                association.primary_a_network_endpoint.bus_reference.object_id
+            ),
+            "voltage_base_b_kv": result.provenance.get("bus_voltage_bases_kv", {}).get(
+                association.primary_b_network_endpoint.bus_reference.object_id
+            ),
+        }
+        basis_id = f"PT_CVT_SECONDARY_{output_unit}:{instrument.id}:{channel.id}:{ratio:.12g}"
+        return ProtectionScenarioMeasurementSample(
+            scenario_id=scenario_id,
+            binding_id=binding.binding_id,
+            protection_element_id=binding.protection_element_id,
+            relay_input_id=binding.relay_input_id,
+            channel_id=channel.id,
+            instrument_id=instrument.id,
+            quantity_key=binding.result_quantity,
+            phase_or_sequence=phase_designation,
+            value=value,
+            unit=output_unit,
+            reference_basis_id=basis_id,
+            provenance=provenance,
+        )
 
     def convert_physical_conductor_ct_sample(
         self,
@@ -82,7 +346,28 @@ class ProtectionScenarioMeasurementAdapter:
         conductor_id: str,
         positive_current_direction: str,
     ) -> ProtectionScenarioMeasurementSample:
-        """Convert one explicitly configured physical conductor current to CT secondary A."""
+        """Convert a phase-isolated physical conductor CT sample."""
+        return self._convert_physical_conductor_ct_sample(
+            scenario_id=scenario_id, binding=binding, result=result,
+            instrument=instrument, channel=channel, ct_association=ct_association,
+            conductor_id=conductor_id,
+            positive_current_direction=positive_current_direction,
+        )
+
+    def _convert_physical_conductor_ct_sample(
+        self,
+        *,
+        scenario_id: str,
+        binding: ProtectionMeasurementBinding,
+        result: ShortCircuitResult,
+        instrument: Any,
+        channel: MeasurementChannel,
+        ct_association: CTMeasurementAssociation,
+        conductor_id: str,
+        positive_current_direction: str,
+        _cbct_member_token: object | None = None,
+    ) -> ProtectionScenarioMeasurementSample:
+        """Internal converter; CBCT bypass is reserved for validated aggregation."""
         if not isinstance(binding, ProtectionMeasurementBinding):
             raise TypeError("binding must be a ProtectionMeasurementBinding.")
         if not isinstance(result, ShortCircuitResult):
@@ -124,6 +409,7 @@ class ProtectionScenarioMeasurementAdapter:
             raise ValueError("Binding instrument identity does not match the supplied CT.")
         if binding.channel_id != channel.id:
             raise ValueError("Binding channel identity does not match the supplied MeasurementChannel.")
+        self._validate_phase_channel(binding, channel, cbct_member_token=_cbct_member_token)
         endpoint = binding.source_endpoint_reference
         if not isinstance(endpoint, EndpointReference) or not endpoint.is_terminal:
             raise ValueError("Physical conductor CT requires an explicit equipment-terminal endpoint.")
@@ -284,11 +570,12 @@ class ProtectionScenarioMeasurementAdapter:
                 phase_or_sequence=item.phase_or_sequence,
                 result_quantity=f"conductor_currents.{item.conductor_id}",
             )
-            samples.append(self.convert_physical_conductor_ct_sample(
+            samples.append(self._convert_physical_conductor_ct_sample(
                 scenario_id=scenario_id, binding=member_binding, result=result,
                 instrument=instrument, channel=channel, ct_association=ct_association,
                 conductor_id=item.conductor_id,
                 positive_current_direction=item.positive_current_direction,
+                _cbct_member_token=_CBCT_MEMBER_CONVERSION_TOKEN,
             ))
         if len({(x.provenance.get("topology_revision"), x.provenance.get("measurement_bus_id")) for x in samples}) != 1:
             raise ValueError("CBCT enclosed conductor records do not share one topology revision and measurement Bus.")

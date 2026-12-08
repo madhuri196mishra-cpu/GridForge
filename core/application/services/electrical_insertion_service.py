@@ -13,11 +13,17 @@ from typing import Any
 from core.model import EndpointReference
 from core.model.endpoint_reference import EquipmentType
 from core.network import EndpointCompatibility, EndpointCompatibilityError
+from core.network.topology_endpoint_reference import TopologyEndpointReference
+from ..commands.insertion_commands import PrimaryConnectionArrangement
 
 from ..command import Command
 from ..commands.breaker_commands import CreateBreakerCommand
 from ..commands.connection_commands import ConnectTerminalCommand
-from ..commands.measurement_commands import CreateCurrentTransformerCommand
+from ..commands.measurement_commands import (
+    CreateCapacitiveVoltageTransformerCommand,
+    CreateCurrentTransformerCommand,
+)
+from ..commands.pt_commands import CreatePTCommand
 from ..commands.model_commands import CreateDisconnectorCommand, CreateTransformerCommand
 from ..commands.simple_wire_commands import CreateSimpleWireConnectionCommand, RemoveSimpleWireConnectionCommand
 from ..errors import ValidationError
@@ -32,11 +38,11 @@ CommandExecutor = Callable[[Command, Transaction], ApplicationResult[Any]]
 _CREATION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
     "breaker": frozenset({
         "name", "in_service", "closed", "failed", "voltage_kv", "current_a",
-        "interrupting_ka", "presentation_x", "presentation_y",
+        "interrupting_ka", "phase_domain_pole_states", "presentation_x", "presentation_y",
     }),
     "disconnector": frozenset({
         "voltage_kv", "rated_current_a", "operating_time", "closed", "in_service",
-        "name", "presentation_x", "presentation_y",
+        "name", "phase_domain_conductor_roles", "presentation_x", "presentation_y",
     }),
     "transformer": frozenset({
         "r", "x", "b", "impedance_basis", "impedance_base_mva",
@@ -48,6 +54,16 @@ _CREATION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "accuracy_class", "frequency_hz", "polarity", "in_service",
         "presentation_x", "presentation_y",
     }),
+    "potential_transformer": frozenset({
+        "name", "primary_voltage_kv", "secondary_voltage_v", "accuracy_class",
+        "burden_va", "phase_displacement_deg", "in_service",
+        "presentation_x", "presentation_y",
+    }),
+    "cvt": frozenset({
+        "name", "rated_primary_voltage_kv", "rated_secondary_voltage_v",
+        "accuracy_class", "rated_burden_va", "polarity", "frequency_hz",
+        "in_service", "presentation_x", "presentation_y",
+    }),
 }
 
 _CREATION_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
@@ -55,6 +71,8 @@ _CREATION_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "disconnector": ("voltage_kv", "rated_current_a"),
     "transformer": ("r", "x", "impedance_basis", "impedance_base_voltage_kv"),
     "current_transformer": (),
+    "potential_transformer": (),
+    "cvt": (),
 }
 
 
@@ -91,6 +109,26 @@ class ElectricalInsertionService:
                 code="EQUIPMENT_NOT_INSERTION_CAPABLE",
                 message=f"Equipment type {equipment_type!r} is not insertion-capable.",
                 details={"equipment_type": equipment_type},
+            )
+        if contract.insertion_mode == "SHUNT_PRIMARY":
+            raise ValidationError(
+                code="SHUNT_INSTRUMENT_REQUIRES_ATTACHMENT",
+                message=(
+                    f"{equipment_type!r} primary terminals are shunt-connected; "
+                    "they cannot be inserted in series into a Simple Wire. "
+                    "Use the explicit voltage-transformer primary attachment workflow."
+                ),
+                details={
+                    "equipment_type": equipment_type,
+                    "insertion_mode": contract.insertion_mode,
+                    "required_terminal_mapping": contract.terminal_mapping,
+                },
+            )
+        if contract.insertion_mode not in {"SERIES", "SERIES_PRIMARY"}:
+            raise ValidationError(
+                code="UNSUPPORTED_INSERTION_MODE",
+                message=f"Unsupported insertion mode {contract.insertion_mode!r}.",
+                details={"equipment_type": equipment_type, "insertion_mode": contract.insertion_mode},
             )
 
         connection_id = str(payload["connection_id"]).strip()
@@ -175,12 +213,19 @@ class ElectricalInsertionService:
                 "disconnector": "Disconnector",
                 "transformer": "Transformer",
                 "current_transformer": "CurrentTransformer",
+                "potential_transformer": "PT",
+                "cvt": "CapacitiveVoltageTransformer",
             }[equipment_type]
             actual_type = str(
                 getattr(getattr(existing, "equipment_type", None), "value", getattr(existing, "equipment_type", ""))
             ).strip().lower()
             class_name = type(existing).__name__.strip().lower()
-            if class_name != expected_class.lower() and actual_type not in {equipment_type, expected_class.lower()}:
+            canonical_type = {"potential_transformer": "pt", "cvt": "cvt"}.get(
+                equipment_type, equipment_type
+            )
+            if class_name != expected_class.lower() and actual_type not in {
+                equipment_type, expected_class.lower(), canonical_type
+            }:
                 raise ValidationError(
                     code="EQUIPMENT_TYPE_MISMATCH",
                     message=f"Equipment {equipment_id!r} is not a {equipment_type}.",
@@ -244,6 +289,8 @@ class ElectricalInsertionService:
         forbidden = {
             "endpoint", "endpoint_from", "endpoint_to", "endpoint_a", "endpoint_b",
             "p1_endpoint", "p2_endpoint", "s1_endpoint", "s2_endpoint",
+            "primary_a", "primary_b", "secondary_a", "secondary_b",
+            "h1_endpoint", "h2_endpoint", "x1_endpoint", "x2_endpoint",
             "command_id", "correlation_id", "causation_id",
         }
         if forbidden.intersection(parameters):
@@ -261,6 +308,29 @@ class ElectricalInsertionService:
             equipment_id=equipment_id,
             parameters=parameters,
         )
+        if equipment_type in {"breaker", "disconnector"}:
+            conductor_roles = self._resolve_insertion_conductor_roles(
+                network=network,
+                endpoint_a=endpoint_a,
+                endpoint_b=endpoint_b,
+            )
+            if existing_equipment:
+                self._validate_existing_switching_conductor_construction(
+                    equipment=existing,
+                    equipment_type=equipment_type,
+                    conductor_roles=conductor_roles,
+                )
+            else:
+                parameters = self._apply_switching_conductor_construction(
+                    equipment_type=equipment_type,
+                    parameters=parameters,
+                    conductor_roles=conductor_roles,
+                )
+            self._validate_creation_parameters(
+                equipment_type=equipment_type,
+                equipment_id=equipment_id,
+                parameters=parameters,
+            )
 
         # Validate all placement metadata before constructing child commands
         # or mutating Core state. These values are persisted in the result and
@@ -377,7 +447,12 @@ class ElectricalInsertionService:
         # the second side. The explicit mapping is the engineering contract,
         # not a UI terminal-name guess.
         input_role, output_role = terminal_mapping
-        equipment_type_enum = EquipmentType(equipment_type)
+        equipment_type_enum = {
+            "potential_transformer": EquipmentType.PT,
+            "cvt": EquipmentType.CVT,
+        }.get(equipment_type)
+        if equipment_type_enum is None:
+            equipment_type_enum = EquipmentType(equipment_type)
         input_ref = EndpointReference.terminal(
             equipment_type=equipment_type_enum,
             equipment_id=equipment_id,
@@ -471,21 +546,28 @@ class ElectricalInsertionService:
         # contract. They must retain exactly the state produced before the
         # insertion transaction (normally disconnected) and are never touched
         # by the primary-path connection commands above.
-        if equipment_type == "current_transformer":
-            for role in ("S1", "S2"):
-                terminal = terminals_by_role.get(role)
-                if terminal is None:
-                    raise ValidationError(
-                        code="INSERTION_CT_TERMINAL_STATE_INVALID",
-                        message=f"Current Transformer is missing required secondary terminal {role!r}.",
-                        details={"equipment_id": equipment_id, "terminal_role": role},
-                    )
-                if getattr(terminal, "endpoint", None) is not None:
-                    raise ValidationError(
-                        code="INSERTION_CT_SECONDARY_CONNECTED",
-                        message=f"Current Transformer secondary terminal {role!r} must remain unconnected during insertion.",
-                        details={"equipment_id": equipment_id, "terminal_role": role},
-                    )
+        secondary_roles = {
+            "current_transformer": ("S1", "S2"),
+            "potential_transformer": ("secondary_a", "secondary_b"),
+            "cvt": ("X1", "X2"),
+        }.get(equipment_type, ())
+        for role in secondary_roles:
+            terminal = terminals_by_role.get(role)
+            if terminal is None:
+                raise ValidationError(
+                    code="INSERTION_INSTRUMENT_SECONDARY_MISSING",
+                    message=f"{equipment_type} is missing required secondary terminal {role!r}.",
+                    details={"equipment_id": equipment_id, "terminal_role": role},
+                )
+            if getattr(terminal, "endpoint", None) is not None:
+                raise ValidationError(
+                    code="INSERTION_INSTRUMENT_SECONDARY_CONNECTED",
+                    message=(
+                        f"{equipment_type} secondary terminal {role!r} must remain "
+                        "unconnected during primary-path insertion."
+                    ),
+                    details={"equipment_id": equipment_id, "terminal_role": role},
+                )
 
         # Remove the original relationship only after both inserted terminals
         # have been established through the canonical Application path.
@@ -598,6 +680,382 @@ class ElectricalInsertionService:
             },
         )
 
+
+    def attach_voltage_instrument_shunt(self, command: Command, context: Any, transaction: Transaction) -> ApplicationResult[Any]:
+        """Create a PT/CVT with two explicit primary attachments and no feeder split."""
+        if not isinstance(transaction, Transaction):
+            raise TypeError("transaction must be a Transaction.")
+        network = getattr(context, "network", None)
+        if network is None:
+            raise RuntimeError("Voltage-instrument shunt attachment requires the canonical Network.")
+        payload = command.payload
+        equipment_type = str(payload.get("equipment_type", "")).strip().lower()
+        contract = INSERTION_CONTRACTS.get(equipment_type)
+        if equipment_type not in {"potential_transformer", "cvt"} or contract is None or contract.insertion_mode != "SHUNT_PRIMARY":
+            raise ValidationError(code="INVALID_SHUNT_INSTRUMENT_TYPE", message="Only PT/CVT equipment with a SHUNT_PRIMARY contract can use this attachment command.", details={"equipment_type": equipment_type})
+        endpoint_a, endpoint_b = payload.get("primary_endpoint_a"), payload.get("primary_endpoint_b")
+        if not isinstance(endpoint_a, EndpointReference) or not isinstance(endpoint_b, EndpointReference):
+            raise ValidationError(code="INVALID_SHUNT_PRIMARY_ENDPOINT", message="Both primary terminals require canonical explicit EndpointReference values.", details={})
+        if endpoint_a == endpoint_b:
+            raise ValidationError(code="SHUNT_PRIMARY_ENDPOINTS_NOT_DISTINCT", message="PT/CVT primary terminals must attach to two distinct electrical endpoints.", details={})
+        arrangement = payload.get("primary_connection_arrangement")
+        conductor_role_a = payload.get("primary_conductor_role_a")
+        conductor_role_b = payload.get("primary_conductor_role_b")
+        arrangement = self._validate_shunt_primary_phase_mapping(
+            network=network,
+            endpoint_a=endpoint_a,
+            endpoint_b=endpoint_b,
+            arrangement=arrangement,
+            conductor_role_a=conductor_role_a,
+            conductor_role_b=conductor_role_b,
+        )
+        equipment_id = str(payload["equipment_id"]).strip()
+        if not equipment_id:
+            raise ValidationError(code="INVALID_SHUNT_EQUIPMENT_ID", message="Shunt attachment requires a non-empty equipment identity.", details={})
+        try:
+            existing = network.get_by_identity(equipment_id)
+        except KeyError:
+            existing = None
+        if existing is not None:
+            raise ValidationError(code="SHUNT_EQUIPMENT_ALREADY_EXISTS", message=f"Equipment identity {equipment_id!r} already exists; shunt attachment creates a new instrument.", details={"equipment_id": equipment_id})
+
+        try:
+            EndpointResolver.resolve(context, endpoint_a)
+            EndpointResolver.resolve(context, endpoint_b)
+            equipment_type_enum = EquipmentType.PT if equipment_type == "potential_transformer" else EquipmentType.CVT
+            role_a, role_b = contract.terminal_mapping
+            instrument_endpoint_a = EndpointReference.terminal(equipment_type=equipment_type_enum, equipment_id=equipment_id, terminal_role=role_a)
+            instrument_endpoint_b = EndpointReference.terminal(equipment_type=equipment_type_enum, equipment_id=equipment_id, terminal_role=role_b)
+            EndpointCompatibility.validate_pair(instrument_endpoint_a, endpoint_a)
+            EndpointCompatibility.validate_pair(instrument_endpoint_b, endpoint_b)
+        except (KeyError, TypeError, ValueError, EndpointCompatibilityError) as exc:
+            raise ValidationError(code="SHUNT_PRIMARY_ENDPOINT_INVALID", message=f"PT/CVT primary endpoint pair is not electrically compatible: {exc}", details={"endpoint_a": dict(endpoint_a.to_mapping()), "endpoint_b": dict(endpoint_b.to_mapping())}) from exc
+
+        parameters = dict(payload.get("creation_parameters") or {})
+        forbidden = {"endpoint", "endpoint_from", "endpoint_to", "endpoint_a", "endpoint_b", "primary_a", "primary_b", "secondary_a", "secondary_b", "h1_endpoint", "h2_endpoint", "x1_endpoint", "x2_endpoint", "p1_endpoint", "p2_endpoint", "s1_endpoint", "s2_endpoint", "presentation_x", "presentation_y", "command_id", "correlation_id", "causation_id"}
+        supplied_forbidden = forbidden.intersection(parameters)
+        if supplied_forbidden:
+            raise ValidationError(code="SHUNT_ENDPOINT_OVERRIDE", message="Primary/secondary endpoints and presentation identity are owned by the shunt command.", details={"fields": sorted(supplied_forbidden)})
+        self._validate_creation_parameters(equipment_type=equipment_type, equipment_id=equipment_id, parameters=parameters)
+        required = ("primary_voltage_kv", "secondary_voltage_v") if equipment_type == "potential_transformer" else ("rated_primary_voltage_kv", "rated_secondary_voltage_v", "frequency_hz", "polarity")
+        missing = tuple(field for field in required if parameters.get(field) is None)
+        if missing:
+            raise ValidationError(code="SHUNT_INSTRUMENT_NAMEPLATE_INCOMPLETE", message=f"{equipment_type} shunt insertion requires explicit nameplate fields.", details={"equipment_id": equipment_id, "missing_fields": missing})
+        if equipment_type == "cvt":
+            polarity = str(getattr(parameters.get("polarity"), "value", parameters.get("polarity"))).strip().upper()
+            if polarity not in {"NORMAL", "REVERSED"}:
+                raise ValidationError(code="INVALID_CVT_POLARITY", message="CVT polarity must be NORMAL or REVERSED.", details={"polarity": parameters.get("polarity")})
+
+        raw_position = payload.get("insertion_position")
+        if not isinstance(raw_position, (tuple, list)) or len(raw_position) != 2:
+            raise ValidationError(code="INVALID_SHUNT_INSERTION_POSITION", message="Shunt symbol placement requires exactly two finite coordinates.", details={})
+        position = []
+        for coordinate in raw_position:
+            if isinstance(coordinate, bool) or not isinstance(coordinate, (int, float)) or not math.isfinite(float(coordinate)):
+                raise ValidationError(code="INVALID_SHUNT_INSERTION_POSITION", message="Shunt symbol placement coordinates must be finite.", details={"insertion_position": raw_position})
+            position.append(float(coordinate))
+        orientation = payload.get("orientation")
+        if isinstance(orientation, bool) or not isinstance(orientation, (int, float)) or not math.isfinite(float(orientation)):
+            raise ValidationError(code="INVALID_SHUNT_INSERTION_ORIENTATION", message="Shunt symbol orientation must be finite.", details={"orientation": orientation})
+        layer_id = str(payload.get("layer_id", "default")).strip()
+        if not layer_id:
+            raise ValidationError(code="INVALID_SHUNT_PRESENTATION_LAYER", message="Shunt symbol presentation layer must be non-empty.", details={})
+        connection_ids = (f"SHUNT-{command.command_id.hex}-A", f"SHUNT-{command.command_id.hex}-B")
+        collisions = tuple(connection_id for connection_id in connection_ids if network.connectivity.contains(connection_id))
+        if collisions:
+            raise ValidationError(code="SHUNT_CONNECTION_ID_COLLISION", message="A deterministic shunt primary connection identity is already in use.", details={"connection_ids": collisions})
+
+        common = dict(parameters, presentation_x=position[0], presentation_y=position[1], correlation_id=command.correlation_id, causation_id=command.command_id)
+        if equipment_type == "potential_transformer":
+            create_command = CreatePTCommand(pt_id=equipment_id, primary_a=endpoint_a, primary_b=endpoint_b, **common)
+        else:
+            create_command = CreateCapacitiveVoltageTransformerCommand(transformer_id=equipment_id, h1_endpoint=endpoint_a, h2_endpoint=endpoint_b, **common)
+        created = self._command_executor(create_command, transaction)
+        if not created.success:
+            raise ValidationError(code="SHUNT_INSTRUMENT_CREATION_FAILED", message=created.message or "PT/CVT creation failed.", details=dict(created.metadata))
+
+        for connection_id, terminal_ref, target_ref in ((connection_ids[0], instrument_endpoint_a, endpoint_a), (connection_ids[1], instrument_endpoint_b, endpoint_b)):
+            connected = self._command_executor(
+                CreateSimpleWireConnectionCommand(connection_id=connection_id, endpoint_a=terminal_ref, endpoint_b=target_ref, presentation_layer_id=layer_id, correlation_id=command.correlation_id, causation_id=command.command_id),
+                transaction,
+            )
+            if not connected.success:
+                raise ValidationError(code="SHUNT_PRIMARY_WIRING_FAILED", message=connected.message or f"Primary terminal {terminal_ref.terminal_role!r} could not be wired.", details={"equipment_id": equipment_id, "terminal_role": terminal_ref.terminal_role, "connection_id": connection_id, "metadata": dict(connected.metadata)})
+
+        created_equipment = network.get_by_identity(equipment_id)
+        terminals = {str(getattr(item, "role", "")): item for item in getattr(created_equipment, "terminals", ())}
+        for role, reference, connection_id in ((role_a, endpoint_a, connection_ids[0]), (role_b, endpoint_b, connection_ids[1])):
+            terminal = terminals.get(role)
+            expected = EndpointResolver.resolve(context, reference)
+            if terminal is None or terminal.endpoint is not expected:
+                raise ValidationError(code="SHUNT_PRIMARY_TERMINAL_STATE_MISMATCH", message=f"PT/CVT primary terminal {role!r} does not retain its explicit endpoint.", details={"equipment_id": equipment_id, "terminal_role": role, "connection_id": connection_id})
+            if not network.connectivity.contains(connection_id):
+                raise ValidationError(code="SHUNT_PRIMARY_CONNECTION_MISSING", message=f"PT/CVT primary Simple Wire {connection_id!r} is missing.", details={"equipment_id": equipment_id, "terminal_role": role})
+        try:
+            network.connectivity.validate(network)
+            network.validate()
+        except Exception as exc:
+            raise ValidationError(code="SHUNT_PRIMARY_TOPOLOGY_INVALID", message=f"PT/CVT shunt topology failed Core validation: {exc}", details={"equipment_id": equipment_id}) from exc
+
+        return ApplicationResult.success_result(
+            value=created.value,
+            message=f"{equipment_type.title()} {equipment_id} attached in shunt across two explicit endpoints.",
+            metadata={
+                "shunt_attachment": True, "equipment_type": equipment_type, "equipment_id": equipment_id,
+                "insertion_position": tuple(position), "orientation": float(orientation), "layer_id": layer_id,
+                "terminal_mapping": tuple(contract.terminal_mapping),
+                "primary_connection_arrangement": arrangement.value,
+                "primary_conductor_roles": (conductor_role_a, conductor_role_b), "sld_node_id": f"sld-core-{equipment_id}",
+                "connections": tuple({
+                    "connection_id": connection_id, "sld_connection_id": f"sld-wire-{connection_id}",
+                    "endpoint_a": dict(terminal_ref.to_mapping()), "endpoint_b": dict(target_ref.to_mapping()),
+                    "layer_id": layer_id,
+                } for connection_id, terminal_ref, target_ref in (
+                    (connection_ids[0], instrument_endpoint_a, endpoint_a),
+                    (connection_ids[1], instrument_endpoint_b, endpoint_b),
+                )),
+            },
+        )
+
+
+    @staticmethod
+    def _validate_shunt_primary_phase_mapping(
+        *,
+        network: Any,
+        endpoint_a: EndpointReference,
+        endpoint_b: EndpointReference,
+        arrangement: Any,
+        conductor_role_a: Any,
+        conductor_role_b: Any,
+    ) -> PrimaryConnectionArrangement:
+        """Prove the selected PT/CVT conductor roles and return the normalized arrangement."""
+        if arrangement is None or conductor_role_a is None or conductor_role_b is None:
+            raise ValidationError(
+                code="SHUNT_PRIMARY_PHASE_MAPPING_REQUIRED",
+                message=(
+                    "PT/CVT insertion requires an explicit primary arrangement and "
+                    "conductor role for each endpoint; no phase or neutral role is inferred."
+                ),
+                details={},
+            )
+        try:
+            arrangement = PrimaryConnectionArrangement(
+                str(getattr(arrangement, "value", arrangement)).upper()
+            )
+            role_a = str(conductor_role_a).strip().upper()
+            role_b = str(conductor_role_b).strip().upper()
+            if role_a not in {"A", "B", "C", "N"} or role_b not in {"A", "B", "C", "N"} or role_a == role_b:
+                raise ValueError("Conductor roles must be distinct A/B/C/N values.")
+            if arrangement is PrimaryConnectionArrangement.PHASE_TO_PHASE:
+                if role_a not in {"A", "B", "C"} or role_b not in {"A", "B", "C"}:
+                    raise ValueError("Phase-to-phase requires two phase conductors.")
+            elif arrangement is PrimaryConnectionArrangement.PHASE_TO_NEUTRAL:
+                if (role_a in {"A", "B", "C"}) == (role_b in {"A", "B", "C"}):
+                    raise ValueError("Phase-to-neutral requires exactly one phase and one neutral conductor.")
+            else:
+                raise ValueError(
+                    "Phase-to-earth requires a dedicated earth-domain equipment endpoint "
+                    "contract and is not enabled in this workflow."
+                )
+            phase_graph = network.build_phase_domain_conductor_snapshot()
+            for endpoint, role in ((endpoint_a, role_a), (endpoint_b, role_b)):
+                topology_reference = (
+                    TopologyEndpointReference.from_bus(endpoint)
+                    if endpoint.is_bus
+                    else TopologyEndpointReference.from_terminal(endpoint)
+                )
+                phase_graph.require_unique_topology_node(
+                    topology_reference,
+                    conductor_role=role,
+                )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValidationError(
+                code="SHUNT_PRIMARY_PHASE_MAPPING_INVALID",
+                message=(
+                    "PT/CVT primary conductor arrangement is not proven by the "
+                    f"canonical phase-domain graph: {exc}"
+                ),
+                details={
+                    "arrangement": str(arrangement),
+                    "role_a": str(conductor_role_a),
+                    "role_b": str(conductor_role_b),
+                },
+            ) from exc
+        return arrangement
+
+    @staticmethod
+    def _validate_existing_switching_conductor_construction(
+        *,
+        equipment: Any,
+        equipment_type: str,
+        conductor_roles: tuple[str, ...],
+    ) -> None:
+        """Preserve existing equipment state while requiring compatible poles."""
+        required = set(conductor_roles)
+        if equipment_type == "breaker":
+            raw = getattr(equipment, "phase_domain_pole_states", None)
+            supplied = (
+                {
+                    str(role).strip().upper()
+                    for role in raw
+                }
+                if isinstance(raw, Mapping)
+                else set()
+            )
+        elif equipment_type == "disconnector":
+            raw = getattr(equipment, "phase_domain_conductor_roles", None)
+            supplied = (
+                {str(role).strip().upper() for role in raw}
+                if isinstance(raw, (tuple, list))
+                else set()
+            )
+        else:
+            raise ValueError(
+                f"Unsupported switching insertion equipment type: {equipment_type!r}."
+            )
+        if supplied != required:
+            raise ValidationError(
+                code="INSERTION_EXISTING_SWITCHING_CONSTRUCTION_MISMATCH",
+                message="Existing switching equipment must carry exactly the physical conductor roles at the selected wire endpoints; its operating state will not be overwritten.",
+                details={
+                    "equipment_id": getattr(equipment, "id", None),
+                    "required_roles": conductor_roles,
+                    "supplied_roles": tuple(sorted(supplied)),
+                },
+            )
+
+    @staticmethod
+    def _apply_switching_conductor_construction(
+        *,
+        equipment_type: str,
+        parameters: Mapping[str, Any],
+        conductor_roles: tuple[str, ...],
+    ) -> dict[str, Any]:
+        """Bind physical pole construction to the exact conductor roles at insertion."""
+        updated = dict(parameters)
+        required_roles = set(conductor_roles)
+        if not required_roles or not required_roles.issubset({"A", "B", "C", "N"}):
+            raise ValidationError(
+                code="INSERTION_PHASE_DOMAIN_CONDUCTORS_UNRESOLVED",
+                message="Switching insertion requires a non-empty A/B/C/N physical conductor inventory.",
+                details={"conductor_roles": tuple(conductor_roles)},
+            )
+        if equipment_type == "breaker":
+            pole_states = updated.get("phase_domain_pole_states")
+            if pole_states is None:
+                # The global closed flag remains the initial operating state.
+                # Per-pole True values establish the physical pole inventory;
+                # the topology builder combines both authorities.
+                updated["phase_domain_pole_states"] = {
+                    role: True for role in conductor_roles
+                }
+            else:
+                normalized = {
+                    str(role).strip().upper(): state
+                    for role, state in pole_states.items()
+                }
+                if set(normalized) != required_roles:
+                    raise ValidationError(
+                        code="INSERTION_PHASE_DOMAIN_POLE_MAPPING_MISMATCH",
+                        message="Breaker pole-state mapping must match the inserted connection's physical conductor roles.",
+                        details={
+                            "required_roles": conductor_roles,
+                            "supplied_roles": tuple(sorted(normalized)),
+                        },
+                    )
+                updated["phase_domain_pole_states"] = {
+                    role: normalized[role] for role in conductor_roles
+                }
+        elif equipment_type == "disconnector":
+            supplied_roles = updated.get("phase_domain_conductor_roles")
+            if supplied_roles is None:
+                updated["phase_domain_conductor_roles"] = conductor_roles
+            else:
+                normalized_roles = tuple(
+                    str(role).strip().upper() for role in supplied_roles
+                )
+                if set(normalized_roles) != required_roles or len(normalized_roles) != len(required_roles):
+                    raise ValidationError(
+                        code="INSERTION_PHASE_DOMAIN_CONDUCTOR_ROLES_MISMATCH",
+                        message="Disconnector conductor roles must match the inserted connection's physical conductor roles.",
+                        details={
+                            "required_roles": conductor_roles,
+                            "supplied_roles": normalized_roles,
+                        },
+                    )
+                updated["phase_domain_conductor_roles"] = conductor_roles
+        else:
+            raise ValueError(
+                f"Unsupported switching insertion equipment type: {equipment_type!r}."
+            )
+        return updated
+
+    @staticmethod
+    def _resolve_insertion_conductor_roles(
+        *,
+        network: Any,
+        endpoint_a: TopologyEndpointReference,
+        endpoint_b: TopologyEndpointReference,
+    ) -> tuple[str, ...]:
+        """Resolve the exact physical conductor roles carried by both wire ends."""
+        if not isinstance(endpoint_a, TopologyEndpointReference) or not isinstance(
+            endpoint_b, TopologyEndpointReference
+        ):
+            raise ValidationError(
+                code="INSERTION_PHASE_DOMAIN_ENDPOINT_INVALID",
+                message="Switching-equipment insertion requires canonical topology endpoints.",
+                details={},
+            )
+        builder = getattr(network, "build_phase_domain_conductor_snapshot", None)
+        if not callable(builder):
+            raise ValidationError(
+                code="INSERTION_PHASE_DOMAIN_CONSTRUCTION_UNAVAILABLE",
+                message="The Network cannot resolve the existing physical conductor construction.",
+                details={},
+            )
+        try:
+            snapshot = builder()
+            nodes = tuple(getattr(snapshot, "nodes", ()))
+        except Exception as exc:
+            raise ValidationError(
+                code="INSERTION_PHASE_DOMAIN_CONSTRUCTION_UNAVAILABLE",
+                message="The existing network cannot provide a valid phase-domain conductor snapshot for switching-equipment insertion.",
+                details={"reason": str(exc)},
+            ) from exc
+
+        supported_roles = {"A", "B", "C", "N"}
+        roles_by_endpoint: list[set[str]] = []
+        for endpoint in (endpoint_a, endpoint_b):
+            roles = {
+                str(getattr(node, "conductor_role", "")).strip().upper()
+                for node in nodes
+                if getattr(node, "topology_reference", None) == endpoint
+                and str(getattr(node, "conductor_role", "")).strip().upper()
+                in supported_roles
+            }
+            roles_by_endpoint.append(roles)
+        roles_a, roles_b = roles_by_endpoint
+        if not roles_a or not roles_b:
+            raise ValidationError(
+                code="INSERTION_PHASE_DOMAIN_CONDUCTORS_UNRESOLVED",
+                message="Both ends of the selected wire must resolve to explicit physical conductor roles before inserting a Breaker or Disconnector.",
+                details={
+                    "endpoint_a_roles": tuple(sorted(roles_a)),
+                    "endpoint_b_roles": tuple(sorted(roles_b)),
+                },
+            )
+        if roles_a != roles_b:
+            raise ValidationError(
+                code="INSERTION_PHASE_DOMAIN_CONDUCTOR_ROLES_MISMATCH",
+                message="The selected wire endpoints carry different physical conductor roles; switching equipment cannot be inserted across the mismatch.",
+                details={
+                    "endpoint_a_roles": tuple(sorted(roles_a)),
+                    "endpoint_b_roles": tuple(sorted(roles_b)),
+                },
+            )
+        role_order = ("A", "B", "C", "N")
+        return tuple(role for role in role_order if role in roles_a)
+
     @staticmethod
     def _validate_creation_parameters(
         *,
@@ -620,14 +1078,52 @@ class ElectricalInsertionService:
             "presentation_y", "r", "x", "b", "impedance_base_mva",
             "impedance_base_voltage_kv", "tap", "shift", "rate_mva",
             "primary_rated_current_a", "secondary_rated_current_a", "burden_va",
+            "primary_voltage_kv", "secondary_voltage_v", "rated_primary_voltage_kv",
+            "rated_secondary_voltage_v", "rated_burden_va", "phase_displacement_deg",
             "frequency_hz", "current_a", "interrupting_ka",
         }
         positive_fields = {
             "voltage_kv", "rated_current_a", "operating_time", "impedance_base_mva",
             "impedance_base_voltage_kv", "tap", "rate_mva",
             "primary_rated_current_a", "secondary_rated_current_a", "burden_va",
-            "frequency_hz",
+            "primary_voltage_kv", "secondary_voltage_v", "rated_primary_voltage_kv",
+            "rated_secondary_voltage_v", "frequency_hz",
         }
+        boolean_fields = {
+            "breaker": ("closed", "in_service", "failed"),
+            "disconnector": ("closed", "in_service"),
+        }.get(equipment_type, ())
+        for field in boolean_fields:
+            if field in parameters and type(parameters[field]) is not bool:
+                invalid_values[field] = "must be a boolean"
+        if equipment_type == "breaker" and "phase_domain_pole_states" in parameters:
+            pole_states = parameters["phase_domain_pole_states"]
+            if not isinstance(pole_states, Mapping) or not pole_states:
+                invalid_values["phase_domain_pole_states"] = "must be a non-empty conductor-role-to-boolean mapping"
+            elif (
+                any(
+                    not isinstance(role, str)
+                    or role.strip().upper() not in {"A", "B", "C", "N"}
+                    or type(state) is not bool
+                    for role, state in pole_states.items()
+                )
+                or len({str(role).strip().upper() for role in pole_states}) != len(pole_states)
+            ):
+                invalid_values["phase_domain_pole_states"] = "must map unique A/B/C/N conductor roles to booleans"
+        if equipment_type == "disconnector" and "phase_domain_conductor_roles" in parameters:
+            roles = parameters["phase_domain_conductor_roles"]
+            if (
+                not isinstance(roles, (tuple, list))
+                or not roles
+                or any(
+                    not isinstance(role, str)
+                    or role.strip().upper() not in {"A", "B", "C", "N"}
+                    for role in roles
+                )
+                or len({str(role).strip().upper() for role in roles}) != len(roles)
+            ):
+                invalid_values["phase_domain_conductor_roles"] = "must contain unique A/B/C/N conductor roles"
+
         for field in numeric_fields.intersection(parameters):
             value = parameters[field]
             if value is None:
@@ -705,6 +1201,16 @@ class ElectricalInsertionService:
                 transformer_id=equipment_id,
                 **common,
             )
+        if equipment_type == "potential_transformer":
+            return CreatePTCommand(
+                pt_id=equipment_id,
+                **common,
+            )
+        if equipment_type == "cvt":
+            return CreateCapacitiveVoltageTransformerCommand(
+                transformer_id=equipment_id,
+                **common,
+            )
         raise ValueError(f"Unsupported insertion-capable equipment type: {equipment_type!r}")
 
 
@@ -717,11 +1223,19 @@ class ElectricalInsertionCommandHandlers:
         self._service = service
 
     def handlers(self) -> dict[str, Any]:
-        from ..commands.insertion_commands import INSERT_EQUIPMENT_INTO_CONNECTION
-        return {INSERT_EQUIPMENT_INTO_CONNECTION: self.execute}
+        from ..commands.insertion_commands import (INSERT_EQUIPMENT_INTO_CONNECTION, ATTACH_VOLTAGE_INSTRUMENT_SHUNT)
+        return {INSERT_EQUIPMENT_INTO_CONNECTION: self.execute, ATTACH_VOLTAGE_INSTRUMENT_SHUNT: self.attach_voltage_instrument_shunt}
 
     def execute(self, command: Command, context: Any, transaction: Transaction) -> ApplicationResult:
         return self._service.execute(command, context, transaction)
+
+    def attach_voltage_instrument_shunt(
+        self, command: Command, context: Any, transaction: Transaction
+    ) -> ApplicationResult[Any]:
+        """Delegate the PT/CVT shunt command to the canonical insertion service."""
+        return self._service.attach_voltage_instrument_shunt(
+            command, context, transaction
+        )
 
 
 __all__ = [

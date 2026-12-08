@@ -14,6 +14,7 @@ from typing import Any, Mapping
 
 from ...control.logic import LadderProgram
 from ...control.logic.contacts import NormallyClosedContact, NormallyOpenContact
+from ...control.logic.comparators import UndervoltageComparator
 from ...control.logic.coils import LogicCoil, LogicResetCoil, LogicSetCoil
 from ...control.logic.engine import LogicConnection, LogicDependency
 from ...control.logic.gates.and_gate import ANDGate
@@ -141,6 +142,7 @@ class ControlApplicationService:
         "timer": LogicTONTimer, "ton_timer": LogicTONTimer, "tof_timer": LogicTOFTimer,
         "tp_timer": LogicTPTimer, "latch": LogicLatch, "sr_latch": LogicSRLatch,
         "rs_latch": LogicRSLatch, "interlock": LogicInterlock,
+        "undervoltage_comparator": UndervoltageComparator,
     }
 
     def __init__(self, configuration: ControlConfiguration) -> None:
@@ -586,12 +588,16 @@ class ControlApplicationService:
             return factory(component_id)
         if factory is LogicInterlock:
             return factory(component_id, condition_count=int(configuration.get("condition_count", 1)))
+        if factory is UndervoltageComparator:
+            if "pickup" not in configuration or not str(configuration.get("pickup_unit", "")).strip():
+                raise ValueError("undervoltage_comparator requires explicit pickup and pickup_unit configuration.")
+            return factory(component_id, pickup=float(configuration["pickup"]), pickup_unit=str(configuration["pickup_unit"]))
         return factory(component_id)
 
     @staticmethod
     def _component_configuration(component: Any) -> dict[str, Any]:
         values: dict[str, Any] = {}
-        for name in ("contact_type", "mode", "preset", "condition_count"):
+        for name in ("contact_type", "mode", "preset", "condition_count", "pickup", "pickup_unit"):
             if hasattr(component, name):
                 value = getattr(component, name)
                 values[name] = getattr(value, "value", value)

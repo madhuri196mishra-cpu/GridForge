@@ -171,6 +171,7 @@ from __future__ import annotations
 
 from enum import Enum
 from math import isfinite
+from numbers import Real
 from typing import Any, Optional
 
 from core.model import EndpointReference
@@ -190,6 +191,7 @@ class MeasurementSignalType(Enum):
     VOLTAGE = "VOLTAGE"
     POWER = "POWER"
     FREQUENCY = "FREQUENCY"
+    TEMPERATURE = "TEMPERATURE"
     PHASE_ANGLE = "PHASE_ANGLE"
     IMPEDANCE = "IMPEDANCE"
     DIGITAL = "DIGITAL"
@@ -303,7 +305,11 @@ class MeasurementChannel:
         or another measurement-producing interface.
 
     source_terminal:
-        Optional source-side measurement terminal/interface.
+        Positive/reference-side physical secondary terminal.
+
+    secondary_terminal:
+        Complementary return-side terminal for a two-terminal voltage input.
+        Required for PT/CVT voltage channels; absent for other signal sources.
 
     phase:
         Phase or sequence designation.
@@ -359,6 +365,7 @@ class MeasurementChannel:
         name: str = "",
         source: Any = None,
         source_terminal: Any = None,
+        secondary_terminal: Any = None,
         phase: MeasurementPhase = MeasurementPhase.NONE,
         unit: str = "",
         nominal_value: float = 0.0,
@@ -410,8 +417,19 @@ class MeasurementChannel:
             if not isinstance(source_terminal, EndpointReference) or not source_terminal.is_terminal:
                 raise TypeError("source_terminal must be a canonical terminal EndpointReference.")
 
+        if secondary_terminal is not None:
+            if not isinstance(secondary_terminal, EndpointReference) or not secondary_terminal.is_terminal:
+                raise TypeError("secondary_terminal must be a canonical terminal EndpointReference.")
+            if source_terminal is None:
+                raise ValueError("secondary_terminal requires a source_terminal.")
+            if secondary_terminal.equipment_id != source_terminal.equipment_id or secondary_terminal.equipment_type != source_terminal.equipment_type:
+                raise ValueError("Both voltage input terminals must belong to the same source equipment.")
+            if secondary_terminal.terminal_role == source_terminal.terminal_role:
+                raise ValueError("A two-terminal voltage input requires distinct secondary terminals.")
+
         self.source = source
         self.source_terminal = source_terminal
+        self.secondary_terminal = secondary_terminal
 
         if not isinstance(unit, str):
             raise TypeError(
@@ -474,7 +492,7 @@ class MeasurementChannel:
     # A project-managed channel's physical source and engineering contract
     # must not be mutable through the channel object exposed to consumers.
     _CONFIGURATION_FIELDS = frozenset({
-        "id", "signal_type", "source", "source_terminal", "phase", "unit",
+        "id", "signal_type", "source", "source_terminal", "secondary_terminal", "phase", "unit",
         "nominal_value", "scale", "polarity", "stale_after", "producer_id",
     })
 
@@ -732,14 +750,13 @@ class MeasurementChannel:
         if value is None:
             return None
 
-        value = float(
-            value
-        )
+        if isinstance(value, bool) or not isinstance(value, Real):
+            raise TypeError(
+                "stale_after must be a real numeric value or None; bool is not valid."
+            )
 
-        if (
-            not isfinite(value)
-            or value < 0.0
-        ):
+        value = float(value)
+        if not isfinite(value) or value < 0.0:
             raise ValueError(
                 "stale_after must be finite and >= 0."
             )
@@ -939,16 +956,12 @@ class MeasurementChannel:
             and self.timestamp is not None
         ):
 
-            current_time = float(
-                current_time
-            )
+            if isinstance(current_time, bool) or not isinstance(current_time, Real):
+                raise TypeError("current_time must be a real numeric value; bool is not valid.")
 
-            if not isfinite(
-                current_time
-            ):
-                raise ValueError(
-                    "current_time must be finite."
-                )
+            current_time = float(current_time)
+            if not isfinite(current_time):
+                raise ValueError("current_time must be finite.")
 
             age = (
                 current_time

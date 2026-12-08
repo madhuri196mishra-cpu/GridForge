@@ -14,6 +14,7 @@ from core.application.read_service import StudyReadService
 from core.application.revision import ProjectRevision
 from ui.controllers.study_case_controller import StudyCaseController
 from core.solver.dynamics.events import EventExecution, EventTransition
+from core.solver.dynamics.dae_solver import AlgebraicNetworkSolution
 from core.solver.dynamics.transient_stability import TransientDiscontinuity, TransientStabilityResult
 
 from core.analysis.dynamic_initial_state import DynamicMachineModelDefinition
@@ -629,4 +630,135 @@ def test_application_rejects_non_string_study_comparison_source():
     with pytest.raises(ValueError, match="source must be"):
         application.export_study_comparison(
             [], uuid4(), "live", uuid4(),
+        )
+
+
+def test_transient_presentation_downsamples_with_exact_source_indices_and_preserves_boundaries():
+    sample_count = 10000
+    time = np.arange(sample_count, dtype=float) * 0.001
+    states = np.column_stack((time * 2.0, time * -3.0))
+    voltages = tuple({"B1": complex(1.0 - value * 1e-4, value * 1e-5)} for value in time)
+    powers = tuple({"G1": (0.8 + value * 1e-4, 0.1 - value * 1e-5)} for value in time)
+    event = EventExecution(
+        event_id="dispatch-failed-1",
+        event_type="switch_operation",
+        time=5.0,
+        scheduled_time=5.0,
+        dispatch_time=5.0001,
+        status="failed",
+        failure_type="dispatch_error",
+        failure_message="Switch command rejected.",
+    )
+    discontinuity = TransientDiscontinuity(
+        time=5.0,
+        event_ids=(event.event_id,),
+        event_executions=(event,),
+        pre_state=np.asarray([1.0, -1.5]),
+        pre_terminal_voltages={"B1": 0.999 + 0.05j},
+        pre_electrical_powers={"G1": (0.8, 0.1)},
+        pre_algebraic_quality=None,
+        pre_topology_revision=1,
+        post_state=None,
+        post_terminal_voltages=None,
+        post_electrical_powers=None,
+        post_algebraic_quality=None,
+        post_topology_revision=None,
+        post_status="dispatch_failed",
+    )
+    result_type = f"{TransientStabilityResult.__module__}.{TransientStabilityResult.__qualname__}"
+    quality_type = f"{AlgebraicNetworkSolution.__module__}.{AlgebraicNetworkSolution.__qualname__}"
+    quality = tuple({
+        "$dataclass": quality_type,
+        "fields": {
+            "simulation_time": float(sample_time),
+            "status": "ACCEPTED",
+            "accepted": True,
+            "quality_verified": False,
+            "solver_name": "bounded-presentation-test",
+        },
+    } for sample_time in time)
+    row = SimpleNamespace(
+        study_id=uuid4(),
+        project_id="bounded-transient-project",
+        activation_generation=7,
+        source_revision=ProjectRevision(model_revision=2, topology_revision=3),
+        study_type="transient_stability",
+        status="completed",
+        message="",
+        current=True,
+        metadata={},
+        value={
+            "$dataclass": result_type,
+            "fields": {
+                "time": time,
+                "states": states,
+                "terminal_voltages": voltages,
+                "electrical_powers": powers,
+                "algebraic_quality": quality,
+                "events": (event,),
+                "discontinuities": (discontinuity,),
+                "provenance": {},
+            },
+        },
+    )
+
+    displayed = StudyReadService._transient_presentation(
+        row, historical=False, max_display_samples=64
+    )
+    assert displayed is not None
+    assert displayed.source_sample_count == sample_count
+    assert displayed.sample_count <= 64
+    assert displayed.display_policy == "deterministic_downsample"
+    assert displayed.source_indices[0] == 0
+    assert displayed.source_indices[-1] == sample_count - 1
+    assert tuple(sorted(displayed.source_indices)) == displayed.source_indices
+    assert 5000 in displayed.source_indices
+    assert displayed.time_s == tuple(time[index] for index in displayed.source_indices)
+    state_signal = next(item for item in displayed.signals if item.quantity == "state_0")
+    assert state_signal.source_indices == displayed.source_indices
+    assert state_signal.values == tuple(states[index, 0] for index in displayed.source_indices)
+    assert tuple(item.sample_index for item in displayed.algebraic_quality) == displayed.source_indices
+    assert tuple(item.time_s for item in displayed.algebraic_quality) == displayed.time_s
+    assert len(displayed.events) == 1
+    assert displayed.events[0].event_id == event.event_id
+    assert len(displayed.discontinuities) == 1
+    assert displayed.discontinuities[0].time_s == 5.0
+
+    exact_window = StudyReadService._transient_presentation(
+        row,
+        historical=False,
+        sample_start_index=4000,
+        sample_end_index=4050,
+        max_display_samples=None,
+    )
+    assert exact_window is not None
+    assert exact_window.display_policy == "exact_window"
+    assert exact_window.source_sample_count == sample_count
+    assert exact_window.source_indices == tuple(range(4000, 4050))
+    assert exact_window.time_s == tuple(time[4000:4050])
+    window_state_signal = next(item for item in exact_window.signals if item.quantity == "state_0")
+    assert window_state_signal.values == tuple(states[index, 0] for index in range(4000, 4050))
+    assert tuple(item.sample_index for item in exact_window.algebraic_quality) == tuple(range(4000, 4050))
+    assert tuple(item.time_s for item in exact_window.algebraic_quality) == exact_window.time_s
+    assert len(exact_window.events) == 1
+    assert len(exact_window.discontinuities) == 1
+    with pytest.raises(ValueError, match="limited to 10000"):
+        StudyReadService._transient_presentation(
+            row,
+            historical=False,
+            sample_start_index=0,
+            sample_end_index=10001,
+            max_display_samples=None,
+            max_exact_window_samples=10000,
+        )
+
+
+def test_transient_presentation_rejects_display_bounds_above_10000():
+    with pytest.raises(ValueError, match="1 through 10000"):
+        StudyReadService._select_transient_sample_indices(
+            np.arange(20000, dtype=float),
+            (),
+            start_index=0,
+            end_index=20000,
+            max_display_samples=10001,
         )

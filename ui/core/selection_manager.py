@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Optional
+from contextlib import contextmanager
+from typing import Any, Iterable, Iterator, Optional
 
 from ui.core.qt import QGraphicsScene, QObject, Signal
 
@@ -23,11 +24,17 @@ class SelectionManager(QObject):
 
     NODE = "node"
     CONNECTION = "connection"
+    TERMINAL = "terminal"
 
     def __init__(self, scene: Optional[QGraphicsScene] = None, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self._selected_ids_by_domain: dict[str, list[Any]] = {"default": []}
         self.scene = scene
+        # Renderer-maintained identity lookup for realized graphics wrappers.
+        self._items_by_object_id: dict[Any, dict[int, Any]] = {}
+        # Reverse lookup lets renderer teardown unregister an exact wrapper
+        # by Python identity without dereferencing a possibly-deleted Qt object.
+        self._object_id_by_item_key: dict[int, Any] = {}
 
     @staticmethod
     def _require_domain(domain: str) -> str:
@@ -47,6 +54,42 @@ class SelectionManager(QObject):
     @property
     def selected_ids(self) -> tuple[Any, ...]:
         return self.get_selected_ids()
+
+    def snapshot_selection(self) -> dict[str, tuple[Any, ...]]:
+        """Return a detached snapshot of every transient selection domain."""
+        return {domain: tuple(ids) for domain, ids in self._selected_ids_by_domain.items()}
+
+    def restore_selection(self, snapshot: dict[str, tuple[Any, ...]]) -> None:
+        """Restore a previously captured selection without losing domain ownership."""
+        if not isinstance(snapshot, dict):
+            raise TypeError("selection snapshot must be a dict.")
+        restored: dict[str, list[Any]] = {}
+        for domain, ids in snapshot.items():
+            self._require_domain(domain)
+            values = tuple(ids)
+            if any(value is None for value in values) or len(set(values)) != len(values):
+                raise ValueError("selection snapshot contains invalid or duplicate identities.")
+            restored[domain] = list(values)
+        previous = self.get_selected_ids()
+        self._selected_ids_by_domain = restored or {"default": []}
+        self._emit_if_changed(previous)
+
+    @contextmanager
+    def temporary_single_selection(self, object_id: Any, *, domain: str = "default") -> Iterator[None]:
+        """Temporarily expose one identity to a projection without changing graphics selection."""
+        if object_id is None:
+            raise ValueError("object_id must not be None.")
+        domain = self._require_domain(domain)
+        snapshot = self.snapshot_selection()
+        try:
+            for ids in self._selected_ids_by_domain.values():
+                ids.clear()
+            self._selected_ids_by_domain[domain] = [object_id]
+            yield
+        finally:
+            self._selected_ids_by_domain = {
+                key: list(values) for key, values in snapshot.items()
+            } or {"default": []}
 
     def has_selection(self, domain: Optional[str] = None) -> bool:
         return bool(self.get_selected_ids(domain=domain))
@@ -114,22 +157,112 @@ class SelectionManager(QObject):
             self.selection_cleared.emit()
 
     def sync_graphics(self, scene: Optional[QGraphicsScene] = None) -> None:
+        """Project semantic selection using the indexed presentation registry."""
         target_scene = scene if scene is not None else self.scene
         if target_scene is None:
+            return
+        selected_ids = self.get_selected_ids()
+        clear_selection = getattr(target_scene, "clearSelection", None)
+        if callable(clear_selection):
+            # Qt tracks selected items internally, so clearing the current
+            # selection avoids traversing every graphics item. Resolve selected
+            # wrappers through the renderer-maintained identity index.
+            selected_items = self.get_items_for_ids(selected_ids, scene=target_scene)
+            selected_getter = getattr(target_scene, "selectedItems", None)
+            previously_selected = (
+                tuple(selected_getter()) if callable(selected_getter) else ()
+            )
+            clear_selection()
+            for item in selected_items:
+                set_selected = getattr(item, "setSelected", None)
+                if callable(set_selected):
+                    set_selected(True)
+            for item in {id(value): value for value in (*previously_selected, *selected_items)}.values():
+                refresh_pen = getattr(item, "_refresh_pen", None)
+                if callable(refresh_pen):
+                    refresh_pen()
             return
         items_method = getattr(target_scene, "items", None)
         if not callable(items_method):
             raise TypeError("scene must provide items().")
-        selected_ids = self.get_selected_ids()
+        # Compatibility for lightweight scene adapters without Qt's clearSelection.
         for item in tuple(items_method()):
             set_selected = getattr(item, "setSelected", None)
             if not callable(set_selected):
                 continue
             object_id = getattr(item, "object_id", None)
             set_selected(object_id is not None and any(selected_id == object_id for selected_id in selected_ids))
+            refresh_pen = getattr(item, "_refresh_pen", None)
+            if callable(refresh_pen):
+                refresh_pen()
 
     def reconcile(self, scene: Optional[QGraphicsScene] = None) -> None:
         self.sync_graphics(scene=scene)
+
+    def register_item(self, item: Any) -> None:
+        """Register a realized graphics item for identity lookup."""
+        if item is None:
+            raise ValueError("item must not be None.")
+        object_id = getattr(item, "object_id", None)
+        if object_id is None:
+            return
+        try:
+            hash(object_id)
+        except TypeError:
+            return
+        item_key = id(item)
+        previous_object_id = self._object_id_by_item_key.get(item_key)
+        if previous_object_id is not None and previous_object_id != object_id:
+            previous_entries = self._items_by_object_id.get(previous_object_id)
+            if previous_entries is not None:
+                previous_entries.pop(item_key, None)
+                if not previous_entries:
+                    self._items_by_object_id.pop(previous_object_id, None)
+        self._items_by_object_id.setdefault(object_id, {})[item_key] = item
+        self._object_id_by_item_key[item_key] = object_id
+
+    def unregister_item(self, item: Any) -> None:
+        """Remove one exact graphics wrapper without reading its Qt properties.
+
+        Qt may already have destroyed the underlying C++ item by the time
+        renderer teardown reaches this method. The reverse index is populated
+        while the wrapper is live, so removal only needs Python object identity.
+        """
+        if item is None:
+            return
+        item_key = id(item)
+        object_id = self._object_id_by_item_key.pop(item_key, None)
+        if object_id is None:
+            return
+        entries = self._items_by_object_id.get(object_id)
+        if not entries:
+            return
+        entries.pop(item_key, None)
+        if not entries:
+            self._items_by_object_id.pop(object_id, None)
+
+    def _indexed_items_for_id(self, object_id: Any, scene: Any) -> tuple[Any, ...]:
+        try:
+            entries = self._items_by_object_id.get(object_id, {})
+        except TypeError:
+            return ()
+        active = []
+        stale = []
+        for item_key, item in tuple(entries.items()):
+            try:
+                attached = item.scene() is scene
+            except (AttributeError, RuntimeError, ReferenceError):
+                attached = False
+            if attached:
+                active.append(item)
+            else:
+                stale.append(item_key)
+        for item_key in stale:
+            entries.pop(item_key, None)
+            self._object_id_by_item_key.pop(item_key, None)
+        if not entries:
+            self._items_by_object_id.pop(object_id, None)
+        return tuple(active)
 
     def get_item_for_id(self, object_id: Any, scene: Optional[QGraphicsScene] = None) -> Optional[Any]:
         if object_id is None:
@@ -137,27 +270,62 @@ class SelectionManager(QObject):
         target_scene = scene if scene is not None else self.scene
         if target_scene is None:
             return None
+        indexed = self._indexed_items_for_id(object_id, target_scene)
+        if indexed:
+            return indexed[0]
         items_method = getattr(target_scene, "items", None)
         if not callable(items_method):
             raise TypeError("scene must provide items().")
+        # Compatibility path for graphics items created outside the renderer.
         for item in tuple(items_method()):
             if getattr(item, "object_id", None) == object_id:
+                self.register_item(item)
                 return item
         return None
 
     def get_items_for_ids(self, object_ids: Iterable[Any], scene: Optional[QGraphicsScene] = None) -> tuple[Any, ...]:
         if object_ids is None:
             raise ValueError("object_ids must not be None.")
-        requested_ids = tuple(object_ids)
+        requested_ids = tuple(dict.fromkeys(value for value in object_ids if value is not None))
         if not requested_ids:
             return ()
         target_scene = scene if scene is not None else self.scene
         if target_scene is None:
             return ()
-        items_method = getattr(target_scene, "items", None)
-        if not callable(items_method):
-            raise TypeError("scene must provide items().")
-        return tuple(item for item in tuple(items_method()) if any(requested_id == getattr(item, "object_id", None) for requested_id in requested_ids))
+        indexed = []
+        missing = []
+        for object_id in requested_ids:
+            matches = self._indexed_items_for_id(object_id, target_scene)
+            if matches:
+                indexed.extend(matches)
+            else:
+                missing.append(object_id)
+        if missing:
+            items_method = getattr(target_scene, "items", None)
+            if not callable(items_method):
+                raise TypeError("scene must provide items().")
+            missing_set = set()
+            for object_id in missing:
+                try:
+                    hash(object_id)
+                except TypeError:
+                    continue
+                missing_set.add(object_id)
+            for item in tuple(items_method()):
+                object_id = getattr(item, "object_id", None)
+                try:
+                    is_missing = object_id in missing_set
+                except TypeError:
+                    is_missing = False
+                if is_missing:
+                    self.register_item(item)
+                    indexed.append(item)
+        order = {object_id: index for index, object_id in enumerate(requested_ids)}
+        unique = {id(item): item for item in indexed}
+        return tuple(sorted(
+            unique.values(),
+            key=lambda item: order.get(getattr(item, "object_id", None), len(order)),
+        ))
 
     def get_selected_items(self, scene: Optional[QGraphicsScene] = None) -> tuple[Any, ...]:
         return self.get_items_for_ids(self.get_selected_ids(), scene=scene)

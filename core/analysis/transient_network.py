@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from types import MappingProxyType
@@ -18,6 +18,7 @@ from core.analysis.dynamic_initial_state import (
     DynamicMachineModelDefinition,
 )
 from core.analysis.dynamic_model_association import DynamicMachineModelRegistry
+from core.analysis.transformer_model_applicability import TransformerModelApplicabilityManifest
 from core.analysis.power_flow_preparation import (
     PreparedBranch,
     PreparedPowerFlow,
@@ -26,6 +27,7 @@ from core.analysis.power_flow_preparation import (
 )
 from core.analysis.transient_fault import TransientFault
 from core.numerical.ybus import YBusBuilder
+from core.model.conductor import ConductorThermalEnvironment
 from core.solver.dynamics.dae_solver import AlgebraicNetworkSolution
 from core.solver.dynamics.machine_models import ClassicalSynchronousMachine
 from core.solver.dynamics.multimachine import MultiMachineSystem
@@ -70,6 +72,7 @@ class DetachedTransientNetworkState:
     bus_ids: tuple[str, ...]
     branches: tuple[PreparedBranch, ...] = ()
     transformers: tuple[PreparedTransformer, ...] = ()
+    transformer_applicability: tuple[TransformerModelApplicabilityManifest, ...] = ()
     shunts: tuple[PreparedShunt, ...] = ()
     breaker_states: Mapping[str, bool] = MappingProxyType({})
     switch_available_states: Mapping[str, bool] = MappingProxyType({})
@@ -90,6 +93,28 @@ class DetachedTransientNetworkState:
         object.__setattr__(self, "bus_ids", bus_ids)
         object.__setattr__(self, "branches", tuple(self.branches))
         object.__setattr__(self, "transformers", tuple(self.transformers))
+        manifests = tuple(self.transformer_applicability)
+        if any(not isinstance(item, TransformerModelApplicabilityManifest) for item in manifests):
+            raise TypeError("Detached transient Transformer applicability entries must be typed manifests.")
+        manifest_ids = tuple(item.equipment_id for item in manifests)
+        if len(manifest_ids) != len(set(manifest_ids)):
+            raise ValueError("Detached transient Transformer applicability identities must be unique.")
+        if manifests and set(manifest_ids) != {item.branch_id for item in self.transformers}:
+            raise ValueError("Detached transient Transformer applicability must cover exactly its Transformer branch identities.")
+        if manifests:
+            prepared_by_id = {item.branch_id: item.applicability_manifest for item in self.transformers}
+            for manifest in manifests:
+                prepared_manifest = prepared_by_id[manifest.equipment_id]
+                if prepared_manifest is None or (
+                    prepared_manifest.source_configuration_fingerprint
+                    != manifest.source_configuration_fingerprint
+                    or prepared_manifest.source_revision != manifest.source_revision
+                ):
+                    raise ValueError(
+                        f"Detached transient Transformer applicability for {manifest.equipment_id!r} "
+                        "does not match the prepared Power Flow source snapshot."
+                    )
+        object.__setattr__(self, "transformer_applicability", manifests)
         object.__setattr__(self, "shunts", tuple(self.shunts))
         if any(type(value) is not bool for value in self.breaker_states.values()):
             raise TypeError("Detached transient breaker states must be explicit bool values.")
@@ -192,6 +217,7 @@ class PreparedTransientStability:
     canonical_topology_fingerprint: str | None = None
     power_flow_operating_point: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
     event_scenario: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+    thermal_environment: ConductorThermalEnvironment | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.project_id, str) or not self.project_id.strip():
@@ -230,6 +256,8 @@ class PreparedTransientStability:
                 raise ValueError("Prepared canonical topology fingerprint must be a lowercase SHA-256 digest.")
             object.__setattr__(self, "canonical_topology_fingerprint", fingerprint)
         object.__setattr__(self, "initial_state", tuple(float(v) for v in self.initial_state))
+        if self.thermal_environment is not None and not isinstance(self.thermal_environment, ConductorThermalEnvironment):
+            raise TypeError("Prepared transient thermal_environment must be ConductorThermalEnvironment or None.")
         if not isinstance(self.power_flow_operating_point, Mapping) or not isinstance(self.event_scenario, Mapping):
             raise TypeError("Prepared transient operating-point and event-scenario manifests must be mappings.")
         object.__setattr__(self, "power_flow_operating_point", MappingProxyType(dict(self.power_flow_operating_point)))
@@ -253,6 +281,26 @@ class PreparedTransientStability:
             raise ValueError("Prepared transient mechanical-power identities must match its machine identities.")
         if self.model_types and set(machine_ids) != set(self.model_types):
             raise ValueError("Prepared transient declared model types must match its machine identities.")
+        transformer_ids = {item.branch_id for item in self.network.transformers}
+        applicability_ids = {item.equipment_id for item in self.network.transformer_applicability}
+        if transformer_ids != applicability_ids:
+            raise ValueError(
+                "Prepared transient Transformer applicability manifests must cover every detached Transformer exactly."
+            )
+        if self.network.transformers:
+            operating_point_revision = tuple(self.power_flow_operating_point.get("source_revision", ()))
+            if len(operating_point_revision) != 4 or any(
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+                for value in operating_point_revision
+            ):
+                raise ValueError("Prepared transient Power Flow operating-point provenance lacks its exact source revision.")
+            if any(
+                item.source_revision != operating_point_revision
+                for item in self.network.transformer_applicability
+            ):
+                raise ValueError(
+                    "Prepared transient Transformer applicability must bind the exact Power Flow source revision."
+                )
 
     @property
     def provenance(self) -> Mapping[str, object]:
@@ -318,7 +366,14 @@ class PreparedTransientStability:
                 for item in self.network.branches
             )),
             "transformers": tuple(sorted(
-                (item.branch_id, item.from_bus_id, item.to_bus_id)
+                (
+                    item.branch_id, item.from_bus_id, item.to_bus_id,
+                    next(
+                        manifest.source_configuration_fingerprint
+                        for manifest in self.network.transformer_applicability
+                        if manifest.equipment_id == item.branch_id
+                    ),
+                )
                 for item in self.network.transformers
             )),
             "shunts": tuple(sorted(
@@ -369,8 +424,16 @@ class PreparedTransientStability:
             "switch_availability_states": dict(self.network.switch_available_states),
             "switch_connections": dict(self.network.switch_connections),
             "machine_model_manifest": MappingProxyType(manifest),
+            "transformer_model_applicability": tuple(
+                item.as_dict() for item in self.network.transformer_applicability
+            ),
             "power_flow_operating_point": self.power_flow_operating_point,
             "event_scenario": self.event_scenario,
+            "conductor_thermal_environment": None if self.thermal_environment is None else {
+                "ambient_temperature_c": self.thermal_environment.ambient_temperature_c,
+                "convective_heat_transfer_w_m2_c": self.thermal_environment.convective_heat_transfer_w_m2_c,
+                "solar_irradiance_w_m2": self.thermal_environment.solar_irradiance_w_m2,
+            },
         }
         if len(state_signals) == global_index:
             result["state_signals"] = tuple(state_signals)
@@ -393,6 +456,7 @@ class PreparedTransientStability:
         switch_connections: Mapping[str, tuple[str, str]],
         event_scenario: TransientEventScenario | tuple[TransientEventScenarioItem, ...] = (),
         simulation_window: Mapping[str, float],
+        thermal_environment: ConductorThermalEnvironment | None = None,
     ) -> "PreparedTransientStability":
         if not isinstance(prepared_power_flow, PreparedPowerFlow):
             raise TypeError("prepared_power_flow must be PreparedPowerFlow.")
@@ -514,10 +578,35 @@ class PreparedTransientStability:
             initial_states.extend(prepared_initial.state_vector)
             mechanical[definition.machine_id] = definition.mechanical_power
 
+        transformer_applicability = tuple(
+            item.applicability_manifest.bind_source_revision(tuple(prepared_power_flow.source_revision))
+            for item in prepared_power_flow.transformers
+            if item.applicability_manifest is not None
+        )
+        if len(transformer_applicability) != len(prepared_power_flow.transformers):
+            missing = tuple(
+                item.branch_id for item in prepared_power_flow.transformers
+                if item.applicability_manifest is None
+            )
+            raise ValueError(
+                "Transient preparation requires Transformer applicability evidence "
+                f"captured during Power Flow preparation; missing={missing!r}."
+            )
+        bound_manifests_by_id = {
+            item.equipment_id: item for item in transformer_applicability
+        }
+        transient_transformers = tuple(
+            replace(
+                item,
+                applicability_manifest=bound_manifests_by_id[item.branch_id],
+            )
+            for item in prepared_power_flow.transformers
+        )
         network = DetachedTransientNetworkState(
             bus_ids=prepared_power_flow.bus_ids,
             branches=prepared_power_flow.branches,
-            transformers=prepared_power_flow.transformers,
+            transformers=transient_transformers,
+            transformer_applicability=transformer_applicability,
             shunts=prepared_power_flow.shunts,
             breaker_states=switch_states,
             switch_available_states=switch_available_states,
@@ -552,6 +641,7 @@ class PreparedTransientStability:
             prepared_power_flow.canonical_topology_fingerprint,
             cls._operating_point_manifest(prepared_power_flow, power_flow_result, project_id, activation_generation, tuple(prepared_power_flow.source_revision)),
             cls._event_scenario_manifest(event_scenario, simulation_window),
+            thermal_environment,
         )
 
     @staticmethod
@@ -584,6 +674,10 @@ class PreparedTransientStability:
                 "to_bus_id": item.to_bus_id, "r_pu": item.r_pu,
                 "x_pu": item.x_pu, "b_pu": item.b_pu, "tap": item.tap,
                 "shift": item.shift, "in_service": item.in_service,
+                "applicability_manifest": (
+                    None if item.applicability_manifest is None
+                    else item.applicability_manifest.bind_source_revision(tuple(source_revision)).as_dict()
+                ),
             } for item in prepared.transformers),
             "shunts": tuple({
                 "id": item.shunt_id, "bus_id": item.bus_id,
@@ -750,6 +844,9 @@ class TransientNetworkSolver:
                 "activation_generation": self.network_state.activation_generation,
                 "source_revision": self.network_state.source_revision,
             },
+            "switch_states": dict(self.network_state.breaker_states),
+            "switch_availability_states": dict(self.network_state.switch_available_states),
+            "equipment_states": dict(self.network_state.equipment_states),
         }
         if not np.all(np.isfinite(matrix.real)) or not np.all(np.isfinite(matrix.imag)):
             raise ValueError(
@@ -859,8 +956,45 @@ class TransientNetworkSolver:
             condition_number=condition_number,
             condition_limit=self.condition_limit,
             diagnostics=tuple(diagnostics),
+            branch_currents=self._calculate_branch_currents({
+                bus_id: complex(voltages[bus_to_index[bus_id]]) for bus_id in passive.bus_ids
+            }),
             **context,
         )
+
+    def _calculate_branch_currents(self, bus_voltages: Mapping[str, complex]) -> Mapping[str, tuple[complex, complex]]:
+        """Calculate physical two-terminal series/charging currents in per-unit.
+
+        Transformer currents use the same complex off-nominal tap convention as
+        the Y-bus stamping. Out-of-service equipment is retained as an explicit
+        zero-current channel so channel identity remains stable through events.
+        """
+        result: dict[str, tuple[complex, complex]] = {}
+        for branch in self.network_state.branches:
+            branch_id = str(branch.branch_id)
+            if not self.network_state.is_element_conducting(branch_id, branch.in_service):
+                result[branch_id] = (0j, 0j)
+                continue
+            vf = complex(bus_voltages[branch.from_bus_id])
+            vt = complex(bus_voltages[branch.to_bus_id])
+            y = 1.0 / complex(branch.r_pu, branch.x_pu)
+            charging = 0.5j * float(branch.b_pu)
+            result[branch_id] = ((vf - vt) * y + charging * vf, (vt - vf) * y + charging * vt)
+        for transformer in self.network_state.transformers:
+            branch_id = str(transformer.branch_id)
+            if not self.network_state.is_element_conducting(branch_id, transformer.in_service):
+                result[branch_id] = (0j, 0j)
+                continue
+            vf = complex(bus_voltages[transformer.from_bus_id])
+            vt = complex(bus_voltages[transformer.to_bus_id])
+            y = 1.0 / complex(transformer.r_pu, transformer.x_pu)
+            tap = float(transformer.tap) * np.exp(1j * float(transformer.shift))
+            charging = 0.5j * float(transformer.b_pu)
+            result[branch_id] = (
+                (y / (abs(tap) ** 2) + charging) * vf - (y / np.conjugate(tap)) * vt,
+                -(y / tap) * vf + (y + charging) * vt,
+            )
+        return result
 
     def _contract_closed_switches(
         self,

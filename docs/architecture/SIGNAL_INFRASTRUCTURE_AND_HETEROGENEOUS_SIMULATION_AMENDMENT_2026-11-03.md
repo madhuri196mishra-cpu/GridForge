@@ -159,6 +159,15 @@ Backend selection depends on workload shape, supported operations, precision, me
 - GUI event processing must not be the simulation scheduler or a protection execution dependency.
 - HIL requires a separate interface, timing, isolation, watchdog and commissioning architecture.
 
+### 6.3 Numerical result ownership and presentation boundary
+
+- The selected solver backend owns its numerical working buffers for the duration of an execution. Solver iterations must not publish full matrices or raw trajectories to UI projections.
+- Application study-result records retain authoritative result identity, status, provenance and the solver result reference/value; this does not authorize generic read models or UI consumers to coerce arbitrary array-like objects.
+- Routine Study UI summaries are bounded scalar/metadata projections. They must not call `tolist()`, `asarray()`, implicit scalar conversion or unbounded collection copies merely to format a result.
+- Any future accelerator-backed result transfer must be explicit in a typed Application adapter, identify source/destination backend and device, account for transferred bytes and synchronization, and preserve backend/device/precision provenance. No implicit host materialization is permitted.
+- Large time-series visualization must use a documented bounded-window, paging or down-sampling contract with original source indices and a route to retrieve exact samples when required. A display projection is not the authoritative engineering result or archive.
+- CPU remains the current reference implementation. This contract is a requirement for future accelerated backends; it does not claim that CUDA/GPU execution is presently implemented.
+
 ## 7. Virtual instruments and closed-loop simulation
 
 Virtual instruments publish through the same canonical MeasurementChannel/Signal contracts as physical instruments. Simulated actuators receive the same command contract and publish feedback through the same acquisition abstraction.

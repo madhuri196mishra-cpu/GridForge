@@ -95,12 +95,12 @@ _CURRENT_INPUT = ProtectionInputContract(
 # ANSI 27/59 implementations consume voltage magnitude from a scalar or
 # complex phasor, so their contracts must match the actual relay input path.
 _VOLTAGE_INPUT = ProtectionInputContract(
-    "voltage", _VOLTAGE, _PHASE_VOLTAGE, _SCALAR_OR_PHASOR, frozenset({"V"}),
+    "voltage", _VOLTAGE, _PHASE_VOLTAGE, _SCALAR_OR_PHASOR, frozenset({"V", "kV"}),
 )
 
-# The accepted units are exact canonical units; this layer does not rescale
-# kA/mA or kV/mV. Settings models must declare semantics before broader units
-# can be safely accepted.
+# Protection relay inputs are normalized to V/A at evaluation. Voltage channels
+# may be configured in V or kV; current channels remain strictly in A. Other
+# prefixes are rejected until their measurement semantics are explicitly defined.
 CONTRACT_50 = ProtectionFunctionInputContract("50", {"current": _CURRENT_INPUT})
 CONTRACT_51 = ProtectionFunctionInputContract("51", {"current": _CURRENT_INPUT})
 _RESIDUAL_CURRENT_INPUT = ProtectionInputContract(
@@ -154,6 +154,27 @@ def validate_sample_representation(value: Any, requirement: ProtectionInputContr
     except (TypeError, ValueError, OverflowError):
         return f"Value type {type(value).__name__!r} cannot be validated as a finite real scalar."
     return None
+
+
+def normalize_protection_input_unit(
+    value: Any, unit: str, measurement_type: str
+) -> Any:
+    """Normalize scenario sample units to the canonical units used by relay inputs."""
+    if not isinstance(measurement_type, str):
+        raise TypeError("measurement_type must be a string.")
+    kind = measurement_type.strip().lower()
+    normalized_unit = str(unit).strip().upper()
+    if kind == "voltage":
+        if normalized_unit == "V":
+            return value
+        if normalized_unit == "KV":
+            return value * 1000.0
+        raise ValueError("Protection voltage inputs require V or kV samples.")
+    if kind == "current":
+        if normalized_unit != "A":
+            raise ValueError("Protection current inputs require A samples.")
+        return value
+    raise ValueError(f"Unsupported protection measurement type {measurement_type!r}.")
 
 
 def input_contract_for(configuration: Any, element: Any, input_name: str) -> ProtectionInputContract | None:
@@ -330,11 +351,13 @@ def validate_protection_input_contracts(
                 )
             unit = getattr(channel, "unit", None)
             if requirement.require_unit and (not isinstance(unit, str) or not unit.strip()):
-                diagnostics.append(f"{detail}: engineering unit is missing; implicit units/conversions are forbidden.")
-            elif requirement.require_unit and unit.strip() not in requirement.compatible_units:
+                diagnostics.append(f"{detail}: engineering unit is missing; an explicit supported unit is required.")
+            elif requirement.require_unit and unit.strip().upper() not in {
+                str(candidate).strip().upper() for candidate in requirement.compatible_units
+            }:
                 diagnostics.append(
                     f"{detail}: unit {unit!r} is incompatible; accepted canonical units are "
-                    f"{sorted(requirement.compatible_units)!r}; no implicit conversion is performed."
+                    f"{sorted(requirement.compatible_units)!r}; only explicitly supported unit normalization is performed at evaluation."
                 )
     return tuple(diagnostics)
 

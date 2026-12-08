@@ -15,13 +15,35 @@ from core.application.commands.draft_commands import (
 )
 from core.application.draft.network import DraftEquipment, DraftNetwork
 from core.application.events import DraftChanged
+from core.application.services.sld_service import SLDService
 from core.network.network import Network
+from ui.sld.sld_document import SLDDocument
 
 
 def _application_with_transformer_draft():
     application = create_application(Network())
+    initial = SLDDocument("project-test:initial", project_id="project-test")
+    application.attach_sld_service(SLDService(
+        initial,
+        symbol_presentation_factory=lambda element_type: {
+            "symbol_id": f"test-symbol-{element_type}",
+            "definition_id": f"test-definition-{element_type}",
+        },
+    ))
+    application.configure_project_presentation_contract(
+        factory=lambda context: SLDDocument(
+            f"{context.project_id}:sld", project_id=context.project_id
+        ),
+        serializer=lambda value: value.to_dict(),
+        deserializer=lambda data: SLDDocument.from_dict(data),
+    )
+    application.new_project("Draft inspector regression", project_id="project-test")
+    document_id = application.presentation.document_id
     application.set_draft_network(
-        DraftNetwork.empty("project-test", 1)
+        DraftNetwork.empty(
+            "project-test",
+            application.project_lifecycle.activation_generation,
+        )
     )
     equipment = DraftEquipment(
         draft_id="transformer-draft-1",
@@ -33,7 +55,10 @@ def _application_with_transformer_draft():
         command_type="model.create_transformer",
         id_field="transformer_id",
     )
-    application.execute(AddDraftEquipmentCommand(equipment=equipment.to_dict()))
+    application.execute(AddDraftEquipmentCommand(
+        equipment=equipment.to_dict(),
+        document_id=document_id,
+    ))
     return application
 
 

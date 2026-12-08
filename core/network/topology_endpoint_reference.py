@@ -12,7 +12,11 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Mapping
 
-from core.model.endpoint_reference import EndpointReference, EndpointReferenceKind
+from core.model.endpoint_reference import (
+    EndpointReference,
+    EndpointReferenceKind,
+    is_canonical_bus_attachment_id,
+)
 
 
 class TopologyEndpointReferenceKind(str, Enum):
@@ -68,7 +72,7 @@ class TopologyEndpointReference:
                 raise ValueError("terminal_reference and junction_id must be None for a Bus topology endpoint.")
             attachment_id = self.bus_reference.attachment_id or ""
             if not _is_canonical_attachment_id(attachment_id):
-                raise ValueError("Bus topology endpoint requires a canonical attachment-N ID (N in 0..8).")
+                raise ValueError("Bus topology endpoint requires a canonical non-negative attachment-N ID.")
             return
 
         if self.kind is TopologyEndpointReferenceKind.JUNCTION:
@@ -257,12 +261,8 @@ class TopologyEndpointReference:
 
 
 def _is_canonical_attachment_id(value: str) -> bool:
-    """Accept only the stable attachment slots exposed by the Bus endpoint contract."""
-    return (
-        isinstance(value, str)
-        and value.startswith("attachment-")
-        and value.removeprefix("attachment-") in {str(index) for index in range(9)}
-    )
+    """Accept canonical non-negative Bus attachment identities without a fixed cap."""
+    return is_canonical_bus_attachment_id(value)
 
 
 __all__ = [

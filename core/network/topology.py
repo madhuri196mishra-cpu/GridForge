@@ -38,22 +38,30 @@ class TopologyManager:
         for a in attachments:self._edge(zero,("terminal",a.equipment_id+"::"+a.terminal_role),("bus",a.bus_id))
 
         # Resolve the complete topology-endpoint graph before projecting it
-        # onto electrical terminals. Junctions remain graph nodes throughout
-        # traversal and never become Buses or fabricated EndpointReferences.
+        # onto electrical Buses. Include Bus endpoints themselves: a direct
+        # Bus-attachment-to-Bus-attachment Simple Wire component contains no
+        # equipment terminal, but it is still an authoritative topology edge.
+        # Junctions remain graph nodes throughout traversal and never become
+        # Buses or fabricated EndpointReferences.
         for component in resolved_connectivity.components():
-            terminals=tuple(reference for reference in component if reference.is_terminal)
-            if not terminals:
-                continue
-            buses=tuple(sorted({
-                str(resolved.attached_bus_id)
-                for reference in terminals
-                for resolved in (boundary.resolve(reference.terminal_reference),)
-                if resolved.attached_bus_id is not None
-                and str(resolved.attached_bus_id) in active_bus_ids
-            }))
-            for i,bus_a in enumerate(buses):
-                for bus_b in buses[i+1:]:
-                    self._edge(zero,("bus",bus_a),("bus",bus_b))
+            buses = set()
+            for reference in component:
+                if reference.is_bus:
+                    bus_id = str(reference.bus_reference.object_id)
+                    if bus_id in active_bus_ids:
+                        buses.add(bus_id)
+                elif reference.is_terminal:
+                    resolved = boundary.resolve(reference.terminal_reference)
+                    if (
+                        resolved.attached_bus_id is not None
+                        and str(resolved.attached_bus_id) in active_bus_ids
+                    ):
+                        buses.add(str(resolved.attached_bus_id))
+
+            ordered_buses = tuple(sorted(buses))
+            for i, bus_a in enumerate(ordered_buses):
+                for bus_b in ordered_buses[i + 1:]:
+                    self._edge(zero, ("bus", bus_a), ("bus", bus_b))
 
         # Switching boundaries remain electrical boundaries and are handled
         # independently of Simple Wire/Junction graph traversal.

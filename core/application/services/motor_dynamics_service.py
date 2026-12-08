@@ -8,9 +8,10 @@ recorded in DraftNetwork and pass through the existing Application transaction.
 from __future__ import annotations
 
 from math import isfinite
-import re
 from typing import Any, Mapping
 from uuid import uuid4
+
+from core.model.endpoint_reference import is_canonical_bus_attachment_id
 
 from core.application.draft.network import DraftConnection, DraftEndpointReference, DraftEquipment
 from core.application.results import ApplicationResult
@@ -118,10 +119,9 @@ class MotorDraftService:
         motor_id = identifiers["motor_id"]
         bus_id = identifiers["bus_id"]
         attachment_id = identifiers["attachment_id"]
-        if not re.fullmatch(r"attachment-(?:[0-8])", attachment_id):
+        if not is_canonical_bus_attachment_id(attachment_id):
             raise ValueError(
-                "attachment_id must use canonical 'attachment-N' form "
-                "with an index in the supported range 0..8."
+                "attachment_id must use canonical non-negative 'attachment-N' form."
             )
         motor = draft.require_equipment(motor_id)
         if motor.equipment_type != "motor":

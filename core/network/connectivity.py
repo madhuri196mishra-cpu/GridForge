@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from core.model import EndpointReference
+from core.model.endpoint_reference import is_canonical_bus_attachment_id
 from .electrical_boundary import EndpointCompatibility
 from .topology_endpoint_reference import (
     TopologyEndpointReference,
@@ -134,10 +135,10 @@ def _validate_topology_endpoint_shape(
         bus_reference = reference.bus_reference
         if not isinstance(bus_reference, EndpointReference) or not bus_reference.is_bus:
             raise ConnectivityError("Bus topology endpoint requires a Bus EndpointReference.")
-        if not bus_reference.attachment_id or not bus_reference.attachment_id.startswith("attachment-"):
-            raise ConnectivityError("Bus topology endpoint requires a canonical attachment ID.")
-        if bus_reference.attachment_id.removeprefix("attachment-") not in {str(index) for index in range(9)}:
-            raise ConnectivityError("Bus topology attachment index must be in the supported range 0..8.")
+        if not is_canonical_bus_attachment_id(bus_reference.attachment_id):
+            raise ConnectivityError(
+                "Bus topology endpoint requires a canonical non-negative attachment-N ID."
+            )
         return
     if reference.kind is TopologyEndpointReferenceKind.JUNCTION:
         if not isinstance(reference.junction_id, str) or not reference.junction_id.strip():
@@ -236,16 +237,21 @@ class ConnectivityStore:
         ):
             raise ConnectivityError("Duplicate Simple Wire relationship.")
 
-        # Terminal and Bus-attachment endpoints each represent one connection
-        # slot; junctions intentionally permit multiple incident wires.
+        # Equipment terminals are single-connection endpoints. A Bus
+        # attachment, however, is a point on a continuous common conductor:
+        # multiple independent branches (including Bus-to-Bus ties) may meet
+        # at that same attachment. Treating it as a single-use terminal made
+        # the first Bus-to-Bus wire consume the only usable connection at that
+        # physical point and prevented additional Bus links.
+        #
+        # Keep terminal exclusivity unchanged; Bus attachment incidence is
+        # intentionally multi-valued in _endpoint_index, just like a junction.
         for endpoint in (endpoint_a, endpoint_b):
-            if (endpoint.is_terminal or endpoint.is_bus) and self.connections_for_endpoint(endpoint):
-                label = (
-                    f"Terminal {endpoint.terminal_reference}"
-                    if endpoint.is_terminal
-                    else f"Bus attachment {endpoint.bus_reference.object_id}:{endpoint.bus_reference.attachment_id}"
+            if endpoint.is_terminal and self.connections_for_endpoint(endpoint):
+                label = f"Terminal {endpoint.terminal_reference}"
+                raise ConnectivityError(
+                    f"{label} already participates in a Simple Wire relationship."
                 )
-                raise ConnectivityError(f"{label} already participates in a Simple Wire relationship.")
 
         # All validation/index preconditions have succeeded before mutation.
         self._connections[connection.connection_id] = connection

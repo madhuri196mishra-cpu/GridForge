@@ -29,12 +29,15 @@ class CreateSimpleWireConnectionCommand(ReversibleCommand):
         endpoint_b: EndpointReference | TopologyEndpointReference,
         connection_id: str | None = None,
         presentation_route: dict | None = None,
+        presentation_layer_id: str = "default",
         command_id: UUID | None = None,
         correlation_id: UUID | None = None,
         causation_id: UUID | None = None,
     ) -> None:
         endpoint_a = _topology_endpoint(endpoint_a)
         endpoint_b = _topology_endpoint(endpoint_b)
+        if not isinstance(presentation_layer_id, str) or not presentation_layer_id.strip():
+            raise ValueError("presentation_layer_id must be a non-empty string.")
         resolved_connection_id = connection_id or f"SWC-{uuid4().hex}"
         super().__init__(
             command_type=CREATE_SIMPLE_WIRE,
@@ -43,6 +46,7 @@ class CreateSimpleWireConnectionCommand(ReversibleCommand):
                 "endpoint_a": endpoint_a,
                 "endpoint_b": endpoint_b,
                 "presentation_route": None if presentation_route is None else dict(presentation_route),
+                "presentation_layer_id": presentation_layer_id.strip(),
             },
             command_id=command_id or uuid4(),
             correlation_id=correlation_id,
@@ -59,6 +63,7 @@ class CreateSimpleWireConnectionCommand(ReversibleCommand):
             endpoint_a=self.payload["endpoint_a"],
             endpoint_b=self.payload["endpoint_b"],
             presentation_route=self.payload.get("presentation_route"),
+            presentation_layer_id=self.payload.get("presentation_layer_id", "default"),
             correlation_id=self.correlation_id,
             causation_id=self.command_id,
         )
@@ -74,6 +79,7 @@ class RemoveSimpleWireConnectionCommand(ReversibleCommand):
         endpoint_a: EndpointReference | TopologyEndpointReference | None = None,
         endpoint_b: EndpointReference | TopologyEndpointReference | None = None,
         presentation_route: dict | None = None,
+        presentation_layer_id: str = "default",
         command_id: UUID | None = None,
         correlation_id: UUID | None = None,
         causation_id: UUID | None = None,
@@ -84,6 +90,8 @@ class RemoveSimpleWireConnectionCommand(ReversibleCommand):
             endpoint_a = _topology_endpoint(endpoint_a)
         if endpoint_b is not None:
             endpoint_b = _topology_endpoint(endpoint_b)
+        if not isinstance(presentation_layer_id, str) or not presentation_layer_id.strip():
+            raise ValueError("presentation_layer_id must be a non-empty string.")
         super().__init__(
             command_type=REMOVE_SIMPLE_WIRE,
             payload={
@@ -91,6 +99,7 @@ class RemoveSimpleWireConnectionCommand(ReversibleCommand):
                 "endpoint_a": endpoint_a,
                 "endpoint_b": endpoint_b,
                 "presentation_route": None if presentation_route is None else dict(presentation_route),
+                "presentation_layer_id": presentation_layer_id.strip(),
             },
             command_id=command_id or uuid4(),
             correlation_id=correlation_id,
@@ -113,6 +122,7 @@ class RemoveSimpleWireConnectionCommand(ReversibleCommand):
             endpoint_a=endpoint_a,
             endpoint_b=endpoint_b,
             presentation_route=self.payload.get("presentation_route"),
+            presentation_layer_id=self.payload.get("presentation_layer_id", "default"),
             correlation_id=self.correlation_id,
             causation_id=self.command_id,
         )

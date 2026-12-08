@@ -242,6 +242,7 @@ class TransientEventState:
             bus_ids=self.snapshot.bus_ids,
             branches=self.snapshot.branches,
             transformers=self.snapshot.transformers,
+            transformer_applicability=self.snapshot.transformer_applicability,
             shunts=self.snapshot.shunts,
             breaker_states=dict(self.breaker_states),
             switch_available_states=self.snapshot.switch_available_states,

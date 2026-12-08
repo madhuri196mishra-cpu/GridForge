@@ -16,6 +16,7 @@ from ..command import Command
 from ..errors import ValidationError
 from ..results import ApplicationResult
 from ..transaction import Transaction
+from .sld_endpoint_geometry import transform_local_anchor, transform_presentation_anchor
 from ui.sld.sld_model import SLDEndpoint, SLDPresentationLayer
 
 
@@ -61,10 +62,12 @@ class SLDService:
         *,
         application: Any = None,
         symbol_presentation_factory: Callable[[str], Mapping[str, Any]] | None = None,
+        endpoint_anchor_resolver: Callable[[Any, Any], tuple[float, float]] | None = None,
     ) -> None:
         self._document = None
         self._application = application
         self._symbol_presentation_factory = symbol_presentation_factory
+        self._endpoint_anchor_resolver = endpoint_anchor_resolver
         if application is not None:
             self.attach_application(application)
         self.bind_document(document)
@@ -1456,6 +1459,147 @@ class SLDService:
 
         return (px, py)
 
+    def _validate_endpoint_geometry_snapshot(
+        self,
+        *,
+        connection_id: str,
+        presentation_id: str,
+        route_geometry: Mapping[str, Any],
+        source_node: Any,
+        target_node: Any,
+        source_endpoint: Any,
+        target_endpoint: Any,
+    ) -> None:
+        """Reject a captured wire whose live terminal anchors have moved."""
+        try:
+            current_source = self._endpoint_anchor_resolver(source_node, source_endpoint)
+            current_target = self._endpoint_anchor_resolver(target_node, target_endpoint)
+            captured_source = self._insertion_geometry_point(
+                route_geometry.get("source"), field="route_geometry.source"
+            )
+            captured_target = self._insertion_geometry_point(
+                route_geometry.get("target"), field="route_geometry.target"
+            )
+            resolved_source = self._insertion_geometry_point(
+                current_source, field="current_source_anchor"
+            )
+            resolved_target = self._insertion_geometry_point(
+                current_target, field="current_target_anchor"
+            )
+        except (AttributeError, KeyError, TypeError, ValueError, IndexError, OverflowError) as exc:
+            raise ValidationError(
+                code="INSERTION_ENDPOINT_GEOMETRY_STALE",
+                message="Current SLD endpoint geometry could not be resolved; select the wire again.",
+                details={
+                    "connection_id": str(connection_id),
+                    "presentation_id": str(presentation_id),
+                    "reason": "current_endpoint_anchor_unavailable",
+                },
+            ) from exc
+
+        tolerance = 1e-6
+        if any(
+            not math.isclose(captured, current, rel_tol=0.0, abs_tol=tolerance)
+            for captured, current in zip(
+                (*captured_source, *captured_target),
+                (*resolved_source, *resolved_target),
+            )
+        ):
+            raise ValidationError(
+                code="INSERTION_ENDPOINT_GEOMETRY_STALE",
+                message=(
+                    "An SLD endpoint moved or changed transform after the insertion target "
+                    "was captured; resolve the wire again before inserting equipment."
+                ),
+                details={
+                    "connection_id": str(connection_id),
+                    "presentation_id": str(presentation_id),
+                    "captured_source": captured_source,
+                    "current_source": resolved_source,
+                    "captured_target": captured_target,
+                    "current_target": resolved_target,
+                },
+            )
+
+    @classmethod
+    def _validate_insertion_route_snapshot(
+        cls,
+        *,
+        connection_id: str,
+        presentation_id: str,
+        route_geometry: Mapping[str, Any],
+        route: Mapping[str, Any],
+    ) -> None:
+        """Reject insertion snapshots whose authored route bends have changed."""
+        raw_snapshot_points = route_geometry.get("points")
+        raw_current_points = route.get("points")
+        if not isinstance(raw_snapshot_points, (tuple, list)) or not isinstance(
+            raw_current_points, (tuple, list)
+        ):
+            raise ValidationError(
+                code="INSERTION_ROUTE_GEOMETRY_STALE",
+                message="Insertion route snapshot cannot be reconciled with the persisted SLD route.",
+                details={
+                    "connection_id": str(connection_id),
+                    "presentation_id": str(presentation_id),
+                    "reason": "route_points_unavailable",
+                },
+            )
+        try:
+            snapshot_points = tuple(
+                cls._insertion_geometry_point(
+                    point, field=f"route_geometry.points[{index}]"
+                )
+                for index, point in enumerate(raw_snapshot_points)
+            )
+            current_points = tuple(
+                cls._insertion_geometry_point(
+                    point, field=f"persisted_route.points[{index}]"
+                )
+                for index, point in enumerate(raw_current_points)
+            )
+        except (TypeError, ValueError, IndexError, OverflowError) as exc:
+            raise ValidationError(
+                code="INSERTION_ROUTE_GEOMETRY_STALE",
+                message="Insertion route snapshot contains invalid or unreconcilable bend geometry.",
+                details={
+                    "connection_id": str(connection_id),
+                    "presentation_id": str(presentation_id),
+                    "reason": "invalid_route_points",
+                },
+            ) from exc
+
+        if snapshot_points != current_points:
+            raise ValidationError(
+                code="INSERTION_ROUTE_GEOMETRY_STALE",
+                message=(
+                    "The SLD route changed after the insertion target was captured; "
+                    "resolve the wire again before inserting equipment."
+                ),
+                details={
+                    "connection_id": str(connection_id),
+                    "presentation_id": str(presentation_id),
+                    "reason": "route_points_changed",
+                    "snapshot_point_count": len(snapshot_points),
+                    "current_point_count": len(current_points),
+                },
+            )
+
+        snapshot_ownership = route_geometry.get("route_ownership")
+        current_ownership = route.get("ownership")
+        if snapshot_ownership != current_ownership:
+            raise ValidationError(
+                code="INSERTION_ROUTE_GEOMETRY_STALE",
+                message="The SLD route ownership changed after the insertion target was captured.",
+                details={
+                    "connection_id": str(connection_id),
+                    "presentation_id": str(presentation_id),
+                    "reason": "route_ownership_changed",
+                    "snapshot_ownership": snapshot_ownership,
+                    "current_ownership": current_ownership,
+                },
+            )
+
     def reconcile_insertion(
         self,
         *,
@@ -1570,10 +1714,30 @@ class SLDService:
                 details={"connection_id": str(connection_id), "presentation_id": str(old_id)},
             )
 
+        self._validate_insertion_route_snapshot(
+            connection_id=str(connection_id),
+            presentation_id=str(old_id),
+            route_geometry=route_geometry,
+            route=route,
+        )
+
         node_snapshot = existing_node.to_dict() if existing_node is not None else None
         previous_document_modified = bool(getattr(self.document, "modified", False))
         source_node = self.document.model.get_node(old_connection.source_node_id)
         target_node = self.document.model.get_node(old_connection.target_node_id)
+        # Endpoint geometry validation is mandatory for inline insertion.
+        # A missing resolver must fail closed in _validate_endpoint_geometry_snapshot;
+        # it must never silently disable the stale-anchor guard in an alternate
+        # Application composition or test harness.
+        self._validate_endpoint_geometry_snapshot(
+            connection_id=str(connection_id),
+            presentation_id=str(old_id),
+            route_geometry=route_geometry,
+            source_node=source_node,
+            target_node=target_node,
+            source_endpoint=old_connection.source_endpoint,
+            target_endpoint=old_connection.target_endpoint,
+        )
         position = self._validate_insertion_geometry(
             connection_id=connection_id,
             old_connection=old_connection,
@@ -1609,19 +1773,37 @@ class SLDService:
         input_role = str(input_endpoint.get("terminal_role") or "")
         output_role = str(output_endpoint.get("terminal_role") or "")
 
-        def rotated_anchor(role: str) -> tuple[float, float]:
+        # The terminal anchors and the rendered symbol must share one
+        # persisted transform. Preserve an existing symbol's scale/mirroring,
+        # apply the insertion's explicit orientation, and materialize the
+        # canonical default presentation for newly inserted equipment.
+        if existing_node is not None and existing_node.presentation is not None:
+            presentation = existing_node.presentation.to_dict()
+        else:
+            presentation = None
+        if presentation is None and self._symbol_presentation_factory is not None:
+            presentation = dict(self._symbol_presentation_factory(equipment_type))
+        elif presentation is not None:
+            presentation = dict(presentation)
+        if presentation is not None:
+            presentation["rotation"] = float(orientation)
+        elif float(orientation) != 0.0:
+            raise ValidationError(
+                code="INSERTION_SYMBOL_PRESENTATION_UNAVAILABLE",
+                message="A persisted symbol presentation is required to apply non-zero insertion orientation.",
+                details={"equipment_id": str(equipment_id), "orientation": float(orientation)},
+            )
+
+        def transformed_anchor(role: str) -> tuple[float, float]:
             local = anchors.get(role)
             if local is None:
                 return position
-            lx, ly = float(local[0]), float(local[1])
-            radians = math.radians(float(orientation))
-            return (
-                position[0] + lx * math.cos(radians) - ly * math.sin(radians),
-                position[1] + lx * math.sin(radians) + ly * math.cos(radians),
-            )
+            if presentation is None:
+                return transform_local_anchor(position, local, rotation_deg=float(orientation))
+            return transform_presentation_anchor(position, local, presentation)
 
-        input_anchor = rotated_anchor(input_role)
-        output_anchor = rotated_anchor(output_role)
+        input_anchor = transformed_anchor(input_role)
+        output_anchor = transformed_anchor(output_role)
         first_polyline = [*polyline[: segment_index + 1], position, input_anchor]
         second_polyline = [output_anchor, position, *polyline[segment_index + 1 :]]
 
@@ -1715,10 +1897,6 @@ class SLDService:
                 "rotation": float(orientation),
                 "insertion_parent_connection_id": connection_id,
             }
-        presentation = None
-        if existing_node is None and self._symbol_presentation_factory is not None:
-            presentation = self._symbol_presentation_factory(equipment_type)
-
         # Capture exact identities as each object is successfully inserted.
         # The inverse is registered before mutation, so signature checks are
         # limited to the narrow window where construction may have inserted an
@@ -1839,6 +2017,8 @@ class SLDService:
             created_node_ref.append(self.document.model.get_node(node_id))
         else:
             existing_node.set_position(position[0], position[1])
+            if presentation is not None:
+                existing_node.set_presentation(presentation)
             existing_node.properties.update(node_properties)
         self.document.model.create_connection(
             connection_id=first_id,
@@ -1848,6 +2028,7 @@ class SLDService:
             target_endpoint=input_presentation_endpoint,
             route=route_for(first_polyline),
             properties=dict(properties, core_connection_id=first_core_id),
+            layer_id=old_connection.layer_id,
         )
         created_connection_refs[first_id] = self.document.model.get_connection(first_id)
         self.document.model.create_connection(
@@ -1858,6 +2039,7 @@ class SLDService:
             target_endpoint=old_connection.target_endpoint.to_dict() if old_connection.target_endpoint is not None else None,
             route=route_for(second_polyline),
             properties=dict(properties, core_connection_id=second_core_id),
+            layer_id=old_connection.layer_id,
         )
         created_connection_refs[second_id] = self.document.model.get_connection(second_id)
         self.document.mark_modified()

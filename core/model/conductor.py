@@ -79,6 +79,81 @@ def _validate_positive_definite_resistance(matrix: tuple[tuple[complex, ...], ..
                 lower[row][column] = value / lower[column][column]
 
 
+
+@dataclass(frozen=True, slots=True)
+class ConductorThermalParameters:
+    """Declared per-metre conductor thermal data; no material defaults are inferred."""
+    resistance_20c_ohm_per_km: float
+    resistance_temp_coefficient_per_c: float
+    thermal_capacity_j_per_m_c: float
+    outside_diameter_m: float
+    emissivity: float
+    solar_absorptivity: float
+    initial_temperature_c: float
+
+    def __post_init__(self) -> None:
+        for name in ("resistance_20c_ohm_per_km", "thermal_capacity_j_per_m_c", "outside_diameter_m"):
+            object.__setattr__(self, name, _finite_positive(getattr(self, name), name))
+        for name in ("resistance_temp_coefficient_per_c", "emissivity", "solar_absorptivity", "initial_temperature_c"):
+            value = float(getattr(self, name))
+            if not math.isfinite(value):
+                raise ValueError(f"{name} must be finite.")
+            object.__setattr__(self, name, value)
+        if self.resistance_temp_coefficient_per_c < 0 or not 0 <= self.emissivity <= 1 or not 0 <= self.solar_absorptivity <= 1:
+            raise ValueError("Temperature coefficient must be non-negative; emissivity and absorptivity must lie in [0, 1].")
+        if self.initial_temperature_c <= -273.15:
+            raise ValueError("Initial conductor temperature must exceed absolute zero.")
+
+
+@dataclass(frozen=True, slots=True)
+class ConductorThermalEnvironment:
+    """Explicit constant ambient boundary conditions for a transient run."""
+    ambient_temperature_c: float
+    convective_heat_transfer_w_m2_c: float
+    solar_irradiance_w_m2: float
+
+    def __post_init__(self) -> None:
+        a, h, g = float(self.ambient_temperature_c), float(self.convective_heat_transfer_w_m2_c), float(self.solar_irradiance_w_m2)
+        if not math.isfinite(a) or a <= -273.15 or not math.isfinite(h) or h < 0 or not math.isfinite(g) or g < 0:
+            raise ValueError("Thermal environment requires physical ambient temperature and non-negative finite convection/solar inputs.")
+        object.__setattr__(self, "ambient_temperature_c", a)
+        object.__setattr__(self, "convective_heat_transfer_w_m2_c", h)
+        object.__setattr__(self, "solar_irradiance_w_m2", g)
+
+
+class ConductorThermalModel:
+    """Lumped per-metre heat balance: Joule + solar - convection - radiation."""
+    STEFAN_BOLTZMANN_W_M2_K4 = 5.670374419e-8
+
+    @classmethod
+    def advance_temperature(cls, parameters: ConductorThermalParameters, environment: ConductorThermalEnvironment, temperature_c: float, current_rms_a: float, duration_s: float) -> float:
+        if not isinstance(parameters, ConductorThermalParameters) or not isinstance(environment, ConductorThermalEnvironment):
+            raise TypeError("Thermal integration requires explicit conductor parameters and environment.")
+        t, current, duration = float(temperature_c), float(current_rms_a), float(duration_s)
+        if not all(math.isfinite(v) for v in (t, current, duration)) or current < 0 or duration < 0 or t <= -273.15:
+            raise ValueError("Thermal state, current and duration must be finite and physical.")
+        d, perimeter = parameters.outside_diameter_m, math.pi * parameters.outside_diameter_m
+        ambient_k = environment.ambient_temperature_c + 273.15
+        solar = parameters.solar_absorptivity * environment.solar_irradiance_w_m2 * d
+        r20, capacity, alpha = parameters.resistance_20c_ohm_per_km / 1000.0, parameters.thermal_capacity_j_per_m_c, parameters.resistance_temp_coefficient_per_c
+        h, eps, remaining = environment.convective_heat_transfer_w_m2_c, parameters.emissivity, duration
+        while remaining > 1e-12:
+            kelvin = t + 273.15
+            factor = 1.0 + alpha * (t - 20.0)
+            if factor <= 0:
+                raise ValueError("Temperature-adjusted conductor resistance became non-positive.")
+            joule = current * current * r20 * factor
+            convection = h * perimeter * (t - environment.ambient_temperature_c)
+            radiation = eps * cls.STEFAN_BOLTZMANN_W_M2_K4 * perimeter * (kelvin**4 - ambient_k**4)
+            net = joule + solar - convection - radiation
+            slope = h * perimeter + 4 * eps * cls.STEFAN_BOLTZMANN_W_M2_K4 * perimeter * kelvin**3 + current * current * r20 * alpha
+            step = min(remaining, 0.25, 0.2 * capacity / max(slope, 1e-12))
+            t += net * step / capacity
+            if not math.isfinite(t) or t <= -273.15:
+                raise ValueError("Thermal integration produced a non-physical conductor temperature.")
+            remaining -= step
+        return t
+
 @dataclass(frozen=True, slots=True)
 class PhysicalConductor:
     """Stable identity and declared construction of one physical conductor.
@@ -94,6 +169,7 @@ class PhysicalConductor:
     material: ConductorMaterial | str | None = None
     cross_section_mm2: float | None = None
     rated_current_a: float | None = None
+    thermal_parameters: ConductorThermalParameters | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.conductor_id, str) or not self.conductor_id.strip():
@@ -113,6 +189,8 @@ class PhysicalConductor:
             except (TypeError, ValueError) as exc:
                 raise ValueError("Unsupported conductor material.") from exc
             object.__setattr__(self, "material", material)
+        if self.thermal_parameters is not None and not isinstance(self.thermal_parameters, ConductorThermalParameters):
+            raise TypeError("thermal_parameters must be ConductorThermalParameters or None.")
         for name in ("cross_section_mm2", "rated_current_a"):
             value = getattr(self, name)
             if value is not None:
@@ -131,6 +209,15 @@ class PhysicalConductor:
             "material": self.material.value if self.material is not None else None,
             "cross_section_mm2": self.cross_section_mm2,
             "rated_current_a": self.rated_current_a,
+            "thermal_parameters": None if self.thermal_parameters is None else {
+                "resistance_20c_ohm_per_km": self.thermal_parameters.resistance_20c_ohm_per_km,
+                "resistance_temp_coefficient_per_c": self.thermal_parameters.resistance_temp_coefficient_per_c,
+                "thermal_capacity_j_per_m_c": self.thermal_parameters.thermal_capacity_j_per_m_c,
+                "outside_diameter_m": self.thermal_parameters.outside_diameter_m,
+                "emissivity": self.thermal_parameters.emissivity,
+                "solar_absorptivity": self.thermal_parameters.solar_absorptivity,
+                "initial_temperature_c": self.thermal_parameters.initial_temperature_c,
+            },
         }
 
 
@@ -234,4 +321,7 @@ __all__ = [
     "ConductorMaterial",
     "PhysicalConductor",
     "BranchConductorSystem",
+    "ConductorThermalParameters",
+    "ConductorThermalEnvironment",
+    "ConductorThermalModel",
 ]

@@ -654,38 +654,49 @@ class ProtectionStudyHandler:
                     f"input={binding.relay_input_id!r}, binding={binding.binding_id!r}"
                 )
                 try:
-                    if binding.measurement_type.strip().lower() != "current":
-                        raise ValueError(
-                            "Scenario voltage conversion is not implemented; PT/CVT samples are not inferred."
-                        )
                     channel = measurement_service.require(binding.channel_id)
                     instrument = detached_network.get_by_identity(binding.instrument_id)
-                    if binding.instrument_id not in ct_associations:
-                        ct_associations[binding.instrument_id] = association_service.resolve(
-                            execution_context.project_snapshot,
-                            binding.instrument_id,
+                    measurement_type = binding.measurement_type.strip().lower()
+                    if measurement_type == "voltage":
+                        scenario_sample = sample_adapter.convert_voltage_pt_cvt_sample(
+                            scenario_id=scenario.scenario_id,
+                            binding=binding,
+                            result=short_circuit_result,
+                            instrument=instrument,
+                            channel=channel,
+                            network=detached_network,
                         )
-                    element_configuration = configured_elements[binding.protection_element_id]
-                    residual_configuration = element_configuration.residual_current_input
-                    if residual_configuration is not None and residual_configuration.mode == "NEUTRAL_CT":
-                        scenario_sample = sample_adapter.convert_neutral_ct_sample(
-                            scenario_id=scenario.scenario_id, binding=binding, result=short_circuit_result,
-                            instrument=instrument, channel=channel,
-                            ct_association=ct_associations[binding.instrument_id],
-                            construction=residual_configuration.construction,
-                        )
-                    elif residual_configuration is not None and residual_configuration.mode == "CBCT":
-                        scenario_sample = sample_adapter.convert_cbct_window_sample(
-                            scenario_id=scenario.scenario_id, binding=binding, result=short_circuit_result,
-                            instrument=instrument, channel=channel,
-                            ct_association=ct_associations[binding.instrument_id],
-                            construction=residual_configuration.construction,
-                        )
+                    elif measurement_type == "current":
+                        if binding.instrument_id not in ct_associations:
+                            ct_associations[binding.instrument_id] = association_service.resolve(
+                                execution_context.project_snapshot,
+                                binding.instrument_id,
+                            )
+                        element_configuration = configured_elements[binding.protection_element_id]
+                        residual_configuration = element_configuration.residual_current_input
+                        if residual_configuration is not None and residual_configuration.mode == "NEUTRAL_CT":
+                            scenario_sample = sample_adapter.convert_neutral_ct_sample(
+                                scenario_id=scenario.scenario_id, binding=binding, result=short_circuit_result,
+                                instrument=instrument, channel=channel,
+                                ct_association=ct_associations[binding.instrument_id],
+                                construction=residual_configuration.construction,
+                            )
+                        elif residual_configuration is not None and residual_configuration.mode == "CBCT":
+                            scenario_sample = sample_adapter.convert_cbct_window_sample(
+                                scenario_id=scenario.scenario_id, binding=binding, result=short_circuit_result,
+                                instrument=instrument, channel=channel,
+                                ct_association=ct_associations[binding.instrument_id],
+                                construction=residual_configuration.construction,
+                            )
+                        else:
+                            scenario_sample = sample_adapter.convert_terminal_ct_sample(
+                                scenario_id=scenario.scenario_id, binding=binding, result=short_circuit_result,
+                                instrument=instrument, channel=channel,
+                                ct_association=ct_associations[binding.instrument_id],
+                            )
                     else:
-                        scenario_sample = sample_adapter.convert_terminal_ct_sample(
-                            scenario_id=scenario.scenario_id, binding=binding, result=short_circuit_result,
-                            instrument=instrument, channel=channel,
-                            ct_association=ct_associations[binding.instrument_id],
+                        raise ValueError(
+                            f"Unsupported protection scenario measurement type {binding.measurement_type!r}."
                         )
                     scenario_samples.append(scenario_sample)
                 except Exception as exc:

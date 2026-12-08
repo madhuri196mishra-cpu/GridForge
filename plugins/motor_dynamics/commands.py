@@ -10,13 +10,13 @@ draft authoring to authoritative Core topology.
 from __future__ import annotations
 
 from math import isfinite
-import re
 from typing import Any, Mapping
 from uuid import UUID, uuid4
 
 from core.application.command import Command
 from core.application.results import ApplicationResult
 from core.application.transaction import Transaction
+from core.model.endpoint_reference import is_canonical_bus_attachment_id
 
 
 ADD_DRAFT_MOTOR_PLACEMENT = "motor.add_draft_placement"
@@ -84,10 +84,9 @@ class ConnectMotorToBusCommand(Command):
         for name, value in (("motor_id", motor_id), ("bus_id", bus_id), ("attachment_id", attachment_id)):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string")
-        if not re.fullmatch(r"attachment-(?:[0-8])", attachment_id.strip()):
+        if not is_canonical_bus_attachment_id(attachment_id.strip()):
             raise ValueError(
-                "attachment_id must use canonical 'attachment-N' form "
-                "with an index in the supported range 0..8"
+                "attachment_id must use canonical non-negative 'attachment-N' form"
             )
         super().__init__(
             command_type=CONNECT_MOTOR_TO_BUS,

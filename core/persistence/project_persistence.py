@@ -20,12 +20,13 @@ from typing import Any, Mapping, Sequence
 
 from core.analysis.dynamic_model_association import DynamicMachineModelAssociation
 from core.application.project import ProjectContext
-from core.application.drawing_register import DrawingRegisterSnapshot
+from core.application.configuration_review import ConfigurationReviewRecord
 from core.application.revision import ProjectRevision
 from core.application.study import StudyCaseDefinition
 from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
 from core.analysis.short_circuit_configuration import ShortCircuitStudyConfiguration
 from core.analysis.transient_stability import TransientStabilityStudyConfiguration
+from core.model.conductor import ConductorThermalEnvironment
 from core.solver.short_circuit.fault_types import FaultType
 from core.application.control_signal_mapping import ControlSignalMapping
 from core.application.draft import DraftNetwork, DraftNetworkCollection
@@ -35,6 +36,20 @@ from core.protection.project_configuration import ProtectionProjectConfiguration
 from core.application.services.validation_service import ValidationService, ValidationSeverity
 
 from .network_serializer import deserialize_network, serialize_network
+from .instrument_wiring_serializer import (
+    deserialize_instrumentation_wiring,
+    serialize_instrumentation_wiring,
+)
+from .temperature_instrument_serializer import (
+    deserialize_temperature_instruments,
+    serialize_temperature_instruments,
+)
+from .acquisition_profile_serializer import (
+    deserialize_acquisition_profiles,
+    serialize_acquisition_profiles,
+)
+from core.model.temperature_instrument import TemperatureInstrumentInventory
+from core.model.instrument_wiring import InstrumentationWiringInventory
 from .migration import ProjectPersistenceMigration, ProjectMigrationError, SLDMigrationError, validate_canonical_sld
 from .project_package import (
     MANIFEST_NAME,
@@ -66,7 +81,20 @@ class LoadedProject:
     protection_presentation: Mapping[str, Any] | None = None
     control_signal_mapping: ControlSignalMapping | None = None
     study_cases: tuple[StudyCaseDefinition, ...] = ()
-    drawing_register: DrawingRegisterSnapshot | None = None
+    instrumentation_wiring: InstrumentationWiringInventory = InstrumentationWiringInventory()
+    temperature_instruments: TemperatureInstrumentInventory = TemperatureInstrumentInventory()
+    configuration_reviews: tuple[ConfigurationReviewRecord, ...] = ()
+    acquisition_profiles: tuple[Mapping[str, Any], ...] = ()
+
+
+def _reject_duplicate_json_object_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a JSON object while rejecting repeated member names at every depth."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object member {key!r}")
+        result[key] = value
+    return result
 
 
 class ProjectPersistenceError(RuntimeError):
@@ -199,15 +227,37 @@ class ProjectPersistenceService:
         if len({case.study_id for case in study_cases}) != len(study_cases):
             raise ProjectPersistenceError("Persisted Study Cases contain duplicate study identities.")
 
-        drawing_register_data = project.get("drawings")
         try:
-            drawing_register = (
-                DrawingRegisterSnapshot.from_dict(drawing_register_data, project_id=project_id)
-                if drawing_register_data is not None
-                else DrawingRegisterSnapshot(project_id=project_id)
+            instrumentation_wiring = deserialize_instrumentation_wiring(project["instrumentation_wiring"])
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid persisted instrumentation wiring inventory: {exc}") from exc
+        try:
+            temperature_instruments = deserialize_temperature_instruments(project["temperature_instruments"])
+            self._validate_temperature_instrument_channels(temperature_instruments, measurement_definitions)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid persisted temperature instrument inventory: {exc}") from exc
+
+        try:
+            acquisition_profile_data = deserialize_acquisition_profiles(project["acquisition_profiles"])
+            self._validate_acquisition_profile_channels(
+                acquisition_profile_data["profiles"], measurement_definitions
             )
         except (TypeError, ValueError, KeyError) as exc:
-            raise ProjectPersistenceError(f"Invalid persisted Drawing Register: {exc}") from exc
+            raise ProjectPersistenceError(f"Invalid persisted acquisition profiles: {exc}") from exc
+
+        try:
+            configuration_reviews = tuple(
+                ConfigurationReviewRecord.from_dict(item)
+                for item in project.get("configuration_reviews", [])
+            )
+            if any(item.project_id != project_id for item in configuration_reviews):
+                raise ValueError("Configuration review record belongs to a different project.")
+            record_ids = [item.record_id for item in configuration_reviews]
+            element_ids = [item.element_id for item in configuration_reviews]
+            if len(record_ids) != len(set(record_ids)) or len(element_ids) != len(set(element_ids)):
+                raise ValueError("Configuration review register contains duplicate record or element identities.")
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid persisted configuration review register: {exc}") from exc
 
         context = ProjectContext(project_id=project_id, name=name, path=package)
         self._validate_project_state(
@@ -229,7 +279,10 @@ class ProjectPersistenceService:
             draft_network_collection=draft_network_collection,
             protection_presentation=protection_presentation,
             study_cases=study_cases,
-            drawing_register=drawing_register,
+            instrumentation_wiring=instrumentation_wiring,
+            temperature_instruments=temperature_instruments,
+            configuration_reviews=configuration_reviews,
+            acquisition_profiles=tuple(dict(item) for item in acquisition_profile_data["profiles"]),
         )
 
     def save(self, context: ProjectContext, network: Network,
@@ -245,7 +298,10 @@ class ProjectPersistenceService:
              protection_presentation: Mapping[str, Any] | None = None,
              presentation_collection: Mapping[str, Any] | None = None,
              study_cases: Sequence[StudyCaseDefinition] = (),
-             drawing_register: DrawingRegisterSnapshot | None = None) -> None:
+             instrumentation_wiring: InstrumentationWiringInventory | None = None,
+             temperature_instruments: TemperatureInstrumentInventory | None = None,
+             configuration_reviews: Sequence[ConfigurationReviewRecord] = (),
+             acquisition_profiles: Sequence[Mapping[str, Any]] = ()) -> None:
         if path is None:
             path = presentation
             presentation = None
@@ -267,6 +323,16 @@ class ProjectPersistenceService:
                 raise TypeError("draft_network_collection must be DraftNetworkCollection or None.")
             if draft_network_collection.project_id != context.project_id:
                 raise ProjectPersistenceError("DraftNetworkCollection project_id does not match the project.")
+        if not isinstance(configuration_reviews, Sequence) or any(
+            not isinstance(item, ConfigurationReviewRecord) for item in configuration_reviews
+        ):
+            raise TypeError("configuration_reviews must be a sequence of ConfigurationReviewRecord values.")
+        if any(item.project_id != context.project_id for item in configuration_reviews):
+            raise ProjectPersistenceError("configuration_reviews contains a record for a different project.")
+        review_record_ids = [item.record_id for item in configuration_reviews]
+        review_element_ids = [item.element_id for item in configuration_reviews]
+        if len(review_record_ids) != len(set(review_record_ids)) or len(review_element_ids) != len(set(review_element_ids)):
+            raise ProjectPersistenceError("configuration_reviews contains duplicate record or element identities.")
         if presentation is not None and not isinstance(presentation, Mapping):
             raise TypeError("presentation must be a mapping or None.")
         if presentation_collection is not None and not isinstance(presentation_collection, Mapping):
@@ -305,6 +371,14 @@ class ProjectPersistenceService:
             control_configuration.validate()
         if control_signal_mapping is not None and not isinstance(control_signal_mapping, ControlSignalMapping):
             raise TypeError("control_signal_mapping must be ControlSignalMapping or None.")
+        if instrumentation_wiring is not None and not isinstance(instrumentation_wiring, InstrumentationWiringInventory):
+            raise TypeError("instrumentation_wiring must be an InstrumentationWiringInventory or None.")
+        if instrumentation_wiring is None:
+            instrumentation_wiring = InstrumentationWiringInventory()
+        if temperature_instruments is not None and not isinstance(temperature_instruments, TemperatureInstrumentInventory):
+            raise TypeError("temperature_instruments must be a TemperatureInstrumentInventory or None.")
+        if temperature_instruments is None:
+            temperature_instruments = TemperatureInstrumentInventory()
         if not isinstance(study_cases, Sequence) or any(
             not isinstance(item, StudyCaseDefinition) for item in study_cases
         ):
@@ -314,11 +388,14 @@ class ProjectPersistenceService:
         if len({item.study_id for item in study_cases}) != len(study_cases):
             raise ProjectPersistenceError("study_cases contains duplicate study identities.")
 
-        if drawing_register is not None:
-            if not isinstance(drawing_register, DrawingRegisterSnapshot):
-                raise TypeError("drawing_register must be a DrawingRegisterSnapshot or None.")
-            if drawing_register.project_id != context.project_id:
-                raise ProjectPersistenceError("Drawing Register project_id does not match the project.")
+        self._validate_temperature_instrument_channels(temperature_instruments, measurement_definitions)
+        try:
+            acquisition_profile_data = serialize_acquisition_profiles(acquisition_profiles)
+            self._validate_acquisition_profile_channels(
+                acquisition_profile_data["profiles"], measurement_definitions
+            )
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid acquisition profiles: {exc}") from exc
 
         target = normalize_package_path(path)
         parent = target.parent
@@ -394,6 +471,10 @@ class ProjectPersistenceService:
             "dynamic_models": [item.to_dict() for item in dynamic_models],
             "measurement": {"channels": [dict(item) for item in measurement_definitions]},
             "study_cases": [self._serialize_study_case(item) for item in study_cases],
+            "instrumentation_wiring": serialize_instrumentation_wiring(instrumentation_wiring),
+            "temperature_instruments": serialize_temperature_instruments(temperature_instruments),
+            "acquisition_profiles": acquisition_profile_data,
+            "configuration_reviews": [item.to_dict() for item in configuration_reviews],
         }
         if protection_snapshot is not None:
             project["protection"] = protection_snapshot.to_dict()
@@ -404,11 +485,6 @@ class ProjectPersistenceService:
         if control_signal_mapping is not None:
             project["control_signal_mapping"] = control_signal_mapping.to_dict()
         project["draft_networks"] = canonical_draft_collection.to_dict()
-        project["drawings"] = (
-            drawing_register.to_dict()
-            if drawing_register is not None
-            else DrawingRegisterSnapshot(project_id=context.project_id).to_dict()
-        )
 
         manifest = {"format": "GridForgeProject", "package_version": PACKAGE_VERSION}
         temp_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=parent))
@@ -590,6 +666,11 @@ class ProjectPersistenceService:
                 "end_time": configuration.end_time,
                 "dt": configuration.dt,
                 "metadata": cls._json_safe_study_value(configuration.metadata),
+                "thermal_environment": None if configuration.thermal_environment is None else {
+                    "ambient_temperature_c": configuration.thermal_environment.ambient_temperature_c,
+                    "convective_heat_transfer_w_m2_c": configuration.thermal_environment.convective_heat_transfer_w_m2_c,
+                    "solar_irradiance_w_m2": configuration.thermal_environment.solar_irradiance_w_m2,
+                },
                 "power_flow_configuration": (
                     cls._serialize_power_flow_configuration(configuration.power_flow_configuration)
                     if configuration.power_flow_configuration is not None else None
@@ -666,6 +747,7 @@ class ProjectPersistenceService:
                     end_time=payload.get("end_time", 10.0),
                     dt=payload.get("dt", 0.01),
                     metadata=payload.get("metadata", {}),
+                    thermal_environment=(ConductorThermalEnvironment(**payload["thermal_environment"]) if payload.get("thermal_environment") is not None else None),
                     power_flow_configuration=(
                         cls._deserialize_power_flow_configuration(initial_power_flow)
                         if initial_power_flow is not None else None
@@ -743,7 +825,8 @@ class ProjectPersistenceService:
         allowed = {
             "schema", "project", "network", "presentations", "dynamic_models",
             "measurement", "control", "control_signal_mapping", "protection", "protection_presentation",
-            "draft_network", "draft_networks", "study_cases", "drawings",
+            "draft_network", "draft_networks", "study_cases", "instrumentation_wiring", "temperature_instruments",
+            "configuration_reviews", "acquisition_profiles",
         }
         unknown = sorted(set(project) - allowed)
         if unknown:
@@ -751,6 +834,17 @@ class ProjectPersistenceService:
                 "Unknown canonical project fields are rejected to prevent silent data loss: "
                 + ", ".join(str(item) for item in unknown)
             )
+        configuration_reviews = project.get("configuration_reviews")
+        if not isinstance(configuration_reviews, list) or any(not isinstance(item, Mapping) for item in configuration_reviews):
+            raise ProjectPersistenceError("Canonical configuration_reviews must be an array of objects.")
+        for index, item in enumerate(configuration_reviews):
+            try:
+                ConfigurationReviewRecord.from_dict(item)
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ProjectPersistenceError(
+                    f"Invalid canonical configuration review record at index {index}: {exc}"
+                ) from exc
+
         if project.get("schema") != PROJECT_SCHEMA_VERSION:
             raise ProjectPersistenceError(
                 f"Canonical project schema must be {PROJECT_SCHEMA_VERSION}, got {project.get('schema')!r}."
@@ -781,13 +875,6 @@ class ProjectPersistenceService:
         if not isinstance(connectivity.get("phase_domain_nodes"), list) or not isinstance(connectivity.get("phase_domain_connections"), list):
             raise ProjectPersistenceError("Canonical phase-domain conductor graph collections must be arrays.")
 
-        drawing_register = project.get("drawings")
-        if drawing_register is not None:
-            try:
-                DrawingRegisterSnapshot.from_dict(drawing_register, project_id=project_id)
-            except (TypeError, ValueError, KeyError) as exc:
-                raise ProjectPersistenceError(f"Invalid canonical Drawing Register: {exc}") from exc
-
         collection = project.get("presentations")
         if not isinstance(collection, Mapping):
             raise ProjectPersistenceError("Canonical presentations collection is required.")
@@ -807,9 +894,66 @@ class ProjectPersistenceService:
                 raise ProjectPersistenceError(f"Canonical {key} payload must be an object.")
         if "draft_network" in project and "draft_networks" in project:
             raise ProjectPersistenceError("Canonical project cannot contain both draft_network and draft_networks.")
+        wiring = project.get("instrumentation_wiring")
+        if not isinstance(wiring, Mapping):
+            raise ProjectPersistenceError("Canonical instrumentation_wiring payload must be an object.")
+        temperature_instruments = project.get("temperature_instruments")
+        if not isinstance(temperature_instruments, Mapping):
+            raise ProjectPersistenceError("Canonical temperature_instruments payload must be an object.")
+        acquisition_profiles = project.get("acquisition_profiles")
+        if not isinstance(acquisition_profiles, Mapping):
+            raise ProjectPersistenceError("Canonical acquisition_profiles payload must be an object.")
+        try:
+            deserialize_acquisition_profiles(acquisition_profiles)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid canonical acquisition_profiles: {exc}") from exc
         study_cases = project.get("study_cases", [])
         if not isinstance(study_cases, list) or any(not isinstance(item, Mapping) for item in study_cases):
             raise ProjectPersistenceError("Canonical study_cases must be an array of objects.")
+
+
+    @staticmethod
+    def _validate_acquisition_profile_channels(
+        profiles: Sequence[Mapping[str, Any]],
+        measurement_definitions: Sequence[Mapping[str, Any]],
+    ) -> None:
+        """Reject profile references to channels outside this project."""
+        channel_ids = {
+            str(item.get("channel_id", item.get("id", ""))).strip()
+            for item in measurement_definitions
+        }
+        channel_ids.discard("")
+        for profile in profiles:
+            channel_id = profile["channel_id"]
+            if channel_id not in channel_ids:
+                raise ProjectPersistenceError(
+                    f"Acquisition profile '{profile['profile_id']}' references missing "
+                    f"MeasurementChannel '{channel_id}'."
+                )
+
+    @staticmethod
+    def _validate_temperature_instrument_channels(
+        inventory: TemperatureInstrumentInventory,
+        measurement_definitions: Sequence[Mapping[str, Any]],
+    ) -> None:
+        """Ensure declared temperature MeasurementChannel IDs exist in this project."""
+        channel_ids = {
+            str(item.get("channel_id", item.get("id", ""))).strip()
+            for item in measurement_definitions
+        }
+        channel_ids.discard("")
+        for instrument in inventory.instruments:
+            channel_id = instrument.measurement_channel_id
+            if channel_id is not None and channel_id not in channel_ids:
+                raise ProjectPersistenceError(
+                    f"Temperature instrument '{instrument.id}' references missing MeasurementChannel '{channel_id}'."
+                )
+        for interface in inventory.interfaces:
+            channel_id = interface.measurement_channel_id
+            if channel_id is not None and channel_id not in channel_ids:
+                raise ProjectPersistenceError(
+                    f"Temperature interface '{interface.id}' references missing MeasurementChannel '{channel_id}'."
+                )
 
     @staticmethod
     def _validate_project_state(context: ProjectContext, network: Network, presentation: Mapping[str, Any] | None, presentation_collection: Mapping[str, Any] | None, dynamic_models: Sequence[DynamicMachineModelAssociation], protection_configuration: ProtectionProjectConfiguration | None, control_configuration: ControlConfiguration | None = None, measurement_definitions: Sequence[Mapping[str, Any]] = ()) -> None:
@@ -952,8 +1096,15 @@ class ProjectPersistenceService:
     def _read_json(path: Path) -> dict[str, Any]:
         if not path.is_file(): raise ProjectPersistenceError(f"Required project file is missing: {path.name}")
         try:
-            with path.open("r", encoding="utf-8") as handle: value = json.load(handle)
-        except (OSError, json.JSONDecodeError) as exc: raise ProjectPersistenceError(f"Unable to read {path.name}: {exc}") from exc
+            with path.open("r", encoding="utf-8") as handle:
+                value = json.load(
+                    handle,
+                    object_pairs_hook=_reject_duplicate_json_object_members,
+                )
+        except (OSError, ValueError) as exc:
+            raise ProjectPersistenceError(
+                f"Unable to read {path.name}: {exc}"
+            ) from exc
         if not isinstance(value, dict): raise ProjectPersistenceError(f"{path.name} must contain a JSON object.")
         return value
 

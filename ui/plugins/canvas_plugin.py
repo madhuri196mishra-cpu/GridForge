@@ -22,7 +22,7 @@ Author:
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Callable, Optional
 
 from ui.core.qt import QGraphicsScene, QWidget
 
@@ -51,6 +51,26 @@ class CanvasPlugin:
         self._sld_canvas_snapshot: Optional[SLDCanvasSnapshot | CompositeSLDCanvasSnapshot] = None
         self._workspace_surface: Optional[QWidget] = None
         self._sld_canvas_render_system: Optional[SLDCanvasRenderSystem] = None
+        self._application_refresh_metrics_provider: Callable[[], dict[str, object]] | None = None
+        self._ui_event_delivery_metrics_provider: Callable[[], dict[str, object]] | None = None
+
+    def bind_application_refresh_metrics_provider(
+        self,
+        provider: Callable[[], dict[str, object]] | None,
+    ) -> None:
+        """Bind the UI-owned event-to-canvas refresh metrics read model."""
+        if provider is not None and not callable(provider):
+            raise TypeError("provider must be callable or None.")
+        self._application_refresh_metrics_provider = provider
+
+    def bind_ui_event_delivery_metrics_provider(
+        self,
+        provider: Callable[[], dict[str, object]] | None,
+    ) -> None:
+        """Bind the UIUpdateBoundary's read-only event delivery metrics."""
+        if provider is not None and not callable(provider):
+            raise TypeError("provider must be callable or None.")
+        self._ui_event_delivery_metrics_provider = provider
 
     @property
     def context(self) -> Optional[PluginContext]:
@@ -192,7 +212,16 @@ class CanvasPlugin:
             present = getattr(surface, "present_composite_document", None)
             if not callable(present):
                 raise RuntimeError("Canonical SLDCanvasSurface cannot present a composite SLD document.")
-            snapshot = present(document, draft_snapshot)
+            sld_controller = getattr(self._composition, "sld_controller", None)
+            wiring_projection = None
+            wiring_reader = getattr(sld_controller, "read_instrumentation_wiring_projection", None)
+            if callable(wiring_reader):
+                wiring_projection = wiring_reader()
+            snapshot = present(
+                document,
+                draft_snapshot,
+                instrumentation_wiring=wiring_projection,
+            )
         self._sld_canvas_snapshot = snapshot
         return snapshot
 
@@ -219,6 +248,49 @@ class CanvasPlugin:
         if self._sld_canvas_render_system is None:
             return ()
         return self._sld_canvas_render_system.render_diagnostics
+
+    @property
+    def sld_performance_metrics(self) -> dict[str, dict[str, object]]:
+        """Expose the latest projection and renderer timings for SLD profiling.
+
+        The values are snapshots of the most recent completed operations. This
+        accessor performs no projection, scene mutation, or timing work itself.
+        """
+        composition = self._composition
+        projection = getattr(composition, "sld_canvas_projection", None)
+        renderer = self._sld_canvas_render_system
+        view = getattr(composition, "view", None)
+        snap_system = getattr(composition, "snap_system", None)
+        return {
+            "projection": (
+                projection.last_project_metrics
+                if isinstance(projection, SLDCanvasProjection)
+                else {}
+            ),
+            "renderer": (
+                renderer.last_sync_metrics
+                if isinstance(renderer, SLDCanvasRenderSystem)
+                else {}
+            ),
+            "snap": (
+                snap_system.last_snap_metrics
+                if snap_system is not None
+                else {}
+            ),
+            # last_view_metrics is a property, not a method. Read its
+            # defensive snapshot directly; callable() hid every viewport sample.
+            "viewport": getattr(view, "last_view_metrics", {}) if view is not None else {},
+            "application_refresh": (
+                self._application_refresh_metrics_provider()
+                if self._application_refresh_metrics_provider is not None
+                else {}
+            ),
+            "ui_event_delivery": (
+                self._ui_event_delivery_metrics_provider()
+                if self._ui_event_delivery_metrics_provider is not None
+                else {}
+            ),
+        }
 
     @property
     def widget(self) -> Optional[QWidget]:

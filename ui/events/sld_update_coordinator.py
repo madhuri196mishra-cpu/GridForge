@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 import hashlib
 import json
+from time import perf_counter
 from typing import Any
 
 from core.application.application import Application
@@ -25,6 +26,8 @@ from core.application.events import (
     ProjectLoaded,
     ProjectClosed,
     ProtectionChanged,
+    MeasurementChannelChanged,
+    InstrumentationWiringChanged,
     SLDPresentationChanged,
     TopologyChanged,
     DraftChanged,
@@ -49,6 +52,8 @@ class SLDUpdateCoordinator:
         NetworkChanged,
         NetworkCommitted,
         ProtectionChanged,
+        MeasurementChannelChanged,
+        InstrumentationWiringChanged,
         SLDPresentationChanged,
         DraftChanged,
         ProjectLoaded,
@@ -99,6 +104,7 @@ class SLDUpdateCoordinator:
         self._document: SLDDocument | None = None
         self._disposed = False
         self._last_reconciliation_error: Exception | None = None
+        self._last_refresh_metrics: dict[str, object] = {}
 
     @property
     def document(self) -> SLDDocument | None:
@@ -117,6 +123,14 @@ class SLDUpdateCoordinator:
         if not isinstance(document, SLDDocument):
             raise TypeError("document must be an SLDDocument")
         self._document = document
+        if self._draft_projection is not None:
+            if self._documents_provider is not None:
+                self._draft_projection.retain_documents(
+                    item.document_id
+                    for item in self._documents_provider()
+                    if isinstance(item, SLDDocument)
+                )
+            self._draft_projection.activate_document(document.document_id)
 
     def detach_document(self) -> None:
         """Drop the cached presentation reference during project close."""
@@ -298,7 +312,26 @@ class SLDUpdateCoordinator:
         self._last_reconciliation_error = None
         self._refresh_canvas()
 
+    @property
+    def last_refresh_metrics(self) -> dict[str, object]:
+        """Return a copy of the latest event-to-canvas reconciliation timings."""
+        return dict(self._last_refresh_metrics)
+
     def refresh(self, event: ApplicationEvent) -> None:
+        """Measure one event-to-canvas reconciliation without changing event order."""
+        started = perf_counter()
+        succeeded = False
+        try:
+            self._refresh_event(event)
+            succeeded = True
+        finally:
+            self._last_refresh_metrics = {
+                "event_type": type(event).__name__,
+                "duration_seconds": max(0.0, perf_counter() - started),
+                "succeeded": succeeded,
+            }
+
+    def _refresh_event(self, event: ApplicationEvent) -> None:
         """Refresh read-only projections after an authoritative Application fact."""
         if self._disposed:
             return
@@ -307,8 +340,20 @@ class SLDUpdateCoordinator:
 
         if isinstance(event, DraftChanged):
             try:
+                event_document_id = event.payload.get("document_id")
+                active_document_id = getattr(self.document, "document_id", None)
                 if self._draft_projection is not None:
                     self._draft_projection.refresh(event)
+                # A background document's projection is updated in its cache,
+                # but it must never trigger a refresh of the currently visible
+                # canvas owned by another SLD document.
+                if (
+                    isinstance(event_document_id, str)
+                    and event_document_id.strip()
+                    and event_document_id.strip() != active_document_id
+                ):
+                    self._last_reconciliation_error = None
+                    return
                 self._refresh_canvas()
             except Exception as exc:
                 # Keep draft-triggered rendering failures observable through
@@ -327,6 +372,8 @@ class SLDUpdateCoordinator:
             if self._project_state_clear is not None:
                 self._project_state_clear()
             self._projection_manager.clear()
+            if self._draft_projection is not None:
+                self._draft_projection.clear()
             self.detach_document()
             self._refresh_canvas()
             return
@@ -339,6 +386,8 @@ class SLDUpdateCoordinator:
             # retain the previous canvas for rollback.
             if self._project_state_clear is not None:
                 self._project_state_clear()
+            if self._draft_projection is not None:
+                self._draft_projection.clear()
             presentation = self._application.presentation
             if isinstance(presentation, SLDDocument):
                 self.bind_document(presentation)
@@ -348,7 +397,11 @@ class SLDUpdateCoordinator:
             return
 
         try:
-            if isinstance(event, ProtectionChanged):
+            if isinstance(event, InstrumentationWiringChanged):
+                # CanvasComposition's refresh callback rebuilds the SLD wiring
+                # projection from the current Application read model.
+                pass
+            elif isinstance(event, ProtectionChanged):
                 self._synchronizer.synchronize_protection(
                     document,
                     self._application.read_protection(),

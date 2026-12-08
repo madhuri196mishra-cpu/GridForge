@@ -1,6 +1,6 @@
 # GridForge V2 — Architecture Reconciliation Matrix
 
-Historical reconciliation baseline: `main` @ `f27ef42a39333f5fb35522e5839d23f58a427207` (preserved for provenance). Current repository audit baseline: `madhuri196mishra-cpu/GridForge:main` @ `7b96f94182a1c879253cf101326388d0ce20bce6` (inspected 2026-10-21; full repository re-audit not yet established).
+Historical reconciliation baseline: `main` @ `f27ef42a39333f5fb35522e5839d23f58a427207` (preserved for provenance). Historical parallel-repository audit snapshot: `madhuri196mishra-cpu/GridForge:main` @ `7b96f94182a1c879253cf101326388d0ce20bce6` (inspected 2026-10-21; retained as provenance, not current implementation authority). Current implementation and active audit/register authority: `SubhenduMishra29/GridForge:main`, consistent with the repository README and the 2 November 2026 V2 architecture baseline. All new corrections, issue closures and PR completion claims must be reconciled into that `main`.
 
 | Area | Frozen Requirement | Current Implementation Evidence | Status | Finding IDs | Root Cause |
 |---|---|---|---|---|---|
@@ -44,7 +44,7 @@ Historical reconciliation baseline: `main` @ `f27ef42a39333f5fb35522e5839d23f58a
 
 ## 2026-09-28 — Historical effective re-audit (authority statement superseded 2026-10-02)
 
-The matrix above contains historical/status snapshots and is retained as audit chronology. Its authority statement naming `pandaraseswari03-collab/GridForge` is a historical snapshot superseded by the 2026-10-02 authority reconciliation. Current implementation and active audit/register target is `madhuri196mishra-cpu/GridForge:main`; `SubhenduMishra29/GridForge` is reference/audit evidence only when explicitly designated for a historical cycle. The final source re-audit found no new Core/Application architectural bypass. GF-MASTER-0104 was corrected in the styling boundary only: graphics helpers now resolve active Theme tokens and the canvas token is white. No Core/Application authority was duplicated. Runtime/GUI evidence remains deferred.
+The matrix above contains historical/status snapshots and is retained as audit chronology. Its earlier authority statements naming `pandaraseswari03-collab/GridForge` and `madhuri196mishra-cpu/GridForge` are historical snapshots, not current routing instructions. The current implementation and active audit/register authority is `SubhenduMishra29/GridForge:main`, as reconciled on 2026-12-05 and stated in the header above. The final source re-audit found no new Core/Application architectural bypass. GF-MASTER-0104 was corrected in the styling boundary only: graphics helpers now resolve active Theme tokens and the canvas token is white. No Core/Application authority was duplicated. Runtime/GUI evidence remains deferred.
 
 ## 2026-09-28 — Superseding effective static re-audit
 

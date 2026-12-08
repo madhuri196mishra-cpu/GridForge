@@ -6,7 +6,12 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
+from math import ceil
+from threading import Lock, get_ident
+from time import perf_counter
 
 from core.application.event_bus import ApplicationEventBus
 from core.application.events import ApplicationEvent
@@ -14,12 +19,19 @@ from ui.core.qt import QObject, Qt, Signal, Slot
 from ui.projection.ui_projection_coordinator import UIProjectionCoordinator
 
 
+@dataclass(frozen=True, slots=True)
+class _QueuedEventEnvelope:
+    event: ApplicationEvent
+    enqueued_at: float
+    publisher_thread_id: int
+
+
 class _QueuedApplicationEventBridge(QObject):
     """Deliver worker-published Application events on the Qt owner thread."""
 
     event_received = Signal(object)
 
-    def __init__(self, receiver: Callable[[ApplicationEvent], None]) -> None:
+    def __init__(self, receiver: Callable[[object], None]) -> None:
         super().__init__()
         self._receiver = receiver
         self.event_received.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
@@ -41,7 +53,137 @@ class UIUpdateBoundary:
         self._projection_coordinator = projection_coordinator
         self._subscribed = False
         self._disposed = False
-        self._queued_bridge = _QueuedApplicationEventBridge(self.handle) if queued else None
+        self._metrics_lock = Lock()
+        self._received_count = 0
+        self._delivered_count = 0
+        self._pending_count = 0
+        self._max_pending_count = 0
+        self._received_by_event_type: dict[str, int] = {}
+        # 50 fixed 100-ms buckets keep five-second event rates exact without
+        # retaining one timestamp per event or imposing a sample-count ceiling.
+        self._arrival_buckets: dict[int, int] = {}
+        self._delivery_buckets: dict[int, int] = {}
+        self._queue_wait_samples: deque[float] = deque(maxlen=512)
+        self._delivery_duration_samples: deque[float] = deque(maxlen=512)
+        self._last_event_type: str | None = None
+        self._last_publisher_thread_id: int | None = None
+        self._last_delivery_thread_id: int | None = None
+        self._last_delivery_succeeded: bool | None = None
+        self._queued_bridge = (
+            _QueuedApplicationEventBridge(self._deliver_queued) if queued else None
+        )
+
+    @staticmethod
+    def _summarize_samples(samples: deque[float]) -> dict[str, float | int]:
+        values = sorted(float(value) for value in samples)
+        if not values:
+            return {
+                "count": 0,
+                "last_ms": 0.0,
+                "p50_ms": 0.0,
+                "p95_ms": 0.0,
+                "max_ms": 0.0,
+            }
+
+        def percentile(fraction: float) -> float:
+            index = max(0, min(len(values) - 1, ceil(fraction * len(values)) - 1))
+            return values[index] * 1000.0
+
+        return {
+            "count": len(values),
+            "last_ms": float(samples[-1]) * 1000.0,
+            "p50_ms": percentile(0.50),
+            "p95_ms": percentile(0.95),
+            "max_ms": values[-1] * 1000.0,
+        }
+
+    @staticmethod
+    def _increment_rate_bucket(buckets: dict[int, int], timestamp: float) -> None:
+        bucket = int(timestamp * 10.0)
+        buckets[bucket] = buckets.get(bucket, 0) + 1
+        oldest = bucket - 49
+        for expired in tuple(buckets):
+            if expired < oldest:
+                buckets.pop(expired, None)
+
+    @staticmethod
+    def _recent_bucket_count(buckets: dict[int, int], timestamp: float) -> int:
+        current = int(timestamp * 10.0)
+        oldest = current - 49
+        return sum(count for bucket, count in buckets.items() if oldest <= bucket <= current)
+
+    @property
+    def delivery_metrics(self) -> dict[str, object]:
+        """Return bounded event-ingress, queue-wait and UI-delivery diagnostics."""
+        now = perf_counter()
+        with self._metrics_lock:
+            received_recent = self._recent_bucket_count(self._arrival_buckets, now)
+            delivered_recent = self._recent_bucket_count(self._delivery_buckets, now)
+            return {
+                "queued": self._queued_bridge is not None,
+                "received_count": self._received_count,
+                "delivered_count": self._delivered_count,
+                "pending_count": self._pending_count,
+                "max_pending_count": self._max_pending_count,
+                "received_last_5s": received_recent,
+                "delivered_last_5s": delivered_recent,
+                "received_rate_per_second_5s": received_recent / 5.0,
+                "delivered_rate_per_second_5s": delivered_recent / 5.0,
+                "received_by_event_type": dict(self._received_by_event_type),
+                "last_event_type": self._last_event_type,
+                "last_publisher_thread_id": self._last_publisher_thread_id,
+                "last_delivery_thread_id": self._last_delivery_thread_id,
+                "last_delivery_succeeded": self._last_delivery_succeeded,
+                "queue_wait": self._summarize_samples(self._queue_wait_samples),
+                "delivery": self._summarize_samples(self._delivery_duration_samples),
+            }
+
+    def _record_received(self, event: ApplicationEvent) -> None:
+        event_type = type(event).__name__
+        with self._metrics_lock:
+            self._received_count += 1
+            self._pending_count += 1
+            self._max_pending_count = max(self._max_pending_count, self._pending_count)
+            self._received_by_event_type[event_type] = (
+                self._received_by_event_type.get(event_type, 0) + 1
+            )
+            self._increment_rate_bucket(self._arrival_buckets, perf_counter())
+            self._last_event_type = event_type
+            self._last_publisher_thread_id = get_ident()
+
+    def _deliver_queued(self, value: object) -> None:
+        if not isinstance(value, _QueuedEventEnvelope):
+            raise TypeError("Queued UI event payload must be a _QueuedEventEnvelope.")
+        self._dispatch(
+            value.event,
+            enqueued_at=value.enqueued_at,
+            publisher_thread_id=value.publisher_thread_id,
+        )
+
+    def _dispatch(
+        self,
+        event: ApplicationEvent,
+        *,
+        enqueued_at: float | None,
+        publisher_thread_id: int,
+    ) -> None:
+        started = perf_counter()
+        succeeded = False
+        try:
+            self.handle(event)
+            succeeded = True
+        finally:
+            completed = perf_counter()
+            with self._metrics_lock:
+                self._pending_count = max(0, self._pending_count - 1)
+                self._delivered_count += 1
+                self._increment_rate_bucket(self._delivery_buckets, completed)
+                self._delivery_duration_samples.append(max(0.0, completed - started))
+                if enqueued_at is not None:
+                    self._queue_wait_samples.append(max(0.0, started - enqueued_at))
+                self._last_publisher_thread_id = publisher_thread_id
+                self._last_delivery_thread_id = get_ident()
+                self._last_delivery_succeeded = succeeded
 
     @property
     def subscribed(self) -> bool:
@@ -73,11 +215,24 @@ class UIUpdateBoundary:
         self._projection_coordinator.handle(event)
 
     def _on_event(self, event: ApplicationEvent) -> None:
+        if not isinstance(event, ApplicationEvent):
+            raise TypeError("event must be an ApplicationEvent.")
+        self._record_received(event)
         bridge = self._queued_bridge
         if bridge is None:
-            self.handle(event)
+            self._dispatch(
+                event,
+                enqueued_at=None,
+                publisher_thread_id=get_ident(),
+            )
         else:
-            bridge.event_received.emit(event)
+            bridge.event_received.emit(
+                _QueuedEventEnvelope(
+                    event=event,
+                    enqueued_at=perf_counter(),
+                    publisher_thread_id=get_ident(),
+                )
+            )
 
     def dispose(self) -> None:
         if self._disposed:

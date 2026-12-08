@@ -272,6 +272,170 @@ class _ProjectSchema4To5(ProjectMigration):
         return result
 
 
+class _ProjectSchema5To6(ProjectMigration):
+    source_schema = 5
+    target_schema = 6
+
+    def migrate(self, data: Mapping[str, Any]) -> Mapping[str, Any]:
+        result = deepcopy(dict(data))
+        if result.get("schema") != self.source_schema:
+            raise ProjectMigrationError("Project schema 5-to-6 received a non-schema-5 payload.")
+        # Historical projects have no canonical instrumentation wiring
+        # inventory. An empty inventory is explicit and lossless; migration
+        # never infers cable tags or terminal paths from SLD geometry.
+        result.setdefault(
+            "instrumentation_wiring",
+            {
+                "schema": 1,
+                "cables": [],
+                "cores": [],
+                "panel_wires": [],
+                "signals": [],
+                "signal_bindings": [],
+            },
+        )
+        result["schema"] = self.target_schema
+        return result
+
+
+class _ProjectSchema6To7(ProjectMigration):
+    source_schema = 6
+    target_schema = 7
+
+    def migrate(self, data: Mapping[str, Any]) -> Mapping[str, Any]:
+        result = deepcopy(dict(data))
+        if result.get("schema") != self.source_schema:
+            raise ProjectMigrationError("Project schema 6-to-7 received a non-schema-6 payload.")
+        wiring = result.get("instrumentation_wiring")
+        if not isinstance(wiring, Mapping):
+            raise ProjectMigrationError(
+                "Project schema 6 requires an instrumentation_wiring object for 6-to-7 migration."
+            )
+        wiring_copy = deepcopy(dict(wiring))
+        if wiring_copy.get("schema") != 1:
+            raise ProjectMigrationError(
+                "Project schema 6 requires instrumentation_wiring schema 1 for migration."
+            )
+        if "tag_policy" in wiring_copy:
+            raise ProjectMigrationError(
+                "Instrumentation wiring schema 1 cannot already contain tag_policy."
+            )
+        wiring_copy["tag_policy"] = []
+        wiring_copy["schema"] = 2
+        result["instrumentation_wiring"] = wiring_copy
+        result["schema"] = self.target_schema
+        return result
+
+
+class _ProjectSchema7To8(ProjectMigration):
+    source_schema = 7
+    target_schema = 8
+
+    def migrate(self, data: Mapping[str, Any]) -> Mapping[str, Any]:
+        result = deepcopy(dict(data))
+        if result.get("schema") != self.source_schema:
+            raise ProjectMigrationError("Project schema 7-to-8 received a non-schema-7 payload.")
+        # Historical projects have no explicit BTD/OTD/WTD service inventory.
+        # Preserve that absence as an empty inventory; never infer service
+        # identity from generic RTD/thermocouple records or SLD labels.
+        result.setdefault(
+            "temperature_instruments",
+            {
+                "schema": 1,
+                "instruments": [],
+                "interfaces": [],
+                "alarm_trip_bindings": [],
+            },
+        )
+        result["schema"] = self.target_schema
+        return result
+
+
+class _ProjectSchema8To9(ProjectMigration):
+    source_schema = 8
+    target_schema = 9
+
+    def migrate(self, data: Mapping[str, Any]) -> Mapping[str, Any]:
+        result = deepcopy(dict(data))
+        if result.get("schema") != self.source_schema:
+            raise ProjectMigrationError("Project schema 8-to-9 received a non-schema-8 payload.")
+        wiring = result.get("instrumentation_wiring")
+        if wiring is None:
+            wiring_copy = {
+                "schema": 4,
+                "cables": [],
+                "cores": [],
+                "panel_wires": [],
+                "signals": [],
+                "signal_bindings": [],
+                "tag_policy": [],
+                "connection_hops": [],
+            }
+        else:
+            if not isinstance(wiring, Mapping) or wiring.get("schema") not in {2, 3}:
+                raise ProjectMigrationError(
+                    "Project schema 8 requires instrumentation_wiring schema 2 or 3 for migration."
+                )
+            wiring_copy = deepcopy(dict(wiring))
+            signals = wiring_copy.get("signals")
+            if not isinstance(signals, list):
+                raise ProjectMigrationError("Instrumentation wiring signals must be an array.")
+            migrated_signals = []
+            for index, raw_signal in enumerate(signals):
+                if not isinstance(raw_signal, Mapping):
+                    raise ProjectMigrationError(
+                        f"Instrumentation wiring signal at index {index} is not an object."
+                    )
+                signal = deepcopy(dict(raw_signal))
+                if "measurement_channel_id" in signal:
+                    raise ProjectMigrationError(
+                        "Legacy instrumentation signal cannot already contain measurement_channel_id."
+                    )
+                # Historical projects have no authoritative signal/channel FK.
+                signal["measurement_channel_id"] = None
+                migrated_signals.append(signal)
+            wiring_copy["signals"] = migrated_signals
+            wiring_copy["connection_hops"] = []
+            wiring_copy["schema"] = 4
+        result["instrumentation_wiring"] = wiring_copy
+        result["schema"] = self.target_schema
+        return result
+
+class _ProjectSchema9To10(ProjectMigration):
+    source_schema = 9
+    target_schema = 10
+
+    def migrate(self, data: Mapping[str, Any]) -> Mapping[str, Any]:
+        result = deepcopy(dict(data))
+        if result.get("schema") != self.source_schema:
+            raise ProjectMigrationError("Project schema 9-to-10 received a non-schema-9 payload.")
+        # Historical projects have no configuration-review lifecycle register.
+        # Preserve that absence as an empty Application-owned register; never
+        # infer review obligations from Core equipment values or SLD labels.
+        result.setdefault("configuration_reviews", [])
+        result["schema"] = self.target_schema
+        return result
+
+
+class _ProjectSchema10To11(ProjectMigration):
+    source_schema = 10
+    target_schema = 11
+
+    def migrate(self, data: Mapping[str, Any]) -> Mapping[str, Any]:
+        result = deepcopy(dict(data))
+        if result.get("schema") != self.source_schema:
+            raise ProjectMigrationError("Project schema 10-to-11 received a non-schema-10 payload.")
+        # Acquisition conversion profiles are new durable configuration.
+        # Existing projects receive an explicit empty inventory; no analog,
+        # RTD or thermocouple coefficients are inferred from channel metadata.
+        result.setdefault(
+            "acquisition_profiles",
+            {"schema": 1, "profiles": []},
+        )
+        result["schema"] = self.target_schema
+        return result
+
+
 class SLDMigrationError(ProjectMigrationError):
     """Raised when an historical SLD representation cannot be migrated."""
 
@@ -332,10 +496,19 @@ class _SLDSchema1To2(SLDMigration):
             raise SLDMigrationError("SLD nodes and connections must be arrays.")
 
         normalized_nodes: list[dict[str, Any]] = []
-        for node in nodes:
+        for node_index, node in enumerate(nodes):
             if not isinstance(node, Mapping):
                 raise SLDMigrationError("Every historical SLD node must be an object.")
             item = deepcopy(dict(node))
+            missing_coordinates = [field for field in ("x", "y") if field not in item]
+            if missing_coordinates:
+                missing = ", ".join(missing_coordinates)
+                raise SLDMigrationError(
+                    f"Legacy SLD schema 1 node[{node_index}] is missing explicit "
+                    f"coordinate field(s): {missing}. This schema has no declared "
+                    "coordinate alias or transform; provide an authoritative "
+                    "source-version fixture before adding a migration rule."
+                )
             item.setdefault("presentation", None)
             item.setdefault("properties", {})
             normalized_nodes.append(item)
@@ -695,6 +868,12 @@ class ProjectPersistenceMigration:
         2: _ProjectSchema2To3(),
         3: _ProjectSchema3To4(),
         4: _ProjectSchema4To5(),
+        5: _ProjectSchema5To6(),
+        6: _ProjectSchema6To7(),
+        7: _ProjectSchema7To8(),
+        8: _ProjectSchema8To9(),
+        9: _ProjectSchema9To10(),
+        10: _ProjectSchema10To11(),
     }
     _sld_steps: dict[int, SLDMigration] = {1: _SLDSchema1To2(), 2: _SLDSchema2To3(), 3: _SLDSchema3To4()}
 

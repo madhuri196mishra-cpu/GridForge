@@ -190,6 +190,69 @@ def test_project_round_trip_preserves_symbol_transforms_terminal_identity_and_en
     assert second_connection.route.points == authored_bends
 
 
+def test_sld_schema1_migration_preserves_explicit_node_and_route_coordinates():
+    legacy = _sld().to_dict()
+    legacy["schema"] = 1
+    legacy.pop("layers")
+    for node in legacy["model"]["nodes"]:
+        node.pop("layer_id")
+    for connection in legacy["model"]["connections"]:
+        connection.pop("layer_id")
+    legacy["model"]["connections"][0]["route"] = {
+        "routing_mode": "orthogonal",
+        "ownership": "engineer",
+        "points": [[150.25, 200.5], [300.75, 200.5]],
+    }
+    original = {
+        "nodes": [dict(node) for node in legacy["model"]["nodes"]],
+        "route": dict(legacy["model"]["connections"][0]["route"]),
+    }
+
+    migrated = ProjectPersistenceMigration()._migrate_sld(
+        legacy,
+        project_id="PROJECT-001",
+        document_index=0,
+        existing_document_ids=set(),
+    )
+
+    assert migrated["schema"] == 4
+    assert [(node["x"], node["y"]) for node in migrated["model"]["nodes"]] == [
+        (100.0, 200.0),
+        (640.0, 320.0),
+    ]
+    assert migrated["model"]["connections"][0]["route"]["points"] == [
+        [150.25, 200.5],
+        [300.75, 200.5],
+    ]
+    assert migrated["model"]["connections"][0]["route"]["ownership"] == "engineer"
+    assert legacy["model"]["nodes"] == original["nodes"]
+    assert legacy["model"]["connections"][0]["route"] == original["route"]
+
+
+def test_sld_schema1_migration_rejects_unmapped_legacy_coordinate_shapes():
+    legacy = _sld().to_dict()
+    legacy["schema"] = 1
+    legacy.pop("layers")
+    legacy["model"]["nodes"][0].pop("layer_id")
+    legacy["model"]["nodes"][0].pop("x")
+    legacy["model"]["nodes"][0]["position"] = {"x": 100.0, "y": 200.0}
+
+    with pytest.raises(
+        SLDMigrationError,
+        match="no declared coordinate alias or transform",
+    ):
+        ProjectPersistenceMigration()._migrate_sld(
+            legacy,
+            project_id="PROJECT-001",
+            document_index=0,
+            existing_document_ids=set(),
+        )
+
+    # Rejection is non-mutating: migration never rewrites the source payload.
+    assert legacy["model"]["nodes"][0]["position"] == {"x": 100.0, "y": 200.0}
+    assert "x" not in legacy["model"]["nodes"][0]
+
+
 def test_sld_schema4_layer_membership_round_trips_with_document():
     document = SLDDocument(
         document_id="SLD-LAYERS-001",
@@ -296,3 +359,35 @@ def test_project_package_round_trip_preserves_layer_registry_and_all_memberships
     service.save(context, _network(), first.to_dict(), path)
     second = SLDDocument.from_dict(service.load(path).presentation)
     assert second.to_dict() == first.to_dict()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"project_id": "PROJECT-001", "project_id": "PROJECT-002"}',
+        '{"project": {"name": "Baseline", "name": "Incoming"}}',
+    ],
+)
+def test_project_json_rejects_duplicate_object_members_with_file_context(tmp_path, payload):
+    path = tmp_path / "project.json"
+    path.write_text(payload, encoding="utf-8")
+
+    with pytest.raises(
+        ProjectPersistenceError,
+        match=r"project\.json.*duplicate JSON object member",
+    ):
+        ProjectPersistenceService._read_json(path)
+
+
+def test_project_json_accepts_distinct_nested_object_members(tmp_path):
+    path = tmp_path / "project.json"
+    path.write_text(
+        '{"project": {"project_id": "PROJECT-001", "name": "Main"}, '
+        '"schema_version": 1}',
+        encoding="utf-8",
+    )
+
+    assert ProjectPersistenceService._read_json(path) == {
+        "project": {"project_id": "PROJECT-001", "name": "Main"},
+        "schema_version": 1,
+    }

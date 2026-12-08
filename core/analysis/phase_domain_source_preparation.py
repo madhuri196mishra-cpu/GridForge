@@ -15,6 +15,8 @@ from typing import Any
 from core.model.generator import Generator
 from core.model.grid import Grid
 from core.model.motor import Motor
+from core.model.solar import Solar
+from core.model.battery import Battery
 from core.network.phase_domain_conductor_network import (
     PhaseDomainConductorNetwork,
     PhaseDomainNodeKind,
@@ -59,6 +61,48 @@ def _sequence_to_phase(z0: complex, z1: complex, z2: complex) -> tuple[tuple[com
     )
 
 
+def require_supported_inverter_source_inventory(network: Any) -> None:
+    """Reject active inverter injections until a validated fault-source model exists.
+
+    Static P/Q injection data is not a short-circuit current-limit or sequence
+    response contract. This guard prevents phase-domain studies from silently
+    omitting in-service Solar/Battery equipment or treating it as synchronous.
+    """
+    unsupported: list[str] = []
+    for collection_name, equipment_label, expected_type in (
+        ("solar", "Solar", Solar),
+        ("batteries", "Battery", Battery),
+    ):
+        for equipment in tuple(getattr(network, collection_name, ()) or ()):
+            if not isinstance(equipment, expected_type):
+                raise TypeError(
+                    f"Network {collection_name} inventory contains an unsupported "
+                    f"equipment object: {type(equipment).__name__}."
+                )
+            if getattr(equipment, "in_service", None) is not True:
+                continue
+            equipment_id = getattr(equipment, "id", None)
+            if not isinstance(equipment_id, str) or not equipment_id.strip():
+                raise ValueError(
+                    f"In-service {equipment_label.lower()} equipment requires a canonical identity."
+                )
+            if network.get_by_identity(equipment_id) is not equipment:
+                raise ValueError(
+                    f"In-service inverter injection {equipment_id!r} is not the canonical registered object."
+                )
+            unsupported.append(f"{equipment_label}:{equipment_id}")
+    if unsupported:
+        inventory = ", ".join(sorted(unsupported))
+        raise ValueError(
+            "Phase-domain short-circuit preparation refuses to silently omit "
+            "in-service inverter-based injections. No validated Solar/Battery "
+            "fault-current limit, sequence-response, control-mode or grounding "
+            f"interface model is available. Unsupported in-service devices: {inventory}. "
+            "A typed inverter model or an explicit study exclusion policy with "
+            "per-equipment diagnostics is required."
+        )
+
+
 def prepare_phase_domain_source_equivalents(
     network: Any,
     graph: PhaseDomainConductorNetwork,
@@ -76,6 +120,7 @@ def prepare_phase_domain_source_equivalents(
     """
     if not isinstance(graph, PhaseDomainConductorNetwork):
         raise TypeError("graph must be PhaseDomainConductorNetwork.")
+    require_supported_inverter_source_inventory(network)
     nodes = tuple(
         node for node in graph.nodes
         if node.kind is PhaseDomainNodeKind.EQUIPMENT_TERMINAL
@@ -191,4 +236,4 @@ def prepare_phase_domain_source_equivalents(
     return tuple(sources)
 
 
-__all__ = ["prepare_phase_domain_source_equivalents"]
+__all__ = ["prepare_phase_domain_source_equivalents", "require_supported_inverter_source_inventory"]

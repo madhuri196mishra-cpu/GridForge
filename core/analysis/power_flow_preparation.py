@@ -17,8 +17,10 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
+from core.analysis.transformer_model_applicability import TransformerModelApplicabilityManifest
 from core.base.per_unit import PerUnitSystem
 from core.model.cable import Cable
+from core.model.conductor import BranchConductorSystem
 from core.model.capacitor import Capacitor
 from core.model.injection import Injection
 from core.model.line import Line
@@ -40,6 +42,7 @@ class PreparedBranch:
     x_pu: float
     b_pu: float
     in_service: bool = True
+    conductor_system: BranchConductorSystem | None = None
 
     def __post_init__(self) -> None:
         if not self.branch_id or not self.from_bus_id or not self.to_bus_id:
@@ -49,6 +52,8 @@ class PreparedBranch:
                 raise ValueError(f"Prepared branch {name} must be finite.")
         if float(self.r_pu) == 0.0 and float(self.x_pu) == 0.0:
             raise ValueError("Prepared branch series impedance cannot be zero.")
+        if self.conductor_system is not None and not isinstance(self.conductor_system, BranchConductorSystem):
+            raise TypeError("Prepared branch conductor_system must be BranchConductorSystem or None.")
         object.__setattr__(self, "r_pu", float(self.r_pu))
         object.__setattr__(self, "x_pu", float(self.x_pu))
         object.__setattr__(self, "b_pu", float(self.b_pu))
@@ -67,10 +72,22 @@ class PreparedTransformer:
     tap: float
     shift: float
     in_service: bool = True
+    applicability_manifest: TransformerModelApplicabilityManifest | None = None
 
     def __post_init__(self) -> None:
         if not self.branch_id or not self.from_bus_id or not self.to_bus_id:
             raise ValueError("Prepared transformer identifiers must be non-empty.")
+        if self.applicability_manifest is not None:
+            if not isinstance(self.applicability_manifest, TransformerModelApplicabilityManifest):
+                raise TypeError("Prepared transformer applicability_manifest must be a TransformerModelApplicabilityManifest.")
+            if self.applicability_manifest.equipment_id != self.branch_id:
+                raise ValueError("Prepared transformer applicability identity must match branch_id.")
+            configuration = self.applicability_manifest.source_configuration
+            if (
+                configuration.get("from_bus_id") != self.from_bus_id
+                or configuration.get("to_bus_id") != self.to_bus_id
+            ):
+                raise ValueError("Prepared transformer applicability endpoint evidence must match its detached branch endpoints.")
         for value, name in ((self.r_pu, "r_pu"), (self.x_pu, "x_pu"), (self.b_pu, "b_pu"), (self.tap, "tap"), (self.shift, "shift")):
             if not math.isfinite(float(value)):
                 raise ValueError(f"Prepared transformer {name} must be finite.")
@@ -363,7 +380,7 @@ class PowerFlowPreparation:
             kv = self._common_branch_voltage(from_bus, to_bus, voltage_bases, branch)
             z_pu = self._per_unit.to_pu_impedance(branch.series_impedance, kv)
             b_pu = self._per_unit.to_pu_admittance(complex(0.0, branch.shunt_susceptance_siemens), kv).imag
-            prepared.append(PreparedBranch(str(branch.id), str(from_bus.id), str(to_bus.id), z_pu.real, z_pu.imag, b_pu, True))
+            prepared.append(PreparedBranch(str(branch.id), str(from_bus.id), str(to_bus.id), z_pu.real, z_pu.imag, b_pu, True, getattr(branch, 'conductor_system', None)))
 
         for cable in getattr(self.network, "cables", ()):
             if not getattr(cable, "in_service", True):
@@ -376,7 +393,7 @@ class PowerFlowPreparation:
             kv = self._common_branch_voltage(from_bus, to_bus, voltage_bases, cable)
             z_pu = self._per_unit.to_pu_impedance(complex(cable.resistance_ohm, cable.reactance_ohm), kv)
             b_pu = self._per_unit.to_pu_admittance(complex(0.0, cable.shunt_susceptance_siemens), kv).imag
-            prepared.append(PreparedBranch(str(cable.id), str(from_bus.id), str(to_bus.id), z_pu.real, z_pu.imag, b_pu, True))
+            prepared.append(PreparedBranch(str(cable.id), str(from_bus.id), str(to_bus.id), z_pu.real, z_pu.imag, b_pu, True, getattr(cable, 'conductor_system', None)))
         return tuple(prepared)
 
     def _prepare_transformers(self, voltage_bases: Mapping[str, float]) -> tuple[PreparedTransformer, ...]:
@@ -439,6 +456,11 @@ class PowerFlowPreparation:
                     transformer.tap,
                     transformer.shift,
                     True,
+                    TransformerModelApplicabilityManifest.from_transformer(
+                        transformer,
+                        from_bus_id=str(from_bus.id),
+                        to_bus_id=str(to_bus.id),
+                    ),
                 )
             )
         return tuple(prepared)

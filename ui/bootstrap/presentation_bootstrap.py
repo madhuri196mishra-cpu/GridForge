@@ -18,6 +18,8 @@ from ui.equipment.symbol.symbol_factory import SymbolFactory
 from ui.equipment.symbol.symbol_registry import SymbolRegistry
 from ui.sld.sld_read_synchronizer import SLDReadSynchronizer
 from ui.sld.sld_equipment_identity import equipment_type_for_semantic
+from ui.sld.bus_presentation import SLDBusPresentationDefinition
+from core.application.services.sld_endpoint_geometry import transform_local_anchor
 from ui.workspace.workspace_manager import WorkspaceManager
 
 
@@ -137,6 +139,48 @@ class PresentationBootstrap:
             definition.symbol_id,
             representation_id="symbol",
         ).to_dict()
+
+    def resolve_sld_endpoint_anchor(self, node: Any, endpoint: Any) -> tuple[float, float]:
+        """Resolve a persisted SLD endpoint from canonical symbol/bus geometry."""
+        if node is None or endpoint is None:
+            raise ValueError("SLD endpoint resolution requires a node and endpoint.")
+        if str(getattr(node, "node_id", "")) != str(getattr(endpoint, "node_id", "")):
+            raise ValueError("SLD endpoint node identity does not match the persisted node.")
+        if endpoint.kind.value == "equipment":
+            if str(getattr(node, "equipment_id", "")) != str(endpoint.equipment_id):
+                raise ValueError("SLD equipment endpoint identity does not match its node.")
+            presentation = getattr(node, "presentation", None)
+            if presentation is None:
+                raise KeyError("SLD equipment node has no persisted symbol presentation.")
+            definition = self.symbol_registry.require(str(presentation.symbol_id))
+            local_anchor = definition.get_terminal_anchor(str(endpoint.terminal_role))
+            properties = dict(getattr(presentation, "properties", {}) or {})
+            return transform_local_anchor(
+                node.position,
+                local_anchor,
+                rotation_deg=float(presentation.rotation),
+                scale=float(presentation.scale),
+                mirror_x=bool(properties.get("mirror_x", False)),
+                mirror_y=bool(properties.get("mirror_y", False)),
+            )
+        if endpoint.kind.value == "bus":
+            if str(getattr(node, "equipment_id", "")) != str(endpoint.bus_id):
+                raise ValueError("SLD bus endpoint identity does not match its node.")
+            bus_definition = SLDBusPresentationDefinition.from_mapping(
+                getattr(node, "properties", {})
+            )
+            local_anchor = bus_definition.attachment_position(str(endpoint.attachment_id))
+            presentation = getattr(node, "presentation", None)
+            properties = dict(getattr(presentation, "properties", {}) or {})
+            return transform_local_anchor(
+                node.position,
+                local_anchor,
+                rotation_deg=float(getattr(presentation, "rotation", 0.0)),
+                scale=float(getattr(presentation, "scale", 1.0)),
+                mirror_x=bool(properties.get("mirror_x", False)),
+                mirror_y=bool(properties.get("mirror_y", False)),
+            )
+        raise ValueError(f"Unsupported SLD endpoint kind: {endpoint.kind!r}")
 
     def attach_shell(self, shell: Any) -> None:
         self.shell = shell

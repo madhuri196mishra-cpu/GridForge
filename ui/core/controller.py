@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ui.tools.tool_settings import ToolSettings
+
 from core.application import Application
 from ui.core.qt import QObject, Signal
 
@@ -96,6 +98,11 @@ class Controller(QObject):
             raise RuntimeError("Controller has no canonical SLDController deletion capability.")
         try:
             return bool(controller.delete_selection())
+        except ValueError as exc:
+            # Lock-aware deletion preflight is a user interaction result, not
+            # an unhandled canvas exception. Preserve selection for inspection.
+            self.show_status_message(str(exc))
+            return False
         finally:
             self.state_changed.emit()
 
@@ -157,6 +164,15 @@ class Controller(QObject):
         if manager is None:
             raise RuntimeError("Controller requires the canonical ToolManager for tool activation.")
         manager.activate(tool_id, cancel_active_creation=cancel_active_creation)
+
+    def apply_active_tool_settings(self, settings: ToolSettings) -> None:
+        """Route a validated settings snapshot to the existing active tool."""
+        self._ensure_active()
+        manager = self._tool_manager
+        if manager is None:
+            raise RuntimeError("Controller requires the canonical ToolManager for tool settings.")
+        manager.apply_active_tool_settings(settings)
+        self.state_changed.emit()
 
     def commit_network(self) -> Any:
         """Commit the complete Application DraftNetwork through the canonical Application boundary."""
@@ -246,6 +262,26 @@ class Controller(QObject):
         finally:
             self.state_changed.emit()
 
+    def undo_project(self) -> Any:
+        """Delegate project-scoped Core history independently of the active SLD tab."""
+        try:
+            return self._require_application().undo_project()
+        finally:
+            self.state_changed.emit()
+
+    def redo_project(self) -> Any:
+        """Delegate project-scoped Core history independently of the active SLD tab."""
+        try:
+            return self._require_application().redo_project()
+        finally:
+            self.state_changed.emit()
+
+    def can_undo_project(self) -> bool:
+        return self._require_application().can_undo_project()
+
+    def can_redo_project(self) -> bool:
+        return self._require_application().can_redo_project()
+
     def can_undo(self) -> bool:
         return self._require_application().can_undo()
 
@@ -266,6 +302,8 @@ class Controller(QObject):
             "can_redo": application.can_redo(),
             "undo_count": application.undo_count(),
             "redo_count": application.redo_count(),
+            "can_undo_project": application.can_undo_project(),
+            "can_redo_project": application.can_redo_project(),
         }
 
     def reset_state(self) -> None:

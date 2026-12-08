@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import json
+from dataclasses import dataclass
 from types import MappingProxyType
+
+from core.model.endpoint_reference import is_canonical_bus_attachment_id
 from typing import Mapping
 
 from core.model.endpoint_reference import EquipmentType
@@ -47,8 +49,10 @@ class EquipmentBusAttachment:
         _require_non_empty_string(self.bus_id, "bus_id")
         if self.bus_attachment_id is not None:
             _require_non_empty_string(self.bus_attachment_id, "bus_attachment_id")
-            if self.bus_attachment_id not in {f"attachment-{index}" for index in range(9)}:
-                raise ValueError("bus_attachment_id must be a canonical Bus attachment-N identity (N in 0..8).")
+            if not is_canonical_bus_attachment_id(self.bus_attachment_id):
+                raise ValueError(
+                    "bus_attachment_id must be a canonical non-negative Bus attachment-N identity."
+                )
         if self.equipment_type not in _CANONICAL_EQUIPMENT_TYPES:
             raise ValueError(
                 f"equipment_type must be a canonical EquipmentType value; "

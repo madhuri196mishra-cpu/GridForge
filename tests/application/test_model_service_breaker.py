@@ -64,6 +64,7 @@ def test_model_service_breaker_facade_delegates_all_operations():
         voltage_kv=11.0,
         current_a=100.0,
         interrupting_ka=25.0,
+        phase_domain_pole_states={"A": True, "B": False, "C": True},
         transaction=transaction,
     ) == "create_breaker"
     assert service.update_breaker(
@@ -84,6 +85,8 @@ def test_model_service_breaker_facade_delegates_all_operations():
     assert service.put_breaker_in_service(breaker_id="br-1", transaction=transaction) == "put_breaker_in_service"
     assert service.take_breaker_out_of_service(breaker_id="br-1", transaction=transaction) == "take_breaker_out_of_service"
 
+    assert fake.calls[0][1]["phase_domain_pole_states"] == {"A": True, "B": False, "C": True}
+
     assert [method for method, _ in fake.calls] == [
         "create_breaker",
         "update_breaker",
@@ -94,3 +97,45 @@ def test_model_service_breaker_facade_delegates_all_operations():
         "put_breaker_in_service",
         "take_breaker_out_of_service",
     ]
+
+
+
+def test_switching_model_service_persists_breaker_pole_states_and_construction():
+    from core.application.transaction import Transaction
+
+    network = Network()
+    service = SwitchingModelService(network)
+    service.create_breaker(
+        breaker_id="BRK-POLES",
+        closed=True,
+        phase_domain_pole_states={"A": True, "B": False, "C": True},
+        transaction=Transaction(),
+    )
+
+    breaker = network.get_by_identity("BRK-POLES")
+    assert dict(breaker.phase_domain_pole_states) == {
+        "A": True, "B": False, "C": True
+    }
+    assert breaker.physical_conductor_construction.conductor_roles == (
+        "A", "B", "C"
+    )
+
+
+def test_switching_model_service_persists_disconnector_conductor_roles():
+    from core.application.transaction import Transaction
+
+    network = Network()
+    service = SwitchingModelService(network)
+    service.create_disconnector(
+        disconnector_id="DS-POLES",
+        voltage_kv=11.0,
+        rated_current_a=400.0,
+        phase_domain_conductor_roles=("A", "B", "C"),
+        transaction=Transaction(),
+    )
+
+    disconnector = network.get_by_identity("DS-POLES")
+    assert disconnector.phase_domain_conductor_roles == ("A", "B", "C")
+    assert disconnector.physical_conductor_construction.conductor_roles == (
+        "A", "B", "C"
+    )

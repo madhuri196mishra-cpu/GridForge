@@ -7,10 +7,10 @@
 # ============================================================
 """Controller for the presentation-owned SLD workflow.
 
-The controller coordinates document structure and interaction state. Persistent
-SLD mutations are submitted to the Application command boundary; the
-controller never mutates the SLD document directly or composes Application
-services.
+The controller coordinates SLD document structure, presentation geometry and
+interaction state. Electrical/domain mutations cross the Application command
+boundary; document-owned presentation metadata is persisted by SLDDocument.
+The controller never composes Application services.
 """
 
 from __future__ import annotations
@@ -20,8 +20,7 @@ from typing import Any, Dict, Optional
 
 from core.application import Application
 from core.application.commands.selection_commands import DeleteSelectionBatchCommand
-from core.application.commands.model_commands import DeleteBusCommand, DeleteTransformerCommand
-from core.application.commands.breaker_commands import DeleteBreakerCommand
+from core.application.commands.equipment_deletion import create_equipment_delete_command
 from core.application.commands.simple_wire_commands import RemoveSimpleWireConnectionCommand
 from core.application.commands.draft_commands import RemoveDraftEquipmentCommand, RemoveDraftConnectionCommand
 from core.application.events import ProjectClosed, ProjectLoaded
@@ -68,6 +67,7 @@ class SLDController:
         self._application = application
         self._workspace_lifecycle = workspace_lifecycle
         self._document_activation_handler = None
+        self._presentation_refresh_handler = None
         self._active_layer_by_document: dict[str, str] = {}
         if self._application is not None:
             self._application.event_bus.subscribe(ProjectLoaded, self._on_project_loaded)
@@ -102,6 +102,26 @@ class SLDController:
                 "SLDController is already bound to a different ProjectWorkspaceLifecycle."
             )
         self._workspace_lifecycle = lifecycle
+
+    def bind_presentation_refresh_handler(self, handler: Any) -> None:
+        """Bind the canonical canvas refresh used after SLD-only presentation edits."""
+        if not callable(handler):
+            raise TypeError("presentation refresh handler must be callable.")
+        if self._presentation_refresh_handler is handler:
+            return
+        if self._presentation_refresh_handler is not None:
+            raise RuntimeError("A presentation refresh handler is already bound.")
+        self._presentation_refresh_handler = handler
+
+    def unbind_presentation_refresh_handler(self, handler: Any) -> None:
+        """Release only the refresh handler installed by the owning canvas composition."""
+        if self._presentation_refresh_handler is handler:
+            self._presentation_refresh_handler = None
+
+    def _refresh_presentation(self) -> None:
+        handler = self._presentation_refresh_handler
+        if handler is not None:
+            handler()
 
     def bind_document_activation_handler(self, handler: Any) -> None:
         """Bind document activation to the coordinated workspace transaction.
@@ -254,6 +274,7 @@ class SLDController:
         self._active_layer_by_document.clear()
         self._state.reset()
         self._document_activation_handler = None
+        self._presentation_refresh_handler = None
 
     @property
     def document_count(self) -> int:
@@ -483,6 +504,73 @@ class SLDController:
             str(item.get("connection_id", "")): item
             for item in draft_data.get("connections", ()) if isinstance(item, Mapping)
         }
+
+        # Give the engineer early, all-or-nothing feedback before composing a
+        # destructive batch. Application SLDService lock preflight remains the
+        # authoritative final guard for every committed mutation.
+        locked_layer_ids = {
+            str(layer.layer_id) for layer in document.layers if bool(layer.locked)
+        }
+
+        def reject_locked(layer_id: Any, identity: str) -> None:
+            normalized = str(layer_id or "default")
+            if normalized in locked_layer_ids:
+                raise ValueError(
+                    f"Cannot delete {identity!r}: SLD layer {normalized!r} is locked. "
+                    "Unlock the layer or move the object to an editable layer."
+                )
+
+        for selected_id in node_ids:
+            node = document.model.get_node_optional(selected_id)
+            if node is None:
+                by_equipment = getattr(document.model, "get_node_by_equipment_id_optional", None)
+                node = by_equipment(selected_id) if callable(by_equipment) else None
+            if node is not None:
+                reject_locked(node.layer_id, selected_id)
+                for connection in document.model.connections:
+                    if (
+                        connection.source_node_id == node.node_id
+                        or connection.target_node_id == node.node_id
+                    ):
+                        reject_locked(connection.layer_id, connection.connection_id)
+                for block in document.annotation_blocks:
+                    if block.node_id == node.node_id:
+                        reject_locked(block.layer_id, block.block_id)
+                continue
+
+            draft_item = draft_equipment.get(selected_id)
+            if draft_item is not None:
+                reject_locked(draft_item.get("layer_id", "default"), selected_id)
+                for draft_connection in draft_connections.values():
+                    attached = any(
+                        isinstance(draft_connection.get(endpoint_name), Mapping)
+                        and draft_connection[endpoint_name].get("scope") == "draft"
+                        and str(draft_connection[endpoint_name].get("object_id", "")).strip() == selected_id
+                        for endpoint_name in ("source", "target")
+                    )
+                    if attached:
+                        reject_locked(
+                            draft_connection.get("layer_id", "default"),
+                            str(draft_connection.get("connection_id", "")),
+                        )
+
+        for selected_id in selected_connection_ids:
+            connection = document.model.get_connection_optional(selected_id)
+            if connection is None:
+                matches = tuple(
+                    item for item in document.model.connections
+                    if str(item.properties.get("core_connection_id") or "") == selected_id
+                    or str(item.properties.get("draft_connection_id") or "") == selected_id
+                )
+                connection = matches[0] if len(matches) == 1 else None
+            if connection is not None:
+                reject_locked(connection.layer_id, selected_id)
+            elif selected_id in draft_connections:
+                reject_locked(
+                    draft_connections[selected_id].get("layer_id", "default"),
+                    selected_id,
+                )
+
         commands: list[Any] = []
         command_keys: set[tuple[str, str]] = set()
         selected_core_equipment: set[str] = set()
@@ -517,16 +605,7 @@ class SLDController:
             if node is None:
                 if node_id in elements:
                     element_type = str(elements[node_id].element_type).strip().upper()
-                    if element_type == "BUS":
-                        append(DeleteBusCommand(bus_id=node_id), node_id)
-                    elif element_type == "TRANSFORMER":
-                        append(DeleteTransformerCommand(transformer_id=node_id), node_id)
-                    elif element_type == "BREAKER":
-                        append(DeleteBreakerCommand(breaker_id=node_id), node_id)
-                    else:
-                        raise ValueError(
-                            f"Deletion of Core equipment type {element_type!r} is unsupported; selection was not changed."
-                        )
+                    append(create_equipment_delete_command(element_type, node_id), node_id)
                     selected_core_equipment.add(node_id)
                     continue
                 if node_id in draft_equipment:
@@ -537,16 +616,7 @@ class SLDController:
             equipment_id = str(node.equipment_id or "").strip()
             if equipment_id and equipment_id in elements:
                 element_type = str(elements[equipment_id].element_type).strip().upper()
-                if element_type == "BUS":
-                    append(DeleteBusCommand(bus_id=equipment_id), equipment_id)
-                elif element_type == "TRANSFORMER":
-                    append(DeleteTransformerCommand(transformer_id=equipment_id), equipment_id)
-                elif element_type == "BREAKER":
-                    append(DeleteBreakerCommand(breaker_id=equipment_id), equipment_id)
-                else:
-                    raise ValueError(
-                        f"Deletion of Core equipment type {element_type!r} is unsupported; selection was not changed."
-                    )
+                append(create_equipment_delete_command(element_type, equipment_id), equipment_id)
                 selected_core_equipment.add(equipment_id)
                 continue
             properties = node.properties if isinstance(node.properties, Mapping) else {}
@@ -624,6 +694,22 @@ class SLDController:
         self._state.clear_selection()
         self._state.mark_dirty()
         return True
+    def read_instrumentation_wiring_projection(self):
+        """Project canonical physical wiring onto the active SLD document nodes.
+
+        The returned value is a detached presentation snapshot. This method
+        does not add SLDConnection records, mutate Core topology, or persist
+        duplicate cable/wire identity in the document.
+        """
+        document = self._require_active_document()
+        from .instrumentation_wiring_projection import SLDInstrumentationWiringAdapter
+
+        read_model = self.application.read_instrumentation_wiring()
+        return SLDInstrumentationWiringAdapter().project(
+            read_model, document.model,
+            route_overrides=document.instrumentation_wiring_routes(),
+        )
+
     def add_connection(self, connection: SLDConnection) -> None:
         self._require_active_document()
         document = self._require_active_document()
@@ -641,6 +727,84 @@ class SLDController:
         ))
         if not result.success:
             raise RuntimeError(result.message)
+        self._state.mark_dirty()
+
+    def set_instrumentation_terminal_block_layout(
+        self,
+        block_id: str,
+        *,
+        offset_x: float,
+        offset_y: float,
+        visible: bool = True,
+    ) -> None:
+        """Persist one terminal-block SLD layout after canonical identity resolution."""
+        document = self._require_active_document()
+        read_model = self.application.read_instrumentation_wiring()
+        matches = tuple(item for item in read_model.terminal_blocks if str(item.get("id", "")) == block_id)
+        if len(matches) != 1:
+            raise ValueError("Terminal-block layout target is not uniquely present in the active Application inventory.")
+        panel_id = str(matches[0].get("panel_id", ""))
+        panel_nodes = tuple(node for node in document.model.nodes if node.equipment_id == panel_id)
+        if len(panel_nodes) != 1:
+            raise ValueError("Terminal-block layout requires exactly one panel node in the active SLD document.")
+        document.set_instrumentation_terminal_block_layout(
+            block_id, offset_x=offset_x, offset_y=offset_y, visible=visible,
+        )
+        self._state.mark_dirty()
+        self._refresh_presentation()
+
+    def clear_instrumentation_terminal_block_layout(self, block_id: str) -> None:
+        """Restore the default panel-relative layout for one terminal block."""
+        document = self._require_active_document()
+        read_model = self.application.read_instrumentation_wiring()
+        matches = tuple(item for item in read_model.terminal_blocks if str(item.get("id", "")) == block_id)
+        if len(matches) != 1:
+            raise ValueError("Terminal-block layout target is not uniquely present in the active Application inventory.")
+        panel_id = str(matches[0].get("panel_id", ""))
+        panel_nodes = tuple(node for node in document.model.nodes if node.equipment_id == panel_id)
+        if len(panel_nodes) != 1:
+            raise ValueError("Terminal-block layout requires exactly one panel node in the active SLD document.")
+        document.clear_instrumentation_terminal_block_layout(block_id)
+        self._state.mark_dirty()
+        self._refresh_presentation()
+
+    def set_instrumentation_wiring_route(
+        self,
+        carrier_kind: str,
+        carrier_id: str,
+        segment_index: int,
+        points: tuple[tuple[float, float], ...] | list[tuple[float, float]],
+    ) -> None:
+        """Persist SLD-only physical route geometry for a canonical carrier segment."""
+        document = self._require_active_document()
+        # Re-read the Application inventory and resolve the requested carrier
+        # identity before accepting presentation geometry.
+        projection = self.read_instrumentation_wiring_projection()
+        match = next((
+            segment for segment in projection.segments
+            if segment.carrier_kind == carrier_kind
+            and segment.carrier_id == carrier_id
+            and segment.segment_index == segment_index
+        ), None)
+        if match is None:
+            raise ValueError("Physical wiring route target is not present in the active Application projection.")
+        document.set_instrumentation_wiring_route(carrier_kind, carrier_id, segment_index, points)
+        self._state.mark_dirty()
+
+    def clear_instrumentation_wiring_route(
+        self, carrier_kind: str, carrier_id: str, segment_index: int,
+    ) -> None:
+        """Return one physical segment to automatic presentation routing."""
+        document = self._require_active_document()
+        projection = self.read_instrumentation_wiring_projection()
+        if not any(
+            segment.carrier_kind == carrier_kind
+            and segment.carrier_id == carrier_id
+            and segment.segment_index == segment_index
+            for segment in projection.segments
+        ):
+            raise ValueError("Physical wiring route target is not present in the active Application projection.")
+        document.clear_instrumentation_wiring_route(carrier_kind, carrier_id, segment_index)
         self._state.mark_dirty()
 
     def set_connection_route(

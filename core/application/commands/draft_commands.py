@@ -17,6 +17,7 @@ ADD_DRAFT_CONNECTION = "draft.add_connection"
 CREATE_DRAFT_CONNECTION = "draft.create_connection"
 REMOVE_DRAFT_CONNECTION = "draft.remove_connection"
 UPDATE_DRAFT_CONNECTION_ROUTE = "draft.update_connection_route"
+RECONNECT_DRAFT_CONNECTION = "draft.reconnect_connection"
 COMMIT_NETWORK = "network.commit_draft"
 PASTE_DRAFT_SELECTION = "draft.paste_selection"
 
@@ -80,6 +81,59 @@ class AddDraftConnectionCommand(_DraftCommand):
 class RemoveDraftConnectionCommand(_DraftCommand):
     def __init__(self, *, connection_id: str, document_id: str | None = None, command_id=None, correlation_id=None, causation_id=None):
         super().__init__(REMOVE_DRAFT_CONNECTION, {"connection_id": connection_id}, document_id=document_id, command_id=command_id, correlation_id=correlation_id, causation_id=causation_id)
+
+
+class ReconnectDraftConnectionCommand(_DraftCommand):
+    """Replace exactly one endpoint of a draft wire under a captured project/document generation."""
+
+    def __init__(
+        self,
+        *,
+        connection_id: str,
+        expected_source: Mapping[str, Any],
+        expected_target: Mapping[str, Any],
+        end: str,
+        replacement_endpoint: Mapping[str, Any],
+        project_id: str,
+        activation_generation: int,
+        document_id: str,
+        command_id=None,
+        correlation_id=None,
+        causation_id=None,
+    ):
+        if not isinstance(connection_id, str) or not connection_id.strip():
+            raise ValueError("Draft reconnect requires a connection_id.")
+        if end not in {"source", "target"}:
+            raise ValueError("Draft reconnect end must be 'source' or 'target'.")
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError("Draft reconnect requires a captured project_id.")
+        if isinstance(activation_generation, bool) or not isinstance(activation_generation, int) or activation_generation < 1:
+            raise ValueError("Draft reconnect requires a positive activation_generation.")
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("Draft reconnect requires a captured document_id.")
+        for name, endpoint in (
+            ("expected_source", expected_source),
+            ("expected_target", expected_target),
+            ("replacement_endpoint", replacement_endpoint),
+        ):
+            if not isinstance(endpoint, Mapping):
+                raise TypeError(f"{name} must be an endpoint mapping.")
+        super().__init__(
+            RECONNECT_DRAFT_CONNECTION,
+            {
+                "connection_id": connection_id.strip(),
+                "expected_source": dict(expected_source),
+                "expected_target": dict(expected_target),
+                "end": end,
+                "replacement_endpoint": dict(replacement_endpoint),
+                "project_id": project_id.strip(),
+                "activation_generation": int(activation_generation),
+            },
+            document_id=document_id.strip(),
+            command_id=command_id,
+            correlation_id=correlation_id,
+            causation_id=causation_id,
+        )
 
 
 class UpdateDraftConnectionRouteCommand(_DraftCommand):
@@ -155,11 +209,42 @@ class PasteDraftSelectionCommand(_DraftCommand):
 
 class CommitNetworkCommand(_DraftCommand):
     """One immutable boundary crossing from one document's DraftNetwork to Core."""
-    def __init__(self, *, project_id: str, activation_generation: int, draft_network: Mapping[str, Any], document_id: str | None = None, command_id=None, correlation_id=None, causation_id=None):
+
+    def __init__(
+        self,
+        *,
+        project_id: str,
+        activation_generation: int,
+        draft_network: Mapping[str, Any],
+        document_id: str,
+        command_id=None,
+        correlation_id=None,
+        causation_id=None,
+    ):
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError(
+                "CommitNetworkCommand requires a captured, non-empty document_id."
+            )
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError("CommitNetworkCommand requires a non-empty project_id.")
+        if (
+            isinstance(activation_generation, bool)
+            or not isinstance(activation_generation, int)
+            or activation_generation < 1
+        ):
+            raise ValueError(
+                "CommitNetworkCommand requires a positive activation_generation."
+            )
+        if not isinstance(draft_network, Mapping):
+            raise TypeError("CommitNetworkCommand draft_network must be a mapping.")
         super().__init__(
             COMMIT_NETWORK,
-            {"project_id": project_id, "activation_generation": int(activation_generation), "draft_network": dict(draft_network)},
-            document_id=document_id,
+            {
+                "project_id": project_id.strip(),
+                "activation_generation": activation_generation,
+                "draft_network": dict(draft_network),
+            },
+            document_id=document_id.strip(),
             command_id=command_id,
             correlation_id=correlation_id,
             causation_id=causation_id,
@@ -169,9 +254,11 @@ class CommitNetworkCommand(_DraftCommand):
 __all__ = [
     "ADD_DRAFT_EQUIPMENT", "UPDATE_DRAFT_EQUIPMENT", "REMOVE_DRAFT_EQUIPMENT",
     "ADD_DRAFT_CONNECTION", "CREATE_DRAFT_CONNECTION", "REMOVE_DRAFT_CONNECTION",
-    "UPDATE_DRAFT_CONNECTION_ROUTE", "COMMIT_NETWORK", "PASTE_DRAFT_SELECTION", "PasteDraftSelectionCommand", "AddDraftEquipmentCommand",
-    "UpdateDraftEquipmentCommand", "RemoveDraftEquipmentCommand",
-    "CreateDraftConnectionCommand", "AddDraftConnectionCommand",
-    "RemoveDraftConnectionCommand", "UpdateDraftConnectionRouteCommand",
+    "UPDATE_DRAFT_CONNECTION_ROUTE", "RECONNECT_DRAFT_CONNECTION",
+    "COMMIT_NETWORK", "PASTE_DRAFT_SELECTION", "PasteDraftSelectionCommand",
+    "AddDraftEquipmentCommand", "UpdateDraftEquipmentCommand",
+    "RemoveDraftEquipmentCommand", "CreateDraftConnectionCommand",
+    "AddDraftConnectionCommand", "RemoveDraftConnectionCommand",
+    "ReconnectDraftConnectionCommand", "UpdateDraftConnectionRouteCommand",
     "CommitNetworkCommand",
 ]

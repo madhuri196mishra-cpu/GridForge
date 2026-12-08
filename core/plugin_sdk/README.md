@@ -6,12 +6,20 @@ The SDK provides typed contracts and a narrowly scoped engineering-plugin lifecy
 
 - `PluginDescriptor`: declarative identity, plugin version, SDK API version, display name, and immutable capabilities.
 - `HostPluginContext`: structural protocol for the host-created context shape consumed by plugins (`application`, `services`, and `metadata`).
-- `EngineeringPluginContext`: immutable, UI-independent context constructed by the engineering host.
+- `EngineeringPluginContext`: frozen, UI-independent context constructed by the engineering host; its live Application reference and shallow read-only mappings are not a sandbox.
 - `EngineeringPluginHost`: explicit activation/deactivation owner with descriptor/API preflight, duplicate-ID rejection, failed-initialization rollback, reverse-order shutdown, and retained ownership when rollback cleanup fails.
 - `GridForgePlugin`: matches the current lifecycle entry points `plugin_id`, `initialize(context)`, and `shutdown()`.
 - `validate_plugin_descriptor(...)`: pure validation for descriptor type, expected plugin identity, and supported API versions.
 - `SUPPORTED_PLUGIN_API_VERSION`: the SDK API level currently declared as `V2.0`.
 - `core.numerics`: shared numerical problem, CPU reference ODE integration, and capability-based backend dispatch.
+
+## Security and trust boundary
+
+The current `EngineeringPluginHost` is an **in-process lifecycle manager, not a sandbox or security boundary**. Python plugins activated by it execute with GridForge process privileges. The context dataclass is frozen and its outer `services`/`metadata` mappings are read-only, but referenced values remain live objects; `context.application` is the canonical Application instance. A plugin can introspect reachable objects and bypass intended command/service boundaries. JSON Schema, descriptor validation, `MappingProxyType`, underscore-prefixed attributes, and Python-level capability conventions do not contain hostile code.
+
+**Current supported policy: trusted, reviewed in-process plugins only.** Do not load untrusted third-party Python code through this host. The Motor Dynamics integration remains on this compatibility path and must not be silently broken by removing `context.application` or changing its lifecycle contract.
+
+Untrusted plugin execution is a separate architecture item tracked by [issue #836](https://github.com/SubhenduMishra29/GridForge/issues/836): a child process with a narrow, versioned, schema-validated IPC/RPC protocol, explicit resource limits, lifecycle supervision, and no live Application/Core object references. Process isolation is the required boundary; an in-process proxy alone is not sufficient. Until that work is implemented and reviewed, untrusted plugins are unsupported.
 
 ## Ownership rules
 

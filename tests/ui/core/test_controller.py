@@ -12,12 +12,16 @@ from ui.core.controller import Controller
 
 def application_double() -> tuple[Application, dict[str, int], list[object]]:
     application = object.__new__(Application)
-    counters = {"undo": 0, "redo": 0}
+    counters = {"undo": 0, "redo": 0, "undo_project": 0, "redo_project": 0}
     executed: list[object] = []
 
     application.execute = lambda command: executed.append(command) or "executed"
     application.undo = lambda: counters.__setitem__("undo", counters["undo"] + 1) or "undo"
     application.redo = lambda: counters.__setitem__("redo", counters["redo"] + 1) or "redo"
+    application.undo_project = lambda: counters.__setitem__("undo_project", counters["undo_project"] + 1) or "undo_project"
+    application.redo_project = lambda: counters.__setitem__("redo_project", counters["redo_project"] + 1) or "redo_project"
+    application.can_undo_project = lambda: True
+    application.can_redo_project = lambda: False
     application.can_undo = lambda: True
     application.can_redo = lambda: False
     application.undo_count = lambda: 1
@@ -84,8 +88,10 @@ def test_mutation_and_history_delegate_to_application():
         assert controller.execute_command("command") == "executed"
         assert controller.undo() == "undo"
         assert controller.redo() == "redo"
+        assert controller.undo_project() == "undo_project"
+        assert controller.redo_project() == "redo_project"
         assert executed == ["command"]
-        assert counters == {"undo": 1, "redo": 1}
+        assert counters == {"undo": 1, "redo": 1, "undo_project": 1, "redo_project": 1}
         assert controller.can_undo() is True
         assert controller.can_redo() is False
         assert controller.undo_count() == 1
@@ -95,6 +101,8 @@ def test_mutation_and_history_delegate_to_application():
             "can_redo": False,
             "undo_count": 1,
             "redo_count": 0,
+            "can_undo_project": True,
+            "can_redo_project": False,
         }
     finally:
         controller.dispose()

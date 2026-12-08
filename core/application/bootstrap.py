@@ -49,7 +49,7 @@ from .application import Application
 from .command import Command
 from .protection_execution_audit import ProtectionExecutionAuditStore
 from .control_dispatch import ControlTripBatchCommand
-from .commands.selection_commands import DELETE_SELECTION_BATCH, ENGINEERING_UPDATE_BATCH
+from .commands.selection_commands import DELETE_SELECTION_BATCH, MOVE_SELECTION_BATCH, ENGINEERING_UPDATE_BATCH
 from .control_command_handlers import ControlCommandHandlers
 from .command_handlers import build_model_command_handlers
 from .services.electrical_connection_service import ElectricalConnectionCommandHandlers
@@ -69,6 +69,13 @@ from .services.control_service import ControlApplicationService
 from .services.model_service import ModelService
 from .services.protection_configuration_service import ProtectionConfigurationService
 from .services.measurement_channel_service import MeasurementChannelService, MeasurementSampleAttestation
+from .services.acquisition_profile_registry import AcquisitionProfileRegistry
+from .services.acquisition_adapter import AcquisitionHealthService, AcquisitionRuntimeService
+from .services.analog_acquisition_service import AnalogAcquisitionService
+from .services.temperature_acquisition_service import TemperatureAcquisitionService
+from .services.instrumentation_wiring_service import InstrumentationWiringService, InstrumentationWiringCommandHandlers
+from .services.instrumentation_receiver_compatibility import validate_inventory_receiver_bindings
+from .services.temperature_instrument_service import TemperatureInstrumentService, TemperatureInstrumentCommandHandlers
 from .synchronism_check import (
     BypassAuthorization,
     ProjectScopedSynchronismAuditSink,
@@ -135,8 +142,58 @@ def create_application(
             target[command_type] = handler
 
     control_service = ControlApplicationService(ControlConfiguration.empty(initial_context.project_id))
+    instrumentation_wiring_service = InstrumentationWiringService()
+    temperature_instrument_service = TemperatureInstrumentService(instrumentation_wiring_service)
+    measurement_channel_service.bind_instrumentation_wiring_provider(
+        lambda: instrumentation_wiring_service.inventory
+    )
+
+    def validate_instrumentation_inventory(candidate_inventory: Any) -> None:
+        """Keep temperature and PT/CVT MeasurementChannels attached to physical wiring."""
+        temperature_instrument_service.validate_wiring_inventory(candidate_inventory)
+        measurement_channel_service.validate_instrumentation_wiring_inventory(candidate_inventory)
+
+    instrumentation_wiring_service.bind_inventory_validator(
+        validate_instrumentation_inventory
+    )
+    temperature_instrument_service.bind_measurement_channels_provider(
+        lambda: measurement_channel_service.channels
+    )
     application: Application | None = None
     synchronism_guard: Any = None
+
+    def validate_instrumentation_receivers(candidate_inventory: Any) -> tuple[Any, ...]:
+        """Validate candidate wiring against the active project's receiver authorities."""
+        project_id = instrumentation_wiring_service.project_id or "closed-project"
+        mapping = (
+            getattr(application, "_control_signal_mapping", None)
+            if application is not None else None
+        ) or ControlSignalMapping()
+        configuration = protection_configuration_service.configuration
+        if configuration is None:
+            configuration = ProtectionProjectConfiguration(project_id)
+        outcomes = validate_inventory_receiver_bindings(
+            candidate_inventory,
+            control_mapping=mapping,
+            protection_configuration=configuration,
+            channels=measurement_channel_service.channels,
+        )
+        failures = tuple(item for item in outcomes if not item.compatible)
+        if failures:
+            details = "; ".join(
+                f"{item.receiver_kind} {item.receiver_id}/{item.input_id}: "
+                + ", ".join(item.diagnostics)
+                for item in failures
+            )
+            raise ValueError(
+                "Instrumentation receiver reconciliation failed; candidate inventory was rejected: "
+                + details
+            )
+        return outcomes
+
+    instrumentation_wiring_service.bind_receiver_validator(
+        validate_instrumentation_receivers
+    )
 
     def authorize_breaker_close(breaker: Breaker, operation: str) -> bool:
         nonlocal synchronism_guard
@@ -202,6 +259,8 @@ def create_application(
         register_handlers(handlers, build_model_command_handlers(model_service), "model")
         register_handlers(handlers, ElectricalConnectionCommandHandlers().handlers(), "electrical connection")
         register_handlers(handlers, SimpleWireConnectionCommandHandlers().handlers(), "simple wire connectivity")
+        register_handlers(handlers, InstrumentationWiringCommandHandlers(instrumentation_wiring_service).handlers(), "instrumentation wiring")
+        register_handlers(handlers, TemperatureInstrumentCommandHandlers(temperature_instrument_service).handlers(), "temperature instruments")
         register_handlers(handlers, PhaseDomainConductorNetworkCommandHandlers().handlers(), "phase-domain conductor network")
         register_handlers(handlers, JunctionCommandHandlers().handlers(), "junction topology")
         register_handlers(
@@ -516,6 +575,81 @@ def create_application(
                 },
             )
 
+        def execute_selection_move_batch(command: Any, _context: Any, transaction: Any) -> Any:
+            """Execute Core SLD and DraftNetwork placements in one undoable transaction."""
+            children = tuple(command.payload.get("commands", ()))
+            document_id = str(command.payload.get("document_id", "")).strip()
+            if not children or not document_id:
+                raise ValueError("Selection move batch requires child commands and an active SLD document.")
+            active_presentation = getattr(application, "presentation", None)
+            if active_presentation is None or getattr(active_presentation, "document_id", None) != document_id:
+                raise ValueError("Selection move batch does not target the active SLD document.")
+            document = application.sld_service.document
+            draft_snapshot = application.read_draft_network(document_id)
+            draft_snapshot = draft_snapshot if isinstance(draft_snapshot, Mapping) else {}
+            draft_by_id = {
+                str(item.get("draft_id", "")): item
+                for item in draft_snapshot.get("equipment", ())
+                if isinstance(item, Mapping)
+            }
+            seen: set[tuple[str, str]] = set()
+            has_draft = False
+            for child in children:
+                if not isinstance(child, Command):
+                    raise TypeError("Selection move batch contains a non-command child.")
+                if child.command_type == "sld.set_node_positions":
+                    positions = child.payload.get("positions", ())
+                    if not isinstance(positions, (tuple, list)) or not positions:
+                        raise ValueError("Core SLD move child requires at least one position.")
+                    for position in positions:
+                        if not isinstance(position, Mapping):
+                            raise TypeError("Core SLD move position must be a mapping.")
+                        identity = str(position.get("node_id", "")).strip()
+                        node = document.model.get_node_optional(identity) if identity else None
+                        if node is None:
+                            raise ValueError(f"Selection move preflight could not resolve SLD node {identity!r}.")
+                        key = (child.command_type, identity)
+                        if key in seen:
+                            raise ValueError(f"Selection move batch contains duplicate SLD node {identity!r}.")
+                        seen.add(key)
+                elif child.command_type == "draft.update_equipment":
+                    has_draft = True
+                    if str(child.payload.get("document_id", "")).strip() != document_id:
+                        raise ValueError("Draft move child does not belong to the active SLD document.")
+                    identity = str(child.payload.get("draft_id", "")).strip()
+                    item = draft_by_id.get(identity)
+                    changes = child.payload.get("changes", {})
+                    placement = changes.get("placement") if isinstance(changes, Mapping) else None
+                    if item is None:
+                        raise ValueError(f"Selection move preflight could not resolve DraftNetwork equipment {identity!r}.")
+                    if (
+                        not isinstance(placement, (tuple, list))
+                        or len(placement) != 2
+                        or any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)) for value in placement)
+                    ):
+                        raise ValueError(f"Draft move for {identity!r} requires a finite two-dimensional placement.")
+                    key = (child.command_type, identity)
+                    if key in seen:
+                        raise ValueError(f"Selection move batch contains duplicate DraftNetwork equipment {identity!r}.")
+                    seen.add(key)
+                else:
+                    raise ValueError(f"Selection move batch does not support child command {child.command_type!r}.")
+            if not has_draft:
+                raise ValueError("Selection move batch is reserved for moves containing DraftNetwork equipment.")
+            # All selected owners are resolved before the first mutation. Child
+            # handlers register their inverse operations in this same transaction.
+            for child in children:
+                command_manager.execute_in_transaction(child, transaction)
+            return ApplicationResult.success_result(
+                message=f"Atomically moved {len(seen)} selected SLD objects.",
+                metadata={"document_id": document_id, "atomic": True},
+            )
+
+        command_manager.register_handler(
+            MOVE_SELECTION_BATCH,
+            execute_selection_move_batch,
+        )
+
         command_manager.register_handler(
             DELETE_SELECTION_BATCH,
             execute_selection_delete_batch,
@@ -527,6 +661,7 @@ def create_application(
             if len(children) < 2:
                 raise ValueError("Engineering update batch requires at least two equipment updates.")
             identities: set[tuple[str, str]] = set()
+            validated_children: list[tuple[Command, str]] = []
             excluded = {
                 "model.update_current_transformer",
                 "model.update_potential_transformer",
@@ -551,12 +686,18 @@ def create_application(
                 if not identity or key in identities:
                     raise ValueError("Engineering update batch contains an empty or duplicate equipment identity.")
                 identities.add(key)
+                validated_children.append((child, identity))
 
             # All child commands have already been prepared and canonically
             # validated by EngineeringUpdatePreparer before this handler runs.
             # The child handlers now share one transaction and one history entry.
-            for child in children:
-                command_manager.execute_in_transaction(child, transaction)
+            for child, identity in validated_children:
+                try:
+                    command_manager.execute_in_transaction(child, transaction)
+                except Exception as exc:
+                    raise ValueError(
+                        f"Engineering batch update failed for equipment {identity}: {exc}"
+                    ) from exc
             return ApplicationResult.success_result(
                 message=f"Atomically updated {len(children)} selected equipment items.",
                 metadata={
@@ -603,10 +744,9 @@ def create_application(
         insertion_service = ElectricalInsertionService(
             command_executor=command_manager.execute_in_transaction,
         )
-        command_manager.register_handler(
-            "connectivity.insert_equipment_into_connection",
-            ElectricalInsertionCommandHandlers(insertion_service).execute,
-        )
+        insertion_handlers = ElectricalInsertionCommandHandlers(insertion_service)
+        for command_type, handler in insertion_handlers.handlers().items():
+            command_manager.register_handler(command_type, handler)
         def draft_provider(document_id=None):
             if application is None:
                 return None
@@ -637,8 +777,14 @@ def create_application(
         measurement_channel_service=measurement_channel_service,
         control_service=control_service,
         protection_execution_audit_store=protection_execution_audit_store,
+        instrumentation_wiring_service=instrumentation_wiring_service,
+        temperature_instrument_service=temperature_instrument_service,
     )
     measurement_channel_service.bind_execution_lock(application._execution_lock)
+    application.acquisition_health_service = (
+        AcquisitionHealthService(measurement_channel_service, clock=measurement_clock)
+        if measurement_clock is not None else None
+    )
 
     def measurement_channel_is_referenced(channel_id: str) -> bool:
         if protection_configuration_service.references_measurement_channel(channel_id):
@@ -676,7 +822,6 @@ def create_application(
     # No motor handlers are registered until that plugin is explicitly loaded.
     application.motor_dynamics_composition = MotorDynamicsComposition(application)
 
-    application.set_draft_network(DraftNetwork.empty(initial_context.project_id, 1))
     application.protection_configuration_service = protection_configuration_service
     initial_protection_runtime = ProtectionRuntime(
         network, protection_configuration_service.configuration, activation_generation=1
@@ -747,13 +892,21 @@ def create_application(
 
     persistence = ProjectPersistenceService()
     dynamic_models = DynamicMachineModelRegistry()
+    acquisition_profile_registry = AcquisitionProfileRegistry()
+    analog_acquisition_service = AnalogAcquisitionService(measurement_channel_service)
+    temperature_acquisition_service = TemperatureAcquisitionService(measurement_channel_service)
+    active_acquisition_profiles: tuple[Mapping[str, Any], ...] = ()
 
     def activate_project_state(context: ProjectContext | None, loaded, network: Network, generation: int):
         """Install project-scoped protection/dynamic runtime state transactionally."""
-        nonlocal synchronism_guard
+        nonlocal synchronism_guard, active_acquisition_profiles
+        previous_acquisition_profiles = active_acquisition_profiles
+        previous_acquisition_registry_state = acquisition_profile_registry.snapshot_state()
         previous_configuration = protection_configuration_service.configuration
         previous_synchronism_guard = synchronism_guard
         previous_measurement_state = measurement_channel_service.snapshot_state()
+        previous_wiring_state = instrumentation_wiring_service.snapshot_state()
+        previous_temperature_state = temperature_instrument_service.snapshot_state()
         previous_protection_runtime = application.protection_runtime
         previous_protection_presentation = getattr(application, "protection_presentation", None)
         # Capture the exact pre-transition authority. Reconstructing a synthetic
@@ -769,7 +922,6 @@ def create_application(
         previous_draft_collection = application.draft_network_collection
         previous_draft = application.draft_network
         previous_study_cases = dict(application._study_cases)
-        previous_drawing_register = application.drawing_register
 
         def restore_control_runtime() -> None:
             if not previous_control_active:
@@ -783,9 +935,13 @@ def create_application(
             application.configure_control_signal_mapping(previous_control_signal_mapping)
 
         def restore_project_state() -> None:
-            nonlocal synchronism_guard
+            nonlocal synchronism_guard, active_acquisition_profiles
+            active_acquisition_profiles = previous_acquisition_profiles
+            acquisition_profile_registry.restore_state(previous_acquisition_registry_state)
             synchronism_guard = previous_synchronism_guard
             measurement_channel_service.restore_state(previous_measurement_state)
+            instrumentation_wiring_service.restore_state(previous_wiring_state)
+            temperature_instrument_service.restore_state(previous_temperature_state)
             if previous_configuration is None:
                 protection_configuration_service.deactivate()
             else:
@@ -796,7 +952,6 @@ def create_application(
             if previous_draft_collection is None:
                 application.set_draft_network(previous_draft)
             application._study_cases = dict(previous_study_cases)
-            application.configure_drawing_register(previous_drawing_register)
             dynamic_models.replace(previous_dynamic_models)
             restore_control_runtime()
 
@@ -805,14 +960,39 @@ def create_application(
             # validating protection bindings or composing ProtectionRuntime.
             # The loaded definitions are configuration only; activation binds
             # them to this candidate Network and project generation.
+            instrumentation_wiring_service.activate(
+                context,
+                loaded.instrumentation_wiring if context is not None and loaded is not None else None,
+                network=network if context is not None else None,
+                generation=generation,
+            )
+            temperature_instrument_service.activate(
+                context,
+                loaded.temperature_instruments if context is not None and loaded is not None else None,
+                network=network if context is not None else None,
+                generation=generation,
+            )
             measurement_channel_service.activate(
                 context,
                 network,
                 loaded.measurement_definitions if context is not None and loaded is not None else (),
                 generation=generation,
             )
+            temperature_instrument_service.validate_measurement_channels()
             if context is None:
-                application.configure_drawing_register(None)
+                acquisition_profile_registry.deactivate()
+            else:
+                acquisition_profile_registry.activate(
+                    project_id=context.project_id,
+                    profiles=loaded.acquisition_profiles if loaded is not None else (),
+                    network=network,
+                    channels=measurement_channel_service.channels,
+                )
+            active_acquisition_profiles = (
+                tuple(dict(item) for item in loaded.acquisition_profiles)
+                if context is not None and loaded is not None else ()
+            )
+            if context is None:
                 application.set_draft_network_collection(None)
                 control_service.activate(ControlConfiguration.empty("closed-project"))
                 application.control_engine.deactivate()
@@ -824,15 +1004,6 @@ def create_application(
                 application.set_draft_network(DraftNetwork.empty(context.project_id if context is not None else "closed-project", generation))
                 application._study_cases = {}
             else:
-                candidate_drawing_register = (
-                    getattr(loaded, "drawing_register", None) if loaded is not None else None
-                )
-                if candidate_drawing_register is None:
-                    from .drawing_register import DrawingRegisterSnapshot
-                    candidate_drawing_register = DrawingRegisterSnapshot(project_id=context.project_id)
-                if candidate_drawing_register.project_id != context.project_id:
-                    raise ValueError("Drawing Register project_id does not match the candidate project.")
-                application.configure_drawing_register(candidate_drawing_register)
                 configuration = (
                     loaded.protection_configuration
                     if loaded is not None and loaded.protection_configuration is not None
@@ -873,6 +1044,10 @@ def create_application(
                 application.configure_control_signal_mapping(
                     loaded.control_signal_mapping if loaded is not None else None
                 )
+                # Wiring is activated before receiver registries. Reconcile only
+                # after candidate MeasurementChannels, Protection and Control
+                # mappings are installed, still inside the lifecycle rollback scope.
+                instrumentation_wiring_service.validate_receiver_bindings()
                 if loaded is None:
                     dynamic_models.replace(())
                 else:
@@ -961,9 +1136,6 @@ def create_application(
         if loaded is not None:
             if loaded.context.project_id != context.project_id:
                 raise ValueError("Loaded ProjectContext does not match the candidate project.")
-            drawing_register = getattr(loaded, "drawing_register", None)
-            if drawing_register is not None and drawing_register.project_id != context.project_id:
-                raise ValueError("Drawing Register project_id does not match the candidate project.")
             for association in loaded.dynamic_models:
                 if association.project_id != context.project_id:
                     raise ValueError(
@@ -1046,7 +1218,7 @@ def create_application(
         # installed only by the successful activation transaction.
         return persistence.load(path)
 
-    def save_project(context, active_network, presentation, path, presentation_collection=None, protection_snapshot=None, drawing_register_snapshot=None):
+    def save_project(context, active_network, presentation, path, presentation_collection=None, protection_snapshot=None):
         persistence.save(
             context,
             active_network,
@@ -1060,7 +1232,10 @@ def create_application(
             draft_network_collection=application.draft_network_collection,
             presentation_collection=presentation_collection,
             study_cases=application.study_cases,
-            drawing_register=(drawing_register_snapshot or application.drawing_register),
+            instrumentation_wiring=instrumentation_wiring_service.inventory,
+            temperature_instruments=temperature_instrument_service.inventory,
+            configuration_reviews=application.configuration_reviews,
+            acquisition_profiles=acquisition_profile_registry.serialize_definitions(),
             protection_presentation=(                application.protection_presentation.to_dict()
                 if callable(getattr(getattr(application, "protection_presentation", None), "to_dict", None))
                 else getattr(application, "protection_presentation", None)
@@ -1069,12 +1244,42 @@ def create_application(
     def new_network() -> Network:
         return Network()
 
-    application.dynamic_models = dynamic_models
-    if initial_context is not None:
-        from .drawing_register import DrawingRegisterSnapshot
-        application.configure_drawing_register(
-            DrawingRegisterSnapshot(project_id=initial_context.project_id)
+    def upsert_acquisition_profile(profile: Mapping[str, Any]):
+        context = application.project_lifecycle.context
+        if context is None or acquisition_profile_registry.project_id != context.project_id:
+            raise RuntimeError("Acquisition profile authoring requires the active project's registry.")
+        return acquisition_profile_registry.upsert_profile(
+            profile, network=application.project_lifecycle.network,
+            channels=measurement_channel_service.channels,
         )
+
+    def remove_acquisition_profile(profile_id: str) -> None:
+        context = application.project_lifecycle.context
+        if context is None or acquisition_profile_registry.project_id != context.project_id:
+            raise RuntimeError("Acquisition profile editing requires the active project's registry.")
+        acquisition_profile_registry.remove_profile(
+            profile_id, network=application.project_lifecycle.network,
+            channels=measurement_channel_service.channels,
+        )
+
+    application.dynamic_models = dynamic_models
+    application.upsert_acquisition_profile = upsert_acquisition_profile
+    application.remove_acquisition_profile = remove_acquisition_profile
+    application.acquisition_profile_registry = acquisition_profile_registry
+    application.analog_acquisition_service = analog_acquisition_service
+    application.temperature_acquisition_service = temperature_acquisition_service
+    application.acquisition_runtime_service = (
+        AcquisitionRuntimeService(
+            registry=acquisition_profile_registry,
+            analog_service=analog_acquisition_service,
+            temperature_service=temperature_acquisition_service,
+            measurement_channel_service=measurement_channel_service,
+            health_service=application.acquisition_health_service,
+        )
+        if application.acquisition_health_service is not None else None
+    )
+    application.instrumentation_wiring_service = instrumentation_wiring_service
+    application.temperature_instrument_service = temperature_instrument_service
 
     lifecycle = ProjectLifecycleService(
         network=network,
@@ -1095,8 +1300,10 @@ def create_application(
         return configuration.create_snapshot(generation)
 
     lifecycle.configure_protection_snapshot_provider(protection_snapshot_for_project)
-    lifecycle.configure_drawing_register_snapshot_provider(application.drawing_register_snapshot_for_project)
     application.attach_project_lifecycle(lifecycle)
+    # Draft initialization reads Application.presentation, which is lifecycle-owned.
+    # Attach the lifecycle first so initial composition does not access an unconfigured service.
+    application.set_draft_network(DraftNetwork.empty(initial_context.project_id, lifecycle.activation_generation))
     application.revision_service.initialize_from_network(
         topology_revision=network.state.topology_revision,
     )
@@ -1297,7 +1504,7 @@ def create_application(
             return None
         machine_system = MultiMachineSystem(prepared.machines)
         event_state = TransientEventState.from_snapshot(prepared.network)
-        network_runtime = TransientNetworkRuntime(event_state, machine_system)
+        network_runtime = TransientNetworkRuntime(event_state, machine_system, thermal_environment=prepared.thermal_environment, base_mva=prepared.base_mva, bus_voltage_bases_kv=prepared.bus_voltage_bases_kv)
         event_manager = EventManager()
         configure_transient_events(request, event_manager, event_state)
         dae_solver = DAESolver(machine_system, network_runtime.solve, prepared.mechanical_powers, integrator=Integrator("RK4"))
@@ -1484,15 +1691,30 @@ def recover_application(
         # workspace, and degraded-instance integrity check has passed.
         recovery_composition.commit_replacement(replacement)
         return replacement
-    except BaseException:
+    except BaseException as recovery_error:
         # The composition owner holds UI/workspace resources that are outside
-        # the headless Application's ownership. Dispose that staged graph before
-        # releasing the candidate's executor; disposal is required to be safe
-        # even when configuration or activation failed partway through.
+        # the headless Application's ownership. Attempt both cleanup operations,
+        # but never let a cleanup failure replace the recovery failure that
+        # explains why the candidate could not be committed.
+        cleanup_errors: list[tuple[str, BaseException]] = []
         try:
             recovery_composition.dispose_replacement(replacement)
-        finally:
-            replacement._commit_executor.shutdown(wait=False, cancel_futures=True)
+        except BaseException as cleanup_error:
+            cleanup_errors.append(("candidate UI disposal", cleanup_error))
+        try:
+            replacement.shutdown(wait=False)
+        except BaseException as cleanup_error:
+            cleanup_errors.append(("replacement Application shutdown", cleanup_error))
+
+        for cleanup_stage, cleanup_error in cleanup_errors:
+            try:
+                recovery_error.add_note(
+                    f"Recovery cleanup also failed during {cleanup_stage}: "
+                    f"{type(cleanup_error).__name__}: {cleanup_error}"
+                )
+            except (AttributeError, TypeError):
+                # Preserve the primary exception on runtimes without notes.
+                pass
         raise
 
 

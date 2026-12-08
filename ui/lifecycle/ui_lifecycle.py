@@ -102,16 +102,39 @@ class UILifecycle:
             self._phase = UILifecyclePhase.CLOSED
             return self._phase
 
-        # The document must be closed while DOCUMENT_READY is still the
-        # active phase; close_document() intentionally rejects every other
-        # phase. Only then enter CLOSING and tear down the workspace.
-        self.close_document()
+        # Attempt every teardown stage even if an earlier owner fails.
+        # A failed document close must not prevent workspace/editor disposal,
+        # and a failed workspace teardown must not prevent final presentation
+        # cleanup. Preserve the first exception for existing callers and add
+        # later failures as diagnostic notes.
+        errors: list[BaseException] = []
+        if self._phase is UILifecyclePhase.DOCUMENT_READY:
+            try:
+                self.close_document()
+            except BaseException as exc:
+                errors.append(exc)
+
         self._phase = UILifecyclePhase.CLOSING
-        if self._workspace_teardown is not None:
-            self._workspace_teardown()
-        if self._cleanup is not None:
-            self._cleanup()
+        for callback in (self._workspace_teardown, self._cleanup):
+            if callback is None:
+                continue
+            try:
+                callback()
+            except BaseException as exc:
+                errors.append(exc)
+
         self._phase = UILifecyclePhase.CLOSED
+        if errors:
+            first_error = errors[0]
+            for additional_error in errors[1:]:
+                try:
+                    first_error.add_note(
+                        "Additional UI lifecycle teardown failure: "
+                        f"{type(additional_error).__name__}: {additional_error}"
+                    )
+                except (AttributeError, TypeError):
+                    pass
+            raise first_error
         return self._phase
 
     def _advance(self, phase: UILifecyclePhase) -> None:

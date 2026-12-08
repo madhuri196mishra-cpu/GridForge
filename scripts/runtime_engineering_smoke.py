@@ -76,7 +76,13 @@ def main_smoke() -> None:
         app.processEvents()
 
         application = controller.application
-        draft = application.draft_network
+        presentation = application.presentation
+        if presentation is None:
+            raise SystemExit("Runtime smoke: active SLD presentation is missing.")
+        document_id = presentation.document_id
+        draft = application.capture_draft_network_snapshot(document_id)
+        if draft is None:
+            raise SystemExit("Runtime smoke: active document DraftNetwork snapshot is missing.")
         draft_buses = tuple(
             item for item in draft.equipment
             if str(getattr(item, "equipment_type", "")).lower() == "bus"
@@ -89,6 +95,7 @@ def main_smoke() -> None:
                 project_id=draft.project_id,
                 activation_generation=draft.activation_generation,
                 draft_network=draft.to_dict(),
+                document_id=document_id,
             )
         )
         if not commit_result.success:
