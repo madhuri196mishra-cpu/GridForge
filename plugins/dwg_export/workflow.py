@@ -143,6 +143,7 @@ class DWGExportWorkflow:
             }
             self._write_journal(journal_path, journal)
 
+            register_commit_succeeded = False
             try:
                 for index, kind in enumerate(ordered):
                     final_path = targets[kind]
@@ -168,6 +169,7 @@ class DWGExportWorkflow:
                     journal["state"] = "REGISTER_COMMIT_PENDING"
                     self._write_journal(journal_path, journal)
                     on_published(results)
+                    register_commit_succeeded = True
                     journal["state"] = "REGISTER_COMMITTED"
                     self._write_journal(journal_path, journal)
                 journal["state"] = "COMPLETE"
@@ -177,11 +179,9 @@ class DWGExportWorkflow:
                 # be referenced by the authoritative Drawing Register. Never
                 # delete them unless the caller confirms an exact compensating
                 # Application operation.
-                if on_published is not None and journal.get("state") in {
-                    "REGISTER_COMMITTED", "REGISTER_COMMIT_PENDING"
-                }:
+                if register_commit_succeeded:
                     compensation_error: Exception | None = None
-                    if on_publish_rollback is not None and journal.get("state") == "REGISTER_COMMITTED":
+                    if on_publish_rollback is not None:
                         try:
                             on_publish_rollback(results)
                         except Exception as exc:
