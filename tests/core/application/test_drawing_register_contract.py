@@ -10,6 +10,8 @@ from core.application.drawing_register import (
     APPEND_DRAWING_REVISION,
     create_drawing_record_command,
     append_drawing_revision_command,
+    RESTORE_DRAWING_RECORD,
+    restore_drawing_record_command,
 )
 
 
@@ -115,3 +117,54 @@ def test_drawing_record_command_payload_round_trips_frozen_revision_sequence():
     restored = DrawingRecord.from_dict(command.payload["record"])
 
     assert restored == _record()
+
+def test_drawing_register_compensation_restores_only_exact_current_record():
+    original = _record()
+    current = original.append_revision(_revision("B"))
+    snapshot = DrawingRegisterSnapshot(project_id="project-1", records=(current,))
+
+    restored = snapshot.restore_record(
+        expected_current=current,
+        replacement=original,
+    )
+
+    assert restored.records == (original,)
+    assert snapshot.records == (current,)
+
+
+def test_drawing_register_compensation_rejects_stale_current_record():
+    original = _record()
+    current = original.append_revision(_revision("B"))
+    stale = original.append_revision(_revision("C"))
+    snapshot = DrawingRegisterSnapshot(project_id="project-1", records=(current,))
+
+    with pytest.raises(RuntimeError, match="refusing stale compensation"):
+        snapshot.restore_record(
+            expected_current=stale,
+            replacement=original,
+        )
+
+
+def test_drawing_register_compensation_can_remove_exactly_created_record():
+    created = _record()
+    snapshot = DrawingRegisterSnapshot(project_id="project-1", records=(created,))
+
+    restored = snapshot.restore_record(
+        expected_current=created,
+        replacement=None,
+    )
+
+    assert restored.records == ()
+
+
+def test_drawing_register_compensation_command_is_immutable_and_identity_bound():
+    original = _record()
+    current = original.append_revision(_revision("B"))
+    command = restore_drawing_record_command(current, original)
+
+    assert command.command_type == RESTORE_DRAWING_RECORD
+    assert command.payload["expected_current"]["drawing_id"] == "drawing-1"
+    assert command.payload["replacement"]["revisions"][-1]["revision"] == "A"
+    with pytest.raises(TypeError):
+        command.payload["expected_current"]["drawing_id"] = "tampered"
+
