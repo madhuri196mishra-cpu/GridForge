@@ -636,7 +636,11 @@ class CommitNetworkHandler:
             ),))
         # Refuse a captured payload that no longer represents the active
         # document's authoring state before any Core mutation or draft clearing.
-        if snapshot.to_dict() != active_draft.to_dict():
+        # The immutable command boundary recursively freezes containers; thaw
+        # the Application-owned snapshot through the same normalization so
+        # tuple/list representation cannot create a false stale-snapshot result.
+        active_payload = _thaw_payload(active_draft.to_dict())
+        if snapshot.to_dict() != active_payload:
             raise DraftNetworkValidationError((self._validation_diagnostic(
                 snapshot,
                 document_id,
