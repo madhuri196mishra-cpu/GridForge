@@ -8,14 +8,13 @@ from __future__ import annotations
 
 from hashlib import sha256
 from math import cos, radians, sin
-from typing import Mapping
 
 from core.application.read_models import NetworkReadModel
 from plugins.dwg_export.application_adapter import ApplicationDrawingSnapshotAdapter
 from plugins.dwg_export.coordinate_transform import SLDCoordinateTransform
 from plugins.dwg_export.drawing_plan import DrawingEntity, SymbolProfile
 from plugins.dwg_export.source_snapshot import ApplicationDrawingSnapshot
-from plugins.dwg_export.symbol_registry import SymbolRegistry
+from plugins.dwg_export.symbol_registry import SymbolDefinition, SymbolRegistry
 from ui.equipment.symbol.symbol_base import SymbolBase
 from ui.sld.sld_document import SLDDocument
 from ui.sld.sld_model import SLDEndpoint, SLDEndpointKind, SLDNode
@@ -78,7 +77,6 @@ class SLDDrawingSnapshotAdapter:
     ) -> tuple[DrawingEntity, ...]:
         elements = {item.object_id: item for item in network.elements}
         layers = {item.layer_id: item for item in document.layers}
-        nodes = {item.node_id: item for item in document.model.nodes}
         visible_nodes: dict[str, SLDNode] = {}
         entities: list[DrawingEntity] = []
 
@@ -99,6 +97,9 @@ class SLDDrawingSnapshotAdapter:
             definition = self._symbol_registry.resolve(node.presentation.definition_id, profile)
             visible_nodes[node.node_id] = node
             entities.append(self._symbol_entity(node, layer.name, definition, profile))
+
+        if not visible_nodes:
+            raise RuntimeError("The active SLD has no visible equipment symbols to export.")
 
         for connection in sorted(document.model.connections, key=lambda item: item.connection_id):
             layer = layers[connection.layer_id]
@@ -165,7 +166,9 @@ class SLDDrawingSnapshotAdapter:
 
         return self._coordinate_transform.transform_entities(tuple(entities))
 
-    def _symbol_entity(self, node: SLDNode, layer_name: str, definition, profile: SymbolProfile) -> DrawingEntity:
+    def _symbol_entity(
+        self, node: SLDNode, layer_name: str, definition: SymbolDefinition, profile: SymbolProfile
+    ) -> DrawingEntity:
         presentation = node.presentation
         if not isinstance(presentation, SymbolBase):
             raise TypeError("SLD node presentation must be a SymbolBase.")
@@ -240,7 +243,7 @@ class SLDDrawingSnapshotAdapter:
     def _terminal_offset(
         self,
         node: SLDNode,
-        definition,
+        definition: SymbolDefinition,
         endpoint: SLDEndpoint,
     ) -> tuple[float, float]:
         anchor_name = (
