@@ -666,6 +666,206 @@ class SnapSystem:
 
     # --------------------------------------------------------
 
+    def snap_equipment_terminal(
+        self,
+        scene_pos: Any,
+        *,
+        equipment_id: str,
+        terminal_role: str,
+        terminal_id: str | None = None,
+        object_tolerance: float | None = None,
+    ) -> SnapResult | None:
+        """Resolve one explicitly selected equipment terminal without nearest-point reselection.
+
+        The canonical endpoint key is equipment_id + terminal_role. The
+        presentation terminal_id, when supplied, is an additional consistency
+        check only; it is never promoted into electrical endpoint identity.
+        """
+        self._ensure_active()
+        self._validate_point(scene_pos, "scene_pos")
+        if not isinstance(equipment_id, str) or not equipment_id.strip():
+            raise ValueError("equipment_id must be a non-empty string.")
+        if not isinstance(terminal_role, str) or not terminal_role.strip():
+            raise ValueError("terminal_role must be a non-empty string.")
+        if terminal_id is not None and (
+            not isinstance(terminal_id, str) or not terminal_id.strip()
+        ):
+            raise ValueError("terminal_id must be a non-empty string when supplied.")
+
+        tolerance = self.tolerance if object_tolerance is None else float(object_tolerance)
+        self._validate_tolerance(tolerance)
+        matches: list[tuple[Any, Any, str | None, str]] = []
+        for item in tuple(self._registered_items.values()):
+            if not isinstance(item, EquipmentItem):
+                continue
+            if str(getattr(item, "object_id", "")) != equipment_id:
+                continue
+            if not self._is_attached_to_active_scene(item):
+                self.unregister_item(item)
+                continue
+            if not self._is_effectively_visible(item):
+                continue
+            for candidate in self._get_item_snap_points(item):
+                (
+                    position, object_id, candidate_terminal_id, candidate_role,
+                    _bus_id, _attachment_id, _draft_id, _draft_role,
+                    _draft_equipment_type,
+                ) = self._normalize_candidate(candidate, item)
+                if str(object_id) != equipment_id or str(candidate_role) != terminal_role:
+                    continue
+                matches.append((item, position, candidate_terminal_id, candidate_role))
+
+        # Missing or duplicate canonical terminal declarations are not
+        # resolved by registration order or presentation terminal IDs.
+        if len(matches) != 1:
+            return None
+        item, position, candidate_terminal_id, candidate_role = matches[0]
+        if terminal_id is not None and str(candidate_terminal_id) != terminal_id:
+            return None
+        distance = self._distance(scene_pos, position)
+        if distance > tolerance:
+            return None
+        return SnapResult(
+            position=QPointF(float(position.x()), float(position.y())),
+            snap_type=SnapType.OBJECT,
+            object_id=equipment_id,
+            source=item,
+            terminal_id=candidate_terminal_id,
+            terminal_name=candidate_role,
+            distance=distance,
+        )
+
+
+    def snap_draft_terminal(
+        self,
+        scene_pos: Any,
+        *,
+        draft_id: str,
+        equipment_type: str,
+        terminal_role: str,
+        terminal_id: str | None = None,
+        object_tolerance: float | None = None,
+    ) -> SnapResult | None:
+        """Resolve one exact terminal on an uncommitted DraftNetwork presentation."""
+        self._ensure_active()
+        self._validate_point(scene_pos, "scene_pos")
+        for value, name in ((draft_id, "draft_id"), (equipment_type, "equipment_type"), (terminal_role, "terminal_role")):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string.")
+        if terminal_id is not None and (not isinstance(terminal_id, str) or not terminal_id.strip()):
+            raise ValueError("terminal_id must be non-empty when supplied.")
+        tolerance = self.tolerance if object_tolerance is None else float(object_tolerance)
+        self._validate_tolerance(tolerance)
+        matches = []
+        for item in tuple(self._registered_items.values()):
+            if not bool(getattr(item, "is_draft_presentation", False)):
+                continue
+            if str(getattr(item, "object_id", "")) != draft_id:
+                continue
+            if str(getattr(item, "_element_type", "")).strip().lower() != equipment_type.strip().lower():
+                continue
+            if not self._is_attached_to_active_scene(item):
+                self.unregister_item(item)
+                continue
+            if not self._is_effectively_visible(item):
+                continue
+            for candidate in self._get_item_snap_points(item):
+                normalized = self._normalize_candidate(candidate, item)
+                position, object_id, candidate_id, candidate_role, _bus_id, _attachment_id, candidate_draft, draft_role, draft_type = normalized
+                if (
+                    str(object_id) != draft_id
+                    or str(candidate_draft) != draft_id
+                    or str(candidate_role) != terminal_role
+                    or str(draft_role) != terminal_role
+                    or str(draft_type).strip().lower() != equipment_type.strip().lower()
+                ):
+                    continue
+                if terminal_id is not None and str(candidate_id) != terminal_id:
+                    continue
+                matches.append((item, position, candidate_id, candidate_role))
+        if len(matches) != 1:
+            return None
+        item, position, candidate_id, candidate_role = matches[0]
+        distance = self._distance(scene_pos, position)
+        if distance > tolerance:
+            return None
+        return SnapResult(
+            position=QPointF(float(position.x()), float(position.y())),
+            snap_type=SnapType.OBJECT,
+            object_id=draft_id,
+            source=item,
+            terminal_id=candidate_id,
+            terminal_name=candidate_role,
+            draft_id=draft_id,
+            draft_terminal_role=candidate_role,
+            draft_equipment_type=equipment_type.strip().lower(),
+            distance=distance,
+        )
+
+
+    def snap_draft_bus_attachment(
+        self,
+        scene_pos: Any,
+        *,
+        draft_id: str,
+        attachment_id: str,
+        object_tolerance: float | None = None,
+    ) -> SnapResult | None:
+        """Resolve one exact attachment on an uncommitted DraftNetwork Bus."""
+        self._ensure_active()
+        self._validate_point(scene_pos, "scene_pos")
+        for value, name in ((draft_id, "draft_id"), (attachment_id, "attachment_id")):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string.")
+        tolerance = self.tolerance if object_tolerance is None else float(object_tolerance)
+        self._validate_tolerance(tolerance)
+        matches = []
+        for item in tuple(self._registered_items.values()):
+            if not bool(getattr(item, "is_draft_presentation", False)):
+                continue
+            if str(getattr(item, "object_id", "")) != draft_id:
+                continue
+            if str(getattr(item, "_element_type", "")).strip().lower() != "bus":
+                continue
+            if not self._is_attached_to_active_scene(item):
+                self.unregister_item(item)
+                continue
+            if not self._is_effectively_visible(item):
+                continue
+            for candidate in self._get_item_snap_points(item):
+                normalized = self._normalize_candidate(candidate, item)
+                position, object_id, _terminal_id, _terminal_name, bus_id, candidate_attachment, candidate_draft, _draft_role, draft_type = normalized
+                if (
+                    str(object_id) == draft_id
+                    and str(bus_id) == draft_id
+                    and str(candidate_draft) == draft_id
+                    and str(candidate_attachment) == attachment_id
+                    and str(draft_type).strip().lower() == "bus"
+                ):
+                    matches.append((item, position, candidate_attachment))
+        if len(matches) != 1:
+            return None
+        item, position, candidate_attachment = matches[0]
+        distance = self._distance(scene_pos, position)
+        if distance > tolerance:
+            return None
+        return SnapResult(
+            position=QPointF(float(position.x()), float(position.y())),
+            snap_type=SnapType.OBJECT,
+            object_id=draft_id,
+            source=item,
+            bus_id=draft_id,
+            attachment_id=candidate_attachment,
+            draft_id=draft_id,
+            draft_equipment_type="bus",
+            distance=distance,
+        )
+
+    # ========================================================
+    # MAIN SNAP API
+    # ========================================================
+
+
     def snap_endpoint(
         self,
         scene_pos: Any,
