@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Mapping
+from uuid import uuid4
+
+from .command import Command
 
 
 DRAWING_REGISTER_SCHEMA = 1
@@ -135,6 +138,35 @@ class DrawingRecord:
         )
 
 
+CREATE_DRAWING_RECORD = "drawing_register.create_record"
+APPEND_DRAWING_REVISION = "drawing_register.append_revision"
+
+
+def create_drawing_record_command(record: DrawingRecord) -> Command:
+    """Build an immutable Application command to register a new drawing."""
+    if not isinstance(record, DrawingRecord):
+        raise TypeError("record must be a DrawingRecord.")
+    return Command(
+        CREATE_DRAWING_RECORD,
+        {"record": record.to_dict()},
+        command_id=uuid4(),
+    )
+
+
+def append_drawing_revision_command(
+    drawing_id: str, revision: DrawingRevision
+) -> Command:
+    """Build an immutable Application command to append a drawing issue."""
+    identity = _required_text(drawing_id, "drawing_id")
+    if not isinstance(revision, DrawingRevision):
+        raise TypeError("revision must be a DrawingRevision.")
+    return Command(
+        APPEND_DRAWING_REVISION,
+        {"drawing_id": identity, "revision": revision.to_dict()},
+        command_id=uuid4(),
+    )
+
+
 @dataclass(frozen=True)
 class DrawingRegisterSnapshot:
     """Detached, serializable drawing register state for one project."""
@@ -205,3 +237,6 @@ class DrawingRegisterSnapshot:
             schema=data.get("schema"),
             records=tuple(DrawingRecord.from_dict(item) for item in records),
         )
+
+
+__all__ = ["DRAWING_REGISTER_SCHEMA", "DrawingRevision", "DrawingRecord", "DrawingRegisterSnapshot", "CREATE_DRAWING_RECORD", "APPEND_DRAWING_REVISION", "create_drawing_record_command", "append_drawing_revision_command"]
