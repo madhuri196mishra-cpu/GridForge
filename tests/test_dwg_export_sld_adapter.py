@@ -134,7 +134,7 @@ def _document(*, route_ownership: str = "engineer") -> SLDDocument:
     return SLDDocument("sld-01", project_id="project-01", model=model)
 
 
-def _adapter() -> SLDDrawingSnapshotAdapter:
+def _adapter(symbol_mapping: dict[str, str] | None = None) -> SLDDrawingSnapshotAdapter:
     application_adapter = ApplicationDrawingSnapshotAdapter(
         _Application(),
         project_id="project-01",
@@ -143,6 +143,7 @@ def _adapter() -> SLDDrawingSnapshotAdapter:
         application_adapter,
         coordinate_transform=_coordinate_transform(),
         symbol_registry=_symbol_registry(),
+        symbol_id_mapping=symbol_mapping or {"breaker": "breaker"},
     )
 
 
@@ -187,3 +188,10 @@ def test_sld_adapter_rejects_document_from_another_project():
     )
     with pytest.raises(RuntimeError, match="project does not match"):
         _adapter().capture(foreign, symbol_profile=SymbolProfile.ANSI_IEEE)
+
+def test_sld_adapter_rejects_unmapped_presentation_symbol_definitions():
+    with pytest.raises(RuntimeError, match="no explicit DWG symbol mapping"):
+        _adapter({"different-definition": "breaker"}).capture(
+            _document(),
+            symbol_profile=SymbolProfile.ANSI_IEEE,
+        )
