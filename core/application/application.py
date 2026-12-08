@@ -25,6 +25,7 @@ from core.network.topology_snapshot import TopologySnapshot
 
 from .command import Command
 from .configuration_review import ConfigurationReviewRecord
+from .drawing_register import DrawingRecord, DrawingRevision, DrawingRegisterSnapshot
 from .creation import CreationCommitIntent, CreationCommandPreparer, CreationContractRegistry
 from .engineering_configuration import EngineeringUpdatePreparer
 from .command_manager import CommandManager
@@ -57,7 +58,7 @@ from .control_events import (
 )
 from .event_bus import ApplicationEventBus
 from .events import (
-    ElementCreated, ElementRemoved, ElementUpdated, NetworkCommitted,
+    ApplicationEvent, ElementCreated, ElementRemoved, ElementUpdated, NetworkCommitted,
     NetworkChanged, ProjectClosed, ProjectLoaded, ProjectSaved,
     SLDPresentationChanged, TopologyChanged, ProtectionChanged,
     MeasurementChannelChanged, InstrumentationWiringChanged,
@@ -206,6 +207,8 @@ class Application:
         self._extension_handler_handlers: dict[str, dict[str, Any]] = {}
         self._revision_service = RevisionService()
         self._configuration_reviews: dict[str, ConfigurationReviewRecord] = {}
+        self._drawing_register = DrawingRegisterSnapshot(project_id="unbound-project")
+        self._drawing_register_saved_snapshot: DrawingRegisterSnapshot | None = None
         self._study_service = StudyService(self._event_bus)
         self._study_service.set_result_scope_validator(self._study_result_scope_is_current)
         self._study_service.register("protection", ProtectionStudyHandler(self))
@@ -990,6 +993,69 @@ class Application:
             )
 
     @property
+    def drawing_register_snapshot(self) -> DrawingRegisterSnapshot:
+        """Return the immutable register snapshot for the active project."""
+        with self._execution_lock:
+            context = self.project_lifecycle.context
+            if context is None:
+                raise RuntimeError("Drawing Register requires an active project.")
+            if self._drawing_register.project_id != context.project_id:
+                raise RuntimeError("Drawing Register is not bound to the active project.")
+            return self._drawing_register
+
+    @property
+    def drawing_register_dirty(self) -> bool:
+        """Compare the live immutable register with its last persisted baseline."""
+        with self._execution_lock:
+            return (
+                self._drawing_register_saved_snapshot is not None
+                and self._drawing_register != self._drawing_register_saved_snapshot
+            )
+
+    def create_drawing_record(self, record: DrawingRecord) -> DrawingRegisterSnapshot:
+        """Create one project-scoped drawing record through the Application boundary."""
+        if not isinstance(record, DrawingRecord):
+            raise TypeError("record must be a DrawingRecord.")
+        with self._execution_lock:
+            self._reject_during_async_commit()
+            context = self.project_lifecycle.context
+            if context is None or record.project_id != context.project_id:
+                raise ValueError("Drawing record must belong to the active project.")
+            updated = DrawingRegisterSnapshot(
+                project_id=context.project_id,
+                records=(*self._drawing_register.records, record),
+            )
+            self._drawing_register = updated
+            self._event_bus.publish(ApplicationEvent(
+                "drawing_register.changed",
+                {"operation": "create", "project_id": context.project_id,
+                 "drawing_id": record.drawing_id, "drawing_number": record.drawing_number},
+            ))
+            return updated
+
+    def append_drawing_revision(
+        self, drawing_id: str, revision: DrawingRevision
+    ) -> DrawingRegisterSnapshot:
+        """Append an immutable drawing revision without rewriting prior issues."""
+        if not isinstance(revision, DrawingRevision):
+            raise TypeError("revision must be a DrawingRevision.")
+        with self._execution_lock:
+            self._reject_during_async_commit()
+            context = self.project_lifecycle.context
+            if context is None:
+                raise RuntimeError("Drawing revision authoring requires an active project.")
+            if self._drawing_register.project_id != context.project_id:
+                raise RuntimeError("Drawing Register is not bound to the active project.")
+            updated = self._drawing_register.append_revision(drawing_id, revision)
+            self._drawing_register = updated
+            self._event_bus.publish(ApplicationEvent(
+                "drawing_register.changed",
+                {"operation": "append_revision", "project_id": context.project_id,
+                 "drawing_id": drawing_id, "revision": revision.revision},
+            ))
+            return updated
+
+    @property
     def revision(self) -> ProjectRevision: return self._revision_service.revision
     @property
     def is_dirty(self) -> bool:
@@ -997,6 +1063,7 @@ class Application:
         return bool(
             self._revision_service.is_dirty
             or (lifecycle is not None and lifecycle.protection_configuration_dirty)
+            or self.drawing_register_dirty
         )
     @property
     def revision_service(self) -> RevisionService: return self._revision_service
@@ -3255,6 +3322,33 @@ class Application:
             return rollback
 
         service.compose_project_state_activator(activate_configuration_reviews)
+
+        def activate_drawing_register(context: ProjectContext | None, loaded: Any, network: Any, generation: int):
+            previous_register = self._drawing_register
+            previous_saved = self._drawing_register_saved_snapshot
+            candidate = (
+                loaded.drawing_register
+                if context is not None and loaded is not None
+                else DrawingRegisterSnapshot(project_id=context.project_id)
+                if context is not None
+                else None
+            )
+            if context is None:
+                candidate = DrawingRegisterSnapshot(project_id="closed-project")
+            if not isinstance(candidate, DrawingRegisterSnapshot):
+                raise TypeError("Loaded project must provide a DrawingRegisterSnapshot.")
+            if context is not None and candidate.project_id != context.project_id:
+                raise ValueError("Drawing Register does not belong to the candidate project.")
+            self._drawing_register = candidate
+            self._drawing_register_saved_snapshot = candidate
+
+            def rollback() -> None:
+                self._drawing_register = previous_register
+                self._drawing_register_saved_snapshot = previous_saved
+
+            return rollback
+
+        service.compose_project_state_activator(activate_drawing_register)
 
         if self._measurement_lifecycle_service is not service and self._measurement_channel_service is not None:
             measurement_service = self._measurement_channel_service
