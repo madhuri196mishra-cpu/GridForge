@@ -27,8 +27,9 @@ from .command import Command
 from .configuration_review import ConfigurationReviewRecord
 from .drawing_register import (
     DrawingRecord, DrawingRevision, DrawingRegisterSnapshot,
-    CREATE_DRAWING_RECORD, APPEND_DRAWING_REVISION,
+    CREATE_DRAWING_RECORD, APPEND_DRAWING_REVISION, RESTORE_DRAWING_RECORD,
     create_drawing_record_command, append_drawing_revision_command,
+    restore_drawing_record_command,
 )
 from .creation import CreationCommitIntent, CreationCommandPreparer, CreationContractRegistry
 from .engineering_configuration import EngineeringUpdatePreparer
@@ -3385,8 +3386,50 @@ class Application:
                           "revision": revision.revision},
             )
 
+        def handle_restore_drawing_record(command: Command, _context: Any, transaction: Any) -> ApplicationResult:
+            if self._save_in_progress:
+                raise RuntimeError("Drawing Register cannot change during project save.")
+            active_context = service.context
+            if active_context is None:
+                raise RuntimeError("Drawing Register commands require an active project.")
+            if self._drawing_register.project_id != active_context.project_id:
+                raise RuntimeError("Drawing Register is not bound to the active project.")
+            expected = DrawingRecord.from_dict(command.payload.get("expected_current", {}))
+            replacement_payload = command.payload.get("replacement")
+            replacement = (
+                DrawingRecord.from_dict(replacement_payload)
+                if isinstance(replacement_payload, Mapping)
+                else None
+            )
+            previous = self._drawing_register
+            updated = previous.restore_record(
+                expected_current=expected,
+                replacement=replacement,
+            )
+
+            def restore() -> None:
+                if self._drawing_register != updated:
+                    raise RuntimeError("Drawing Register changed after compensation; refusing stale undo.")
+                self._drawing_register = previous
+
+            transaction.record_undo(restore)
+            self._drawing_register = updated
+            return ApplicationResult.success_result(
+                value=updated,
+                metadata={
+                    "project_id": active_context.project_id,
+                    "drawing_id": expected.drawing_id,
+                    "drawing_number": (
+                        replacement.drawing_number if replacement is not None
+                        else expected.drawing_number
+                    ),
+                    "compensated": True,
+                },
+            )
+
         self._command_manager.register_handler(CREATE_DRAWING_RECORD, handle_create_drawing_record)
         self._command_manager.register_handler(APPEND_DRAWING_REVISION, handle_append_drawing_revision)
+        self._command_manager.register_handler(RESTORE_DRAWING_RECORD, handle_restore_drawing_record)
         active_context = service.context
         if active_context is not None and self._drawing_register_saved_snapshot is None:
             initial_register = DrawingRegisterSnapshot(project_id=active_context.project_id)
@@ -6715,7 +6758,7 @@ class Application:
             active_document_id = getattr(active_presentation, "document_id", None) if active_presentation is not None else None
             if isinstance(active_document_id, str) and active_document_id.strip():
                 metadata["document_id"] = active_document_id.strip()
-        if command.command_type in {CREATE_DRAWING_RECORD, APPEND_DRAWING_REVISION}:
+        if command.command_type in {CREATE_DRAWING_RECORD, APPEND_DRAWING_REVISION, RESTORE_DRAWING_RECORD}:
             payload = {
                 **metadata,
                 "drawing_id": result.metadata.get("drawing_id") or command.payload.get("drawing_id")
