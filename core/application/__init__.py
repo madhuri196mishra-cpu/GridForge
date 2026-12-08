@@ -48,6 +48,7 @@ from .protection_dependency import (
     build_protection_dependency_registry,
 )
 from .project_transition import ProjectTransitionDecision, ProjectTransitionRequired
+from .drawing_register import DrawingRevision, DrawingRecord, DrawingRegisterSnapshot
 from .recovery import ApplicationRecoveryStatus, ApplicationRecoveryComposition
 from .project_presentation import ProjectPresentationCollection
 from .instrumentation_wiring_endpoint_resolver import resolve_signal_endpoint_bindings
@@ -160,6 +161,9 @@ __all__ = [
     "ApplicationRecoveryComposition",
     "ProjectTransitionDecision",
     "ProjectTransitionRequired",
+    "DrawingRevision",
+    "DrawingRecord",
+    "DrawingRegisterSnapshot",
     "ProjectPresentationCollection",
     "MeasurementChannelReadModel",
     "MeasurementChannelConfigurationReadModel",
