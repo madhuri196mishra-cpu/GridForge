@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from math import isfinite
 from typing import Any, Optional
 
-from ui.core.qt import QBrush, QFont, QGraphicsItem, QLineF, QPainter, QPainterPath, QPainterPathStroker, QPen, QRectF, QPointF, QTransform, Qt, QColor, Signal
+from ui.core.qt import QBrush, QFont, QGraphicsEllipseItem, QGraphicsItem, QLineF, QPainter, QPainterPath, QPainterPathStroker, QPen, QRectF, QPointF, QTransform, Qt, QColor, Signal
 from ui.equipment.equipment_base import EquipmentBase
 from ui.equipment.symbol.symbol_base import SymbolBase
 from ui.equipment.symbol.symbol_definition import SymbolDefinition
@@ -78,6 +78,113 @@ def _validate_symbol_primitives(definition: SymbolDefinition) -> None:
                     f"Symbol {definition.symbol_id!r} primitive {index} field {field!r} must be greater than zero."
                 )
 
+
+class EquipmentTerminalMarkerItem(QGraphicsEllipseItem):
+    """Selectable presentation marker for one canonical equipment terminal."""
+
+    def __init__(self, equipment_id: Any, terminal: Any, anchor: tuple[float, float], parent: QGraphicsItem) -> None:
+        self.equipment_id = str(equipment_id)
+        self.terminal_id = str(terminal.terminal_id)
+        self.terminal_role = str(terminal.terminal_name)
+        if not self.equipment_id or not self.terminal_role:
+            raise ValueError("Equipment terminal marker requires canonical equipment and terminal-role identity.")
+        # Selection identity is the canonical endpoint pair. Never select a
+        # geometry-derived or marker-generated terminal identifier.
+        self.object_id = (self.equipment_id, self.terminal_role)
+        super().__init__(-3.0, -3.0, 6.0, 6.0, parent)
+        self.terminal_selection_kind = "equipment_terminal"
+        self._interaction_state = "normal"
+        self._visibility_mode = "always"
+        self._zoom_level = 1.0
+        self._parent_active = False
+        self.setPos(float(anchor[0]), float(anchor[1]))
+        self.setZValue(5.0)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable, True)
+        # Keep the marker's pointer target legible at every canvas zoom level.
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        self.setAcceptHoverEvents(True)
+        self.setAcceptedMouseButtons(Qt.MouseButton.LeftButton)
+        self.setToolTip(f"{self.equipment_id} — terminal {self.terminal_role} [{self.terminal_id}]")
+        self._refresh_appearance()
+
+    def set_visibility_mode(self, mode: str, *, parent_active: bool = False) -> None:
+        """Set the presentation visibility policy without changing snap eligibility."""
+        if mode not in {"always", "on_hover", "hidden", "auto"}:
+            raise ValueError(f"Unsupported terminal visibility mode: {mode!r}.")
+        self._visibility_mode = mode
+        self._parent_active = bool(parent_active)
+        self._refresh_visibility()
+
+    def set_zoom_level(self, level: float) -> None:
+        """Apply viewport scale to the automatic visibility policy."""
+        value = float(level)
+        if not isfinite(value) or value <= 0.0:
+            raise ValueError("Terminal marker zoom level must be finite and positive.")
+        self._zoom_level = value
+        self._refresh_visibility()
+
+    def set_parent_active(self, active: bool) -> None:
+        self._parent_active = bool(active)
+        self._refresh_visibility()
+
+    def _refresh_visibility(self) -> None:
+        transient = self._interaction_state in {
+            "hover", "selected", "source", "valid_target",
+            "invalid_target", "ambiguous",
+        }
+        effective_mode = self._visibility_mode
+        if effective_mode == "auto":
+            effective_mode = ("hidden" if self._zoom_level < 0.60 else "on_hover" if self._zoom_level < 1.35 else "always")
+        visible = (
+            effective_mode == "always"
+            or self._parent_active
+            or self.isSelected()
+            or transient
+        )
+        self.setVisible(visible)
+
+    def set_interaction_state(self, state: str) -> None:
+        """Project transient wire/selection feedback without changing endpoint identity."""
+        allowed = {"normal", "hover", "selected", "source", "valid_target", "invalid_target", "ambiguous"}
+        if state not in allowed:
+            raise ValueError(f"Unsupported terminal marker state: {state!r}.")
+        self._interaction_state = state
+        self._refresh_appearance()
+
+    def _refresh_appearance(self) -> None:
+        state = "selected" if self.isSelected() and self._interaction_state in {"normal", "hover"} else self._interaction_state
+        styles = {
+            "normal": (Qt.GlobalColor.white, Qt.GlobalColor.darkBlue, 1.4),
+            "hover": (Qt.GlobalColor.cyan, Qt.GlobalColor.darkBlue, 1.8),
+            "selected": (Qt.GlobalColor.yellow, Qt.GlobalColor.darkBlue, 2.0),
+            "source": (Qt.GlobalColor.blue, Qt.GlobalColor.darkBlue, 2.0),
+            "valid_target": (Qt.GlobalColor.green, Qt.GlobalColor.darkGreen, 2.0),
+            "invalid_target": (Qt.GlobalColor.red, Qt.GlobalColor.darkRed, 2.0),
+            "ambiguous": (Qt.GlobalColor.yellow, Qt.GlobalColor.darkRed, 2.0),
+        }
+        fill, outline, width = styles[state]
+        self.setBrush(QBrush(fill))
+        self.setPen(QPen(outline, width))
+        self._refresh_visibility()
+
+    def itemChange(self, change: Any, value: Any) -> Any:
+        result = super().itemChange(change, value)
+        if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            self._refresh_appearance()
+        return result
+
+    def hoverEnterEvent(self, event: Any) -> None:
+        if self._interaction_state == "normal":
+            self._interaction_state = "hover"
+            self._refresh_appearance()
+        super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event: Any) -> None:
+        if self._interaction_state == "hover":
+            self._interaction_state = "normal"
+            self._refresh_appearance()
+        super().hoverLeaveEvent(event)
 
 class EquipmentItem(BaseItem):
     """Presentation-only graphics projection for one canonical SLD symbol."""
@@ -155,6 +262,7 @@ class EquipmentItem(BaseItem):
         self.setVisible(self._symbol_instance.visible)
         if position is not None:
             self.setPos(position)
+        self._terminal_markers = self._create_terminal_markers()
 
     def itemChange(self, change: Any, value: Any) -> Any:
         result = super().itemChange(change, value)
@@ -190,6 +298,55 @@ class EquipmentItem(BaseItem):
 
     def set_invalid(self, invalid: bool = True) -> None:
         self.set_visual_state(VisualState.INVALID if invalid else VisualState.NORMAL)
+
+    def _create_terminal_markers(self) -> tuple[EquipmentTerminalMarkerItem, ...]:
+        """Create overlays from the same anchors consumed by SnapSystem."""
+        markers = []
+        for terminal in self._equipment.terminals:
+            anchor = self._symbol_definition.get_terminal_anchor(terminal.terminal_name)
+            markers.append(EquipmentTerminalMarkerItem(
+                self.object_id, terminal, (float(anchor[0]), float(anchor[1])), self
+            ))
+        return tuple(markers)
+
+    def set_terminal_visibility_mode(self, mode: str) -> None:
+        """Apply a user-level marker policy to this presentation item only."""
+        if mode not in {"always", "on_hover", "hidden", "auto"}:
+            raise ValueError(f"Unsupported terminal visibility mode: {mode!r}.")
+        self._terminal_visibility_mode = mode
+        self._refresh_terminal_marker_visibility()
+
+    def set_terminal_zoom_level(self, level: float) -> None:
+        """Update zoom-aware marker visibility without moving electrical anchors."""
+        value = float(level)
+        if not isfinite(value) or value <= 0.0:
+            raise ValueError("Terminal marker zoom level must be finite and positive.")
+        self._terminal_zoom_level = value
+        for marker in getattr(self, "_terminal_markers", ()):
+            marker.set_zoom_level(value)
+
+    def _refresh_terminal_marker_visibility(self) -> None:
+        for marker in getattr(self, "_terminal_markers", ()):
+            marker.set_visibility_mode(
+                self._terminal_visibility_mode,
+                parent_active=self._terminal_parent_active,
+            )
+            marker.set_zoom_level(getattr(self, "_terminal_zoom_level", 1.0))
+
+    def hoverEnterEvent(self, event: Any) -> None:
+        self._terminal_parent_active = True
+        self._refresh_terminal_marker_visibility()
+        super().hoverEnterEvent(event)
+
+    def hoverLeaveEvent(self, event: Any) -> None:
+        self._terminal_parent_active = bool(self.isSelected())
+        self._refresh_terminal_marker_visibility()
+        super().hoverLeaveEvent(event)
+
+    @property
+    def terminal_markers(self) -> tuple[EquipmentTerminalMarkerItem, ...]:
+        """Return presentation-only terminal marker children."""
+        return self._terminal_markers
 
     def snap_points(self):
         points = []
