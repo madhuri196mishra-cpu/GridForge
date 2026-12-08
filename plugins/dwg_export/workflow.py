@@ -25,6 +25,7 @@ from .service import ExportResult
 PlanBuilder = Callable[[str, SymbolProfile], DrawingPlan]
 PlanExporter = Callable[[DrawingPlan, Path], ExportResult]
 PublicationCommit = Callable[[tuple[ExportResult, ...]], Any]
+PublicationCompensation = Callable[[tuple[ExportResult, ...]], None]
 
 
 class DWGExportWorkflow:
@@ -47,6 +48,7 @@ class DWGExportWorkflow:
         file_stem: str,
         document_metadata: DrawingDocumentMetadata | None = None,
         on_published: PublicationCommit | None = None,
+        on_publish_rollback: PublicationCompensation | None = None,
     ) -> tuple[ExportResult, ...]:
         requested = tuple(drawing_types)
         if not requested or len(set(requested)) != len(requested) or any(item not in self._DRAWING_ORDER for item in requested):
@@ -71,6 +73,8 @@ class DWGExportWorkflow:
             raise TypeError("document_metadata must be DrawingDocumentMetadata")
         if on_published is not None and not callable(on_published):
             raise TypeError("on_published must be callable when supplied")
+        if on_publish_rollback is not None and not callable(on_publish_rollback):
+            raise TypeError("on_publish_rollback must be callable when supplied")
 
         plans: dict[str, DrawingPlan] = {}
         for kind in ordered:
@@ -158,12 +162,48 @@ class DWGExportWorkflow:
                 journal["state"] = "FILES_PUBLISHED"
                 self._write_journal(journal_path, journal)
                 if on_published is not None:
+                    # Persist intent before invoking the Application callback.
+                    # A crash during the callback is then recoverable as an
+                    # explicitly ambiguous register-commit state.
+                    journal["state"] = "REGISTER_COMMIT_PENDING"
+                    self._write_journal(journal_path, journal)
                     on_published(results)
                     journal["state"] = "REGISTER_COMMITTED"
                     self._write_journal(journal_path, journal)
                 journal["state"] = "COMPLETE"
                 self._write_journal(journal_path, journal)
             except Exception as publish_error:
+                # Once the commit callback returned successfully, files may
+                # be referenced by the authoritative Drawing Register. Never
+                # delete them unless the caller confirms an exact compensating
+                # Application operation.
+                if on_published is not None and journal.get("state") in {
+                    "REGISTER_COMMITTED", "REGISTER_COMMIT_PENDING"
+                }:
+                    compensation_error: Exception | None = None
+                    if on_publish_rollback is not None and journal.get("state") == "REGISTER_COMMITTED":
+                        try:
+                            on_publish_rollback(results)
+                        except Exception as exc:
+                            compensation_error = exc
+                    else:
+                        compensation_error = RuntimeError(
+                            "No confirmed Drawing Register compensation callback is available."
+                        )
+                    if compensation_error is not None:
+                        journal["state"] = "RECOVERY_REQUIRED"
+                        journal["register_compensation_error"] = str(compensation_error)
+                        journal["publish_error"] = str(publish_error)
+                        try:
+                            self._write_journal(journal_path, journal)
+                        except OSError:
+                            pass
+                        raise RuntimeError(
+                            "DWG files were retained because Drawing Register compensation "
+                            f"could not be confirmed; reconcile recovery journal {journal_path}: "
+                            f"{compensation_error}"
+                        ) from publish_error
+
                 rollback_errors: list[tuple[Path, OSError]] = []
                 for final_path in reversed(reserved):
                     try:
