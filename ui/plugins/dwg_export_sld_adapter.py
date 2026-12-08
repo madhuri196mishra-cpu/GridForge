@@ -225,6 +225,8 @@ class SLDDrawingSnapshotAdapter:
     def _endpoint_definition(self, node: SLDNode, endpoint: SLDEndpoint, profile: SymbolProfile):
         if not isinstance(endpoint, SLDEndpoint):
             raise TypeError("connection endpoints must be SLDEndpoint values.")
+        if endpoint.node_id != node.node_id:
+            raise RuntimeError("SLD endpoint node identity does not match its connection endpoint.")
         if not isinstance(node.presentation, SymbolBase):
             raise RuntimeError(f"SLD endpoint node {node.node_id!r} has no symbol presentation.")
         if endpoint.kind is SLDEndpointKind.EQUIPMENT:
@@ -251,14 +253,12 @@ class SLDDrawingSnapshotAdapter:
                 f"Reviewed symbol {definition.symbol_id!r} has no terminal anchor "
                 f"for endpoint {anchor_name!r}."
             )
-        base_x, base_y = definition.base_point
         anchor_x, anchor_y = definition.terminal_anchors[anchor_name]
         if not isinstance(node.presentation, SymbolBase):
             raise TypeError("node presentation must be a SymbolBase.")
-        return self._instance_vector(
-            node.presentation,
-            (anchor_x - base_x, anchor_y - base_y),
-        )
+        # LWPOLYLINE endpoints are anchored from the SLD node origin. INSERT
+        # anchor offsets are instead relative to the CAD block base point.
+        return self._instance_vector(node.presentation, (anchor_x, anchor_y))
 
     @staticmethod
     def _instance_vector(presentation: SymbolBase, vector: tuple[float, float]) -> tuple[float, float]:
