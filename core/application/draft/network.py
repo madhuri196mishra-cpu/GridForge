@@ -257,7 +257,13 @@ class DraftConnection:
         if not isinstance(self.layer_id, str) or not self.layer_id.strip():
             raise ValueError("DraftConnection requires a non-empty presentation layer_id.")
         object.__setattr__(self, "layer_id", self.layer_id.strip())
-        object.__setattr__(self, "connection_kind", str(self.connection_kind).strip().lower())
+        connection_kind = str(self.connection_kind).strip().lower()
+        if connection_kind != "simple_wire":
+            raise ValueError(
+                "DraftConnection represents only a Simple Wire authoring relationship; "
+                "Line and Cable are DraftEquipment assets, not connection kinds."
+            )
+        object.__setattr__(self, "connection_kind", connection_kind)
 
         # Route coordinates are presentation metadata, never electrical
         # endpoints. Canonicalize consecutive duplicate bends at the draft
