@@ -12463,3 +12463,173 @@ Verification boundary:
 - Runtime behavior for in-flight commit shutdown and local Windows acceptance
   remains pending.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Startup-failure teardown dependency ordering
+Date: 2026-12-08
+Repository: SubhenduMishra29/GridForge
+
+Correction:
+- Startup-failure cleanup now closes UILifecycle and the WorkspaceController
+  before disposing SLDController.
+- This lets workspace teardown deactivate/unregister the SLD editor and release
+  CanvasComposition consumers while their canonical SLD controller is still
+  alive.
+- MainWindow hide/deleteLater is deferred until editor and workspace teardown
+  has completed; splash closure follows shell teardown.
+- Existing best-effort cleanup aggregation and fallback workspace cleanup are
+  preserved.
+
+Verification boundary:
+- Source-level dependency/order review only.
+- No tests, imports, startup verifier, CI or Qt runtime were executed.
+- Local Windows startup-failure and normal shutdown acceptance remain pending.
+======================================================================
+======================================================================
+GridForge V2 — Upstream SLD-to-DWG Snapshot Adapter
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: feature/dwg-export-upstream-aligned-2026-12-08-r2
+Upstream baseline: SubhenduMishra29/GridForge main @ d90525704b255b214876ae9a41aa4664a3cde42f
+
+Changes:
+- Extended ApplicationDrawingSnapshotAdapter with a project-scoped SLD
+  capture path. It reads Application.read_network(), stamps the source
+  Application revision, verifies the active project and activation
+  generation before/after snapshot construction, and records the SLD
+  document ID as source_document_id through the detached snapshot contract.
+- Added ui/plugins/dwg_export_sld_adapter.py. It reads SLDDocument's
+  presentation-owned nodes, symbol instances, layers, semantic endpoints
+  and engineer-authored routes. It does not read Core or mutate Application.
+- Validates every visible SLD node's equipment identity against the
+  Application NetworkReadModel and resolves its symbol only through an
+  explicit SLD definition-ID to DWG symbol-ID mapping plus the supplied
+  reviewed SymbolRegistry. Missing or ambiguous mappings fail closed.
+- Emits CAD-neutral INSERT and LWPOLYLINE entities, preserving source
+  node/equipment/connection/endpoint/layer identities and symbol registry
+  provenance. Uses the pinned SLDCoordinateTransform; no units, origin,
+  scale, symbol or coordinate mapping is inferred.
+- Terminal anchors are resolved from the reviewed symbol definition and
+  the persisted endpoint terminal role / bus attachment identity. Instance
+  scale and rotation are applied before the reviewed document transform.
+- CAD layer names are deterministic and safe while original SLD layer IDs
+  and names remain in entity metadata.
+- Added tests/test_dwg_export_sld_adapter.py for revision provenance,
+  reviewed symbol/terminal mapping, base-point compensation, route geometry,
+  automatic-route rejection, project-scope rejection and missing symbol maps.
+
+Fail-closed limitations:
+- Canvas-owned automatic routes are rejected because the production route
+  is currently generated from realized Qt scene obstacles and is not yet
+  available as a renderer-neutral immutable snapshot.
+- Visible SLD annotation blocks are rejected until their text is resolved
+  through the Application-backed annotation projection.
+- A bus endpoint must resolve to an exact reviewed terminal-anchor name
+  matching its attachment ID; no guessed attachment geometry is used.
+- No full UI Drawing Manager composition, ODA/AutoCAD conversion, symbol
+  catalogue review, CAD round-trip, or runtime/GUI validation is claimed.
+
+Verification boundary:
+- Source-level inspection and GitHub fetch-back are the verification scope.
+- Tests were authored but not executed, consistent with the current
+  source-audit-only workflow. No imports, compilation, pytest, Qt, ODA,
+  AutoCAD, CI or runtime checks were run.
+======================================================================
+GridForge V2 — Upstream Control/Ladder-to-DWG Snapshot Adapter
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: feature/dwg-export-upstream-aligned-2026-12-08-r2
+Authoritative upstream parent: SubhenduMishra29/GridForge main @ d90525704b255b214876ae9a41aa4664a3cde42f
+
+Changes:
+- Extended ApplicationDrawingSnapshotAdapter with capture_control(), using
+  Application.read_control() and the immutable ControlProgramReadModel.
+  It verifies project identity, Application revision and activation
+  generation around snapshot construction; source_id is the program_id.
+- Added ui/plugins/dwg_export_control_adapter.py. It consumes only
+  ControlProgramReadModel and the canonical LadderGeometryPolicy used by
+  ControlCanvas. It does not instantiate Core logic, inspect Qt graphics
+  items, or mutate Application.
+- Component positions and rung ordering come from persisted read-model
+  positions. Rung rails, rung lines and labels use the same layout constants
+  as the current Control canvas. Duplicate rung/component identities and
+  rung references to absent components fail closed.
+- Component type to DWG symbol mapping is explicit. Every component symbol
+  must resolve through the supplied reviewed SymbolRegistry. Port anchors
+  must match the exact input:<port-name> and output:<port-name> vocabulary
+  and the canonical ControlCanvas port coordinates from LadderGeometryPolicy;
+  missing or geometrically inconsistent mappings fail closed.
+- Control connections are emitted from the source-output and target-input
+  identities in ControlConnectionReadModel using the reviewed symbol's
+  terminal anchors. No port geometry is guessed from component IDs or list
+  positions.
+- All output geometry passes through the pinned ControlCoordinateTransform,
+  whose contract is a reviewed rigid mapping from Control ladder-local mm
+  to world mm. Rung enabled state and component/rung provenance are retained
+  in entity metadata.
+- Added tests/test_dwg_export_control_adapter.py for read-model provenance,
+  component placement, terminal-to-terminal connection geometry, missing
+  component mappings and missing port anchors.
+
+Fail-closed limitations:
+- A reviewed DWG symbol catalogue for every Control component type is not
+  established. The adapter will not export a component until an explicit
+  reviewed component-to-symbol mapping and all required port anchors exist.
+- This snapshot covers the ladder drawing projection. It does not yet create
+  separate action-binding, interlock, dynamic-association or control
+  documentation schedules.
+- Drawing Manager composition, file publication, ODA/AutoCAD conversion,
+  CAD interoperability and runtime/GUI acceptance remain outstanding.
+
+Verification:
+- Root contracts were source-inspected: Application.read_control(),
+  ControlProgramReadModel, ControlCanvas, LadderGeometryPolicy and
+  ControlCoordinateTransform.
+- Regression tests were authored but not executed. No imports, compilation,
+  pytest, Qt, CAD/ODA, AutoCAD, CI or GUI execution was performed.
+
+======================================================================
+GridForge V2 — DWG Export Backend-Neutral Foundation Port
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: feature/dwg-export-upstream-aligned-2026-12-08-r2
+Authoritative upstream parent: SubhenduMishra29/GridForge main @ d90525704b255b214876ae9a41aa4664a3cde42f
+
+- Ported immutable DrawingPlan and DrawingEntity contracts, document metadata,
+  deterministic serialization, plan validation, export service contracts,
+  detached source snapshot DTOs and the Application snapshot adapter.
+- Carried forward reviewed SLD and Control coordinate transform contracts.
+- Kept the plugin package independent of Qt and Core mutation. Presentation
+  adapters remain under ui/plugins and consume public Application read models.
+- Did not port the fork-only Drawing Register service or persistence changes;
+  authoritative root does not currently expose that service contract.
+
+Verification:
+- Source files were fetched from the preserved upstream-aligned integration
+  branch and committed onto a branch based on the current authoritative root.
+- Tests are authored but not executed; no runtime/GUI/CAD validation claimed.
+======================================================================
+
+======================================================================
+GridForge V2 — DWG Export Integration Branch Refresh (Upstream Commit 1563)
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: feature/dwg-export-upstream-aligned-2026-12-08-r2
+Authoritative upstream parent: SubhenduMishra29/GridForge main @ d90525704b255b214876ae9a41aa4664a3cde42f
+Preserved checkpoints:
+- feature/dwg-export-upstream-aligned
+- feature/dwg-export-upstream-aligned-2026-12-08
+
+- Refreshed the DWG integration onto the latest root main after two additional
+  upstream commits: startup verifier resource teardown (#1562) and
+  Application-owned executor shutdown (#1563).
+- Kept both earlier integration branches unchanged; no reset, force-push,
+  branch deletion, PR retarget or root-main modification was performed.
+- The new branch starts from the exact upstream head above and carries the
+  DWG foundation plus SLD and Control snapshot adapters.
+
+Verification:
+- The branch ancestry and changed-file comparison are being checked after
+  source fetch-back. Tests remain authored but not executed.
+======================================================================
