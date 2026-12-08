@@ -12514,7 +12514,8 @@ Changes:
   items, or mutate Application.
 - Component positions and rung ordering come from persisted read-model
   positions. Rung rails, rung lines and labels use the same layout constants
-  as the current Control canvas.
+  as the current Control canvas. Duplicate rung/component identities and
+  rung references to absent components fail closed.
 - Component type to DWG symbol mapping is explicit. Every component symbol
   must resolve through the supplied reviewed SymbolRegistry. Port anchors
   must match the exact input:<port-name> and output:<port-name> vocabulary;
