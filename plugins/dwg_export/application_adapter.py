@@ -1,8 +1,4 @@
-'''Concrete adapter from the public Application read facade to DWG snapshots.
-
-This adapter consumes only Application read-side DTOs. Layout-aware SLD export
-still needs a separate adapter over the approved immutable SLD boundary.
-'''
+"""Adapters from the public Application read facade to detached DWG snapshots."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -15,13 +11,12 @@ from .source_snapshot import ApplicationDrawingSnapshot
 
 
 class ApplicationDrawingSnapshotAdapter:
-    '''Capture one revision-consistent network read and detach export entities.
+    """Capture revision-consistent, project-scoped Application read snapshots.
 
-    entity_builder receives the immutable NetworkReadModel returned by
-    Application.read_network(). It must return DrawingEntity values only;
-    coordinates and symbol geometry are supplied by a presentation adapter,
-    not inferred from electrical topology.
-    '''
+    This adapter never reads Core objects or mutates the Application. Presentation
+    adapters may use the supplied immutable network read model to build drawing
+    entities, but must preserve their own source-document identity separately.
+    """
 
     def __init__(self, application: object, *, project_id: str) -> None:
         if application is None or not callable(getattr(application, "read_network", None)):
@@ -38,6 +33,11 @@ class ApplicationDrawingSnapshotAdapter:
         self._application = application
         self._project_id = project_id.strip()
 
+    @property
+    def project_id(self) -> str:
+        """Return the project scope fixed when this adapter was composed."""
+        return self._project_id
+
     def capture_network(
         self,
         *,
@@ -46,7 +46,41 @@ class ApplicationDrawingSnapshotAdapter:
         symbol_profile: SymbolProfile,
         entity_builder: Callable[[NetworkReadModel], tuple[DrawingEntity, ...]],
     ) -> ApplicationDrawingSnapshot:
-        '''Build a detached snapshot, rejecting revision changes during capture.'''
+        """Capture an export based directly on the Application network read model."""
+        return self._capture(
+            source_id=source_id,
+            source_kind="network_read_model",
+            drawing_types=drawing_types,
+            symbol_profile=symbol_profile,
+            entity_builder=entity_builder,
+        )
+
+    def capture_sld(
+        self,
+        *,
+        document_id: str,
+        drawing_types: tuple[str, ...],
+        symbol_profile: SymbolProfile,
+        entity_builder: Callable[[NetworkReadModel], tuple[DrawingEntity, ...]],
+    ) -> ApplicationDrawingSnapshot:
+        """Capture an SLD export while retaining its presentation document identity."""
+        return self._capture(
+            source_id=document_id,
+            source_kind="sld_export_snapshot",
+            drawing_types=drawing_types,
+            symbol_profile=symbol_profile,
+            entity_builder=entity_builder,
+        )
+
+    def _capture(
+        self,
+        *,
+        source_id: str,
+        source_kind: str,
+        drawing_types: tuple[str, ...],
+        symbol_profile: SymbolProfile,
+        entity_builder: Callable[[NetworkReadModel], tuple[DrawingEntity, ...]],
+    ) -> ApplicationDrawingSnapshot:
         if not isinstance(source_id, str) or not source_id.strip():
             raise ValueError("source_id must be a non-empty string.")
         if not callable(entity_builder):
@@ -62,6 +96,8 @@ class ApplicationDrawingSnapshotAdapter:
         if not isinstance(read_model, NetworkReadModel):
             raise TypeError("Application.read_network() must return NetworkReadModel.")
         entities = tuple(entity_builder(read_model))
+        if any(not isinstance(item, DrawingEntity) for item in entities):
+            raise TypeError("entity_builder must return only DrawingEntity values.")
         revision_after = self._application.revision
         if revision_before != revision_after:
             raise RuntimeError("Application revision changed during DWG snapshot capture; retry the export.")
@@ -76,7 +112,7 @@ class ApplicationDrawingSnapshotAdapter:
             project_id=self._project_id,
             export_id=str(uuid4()),
             source_revision=str(revision_before),
-            source_kind="network_read_model",
+            source_kind=source_kind,
             source_id=source_id.strip(),
             symbol_profile=symbol_profile,
             drawing_types=tuple(drawing_types),
