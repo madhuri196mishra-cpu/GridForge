@@ -209,11 +209,42 @@ class PasteDraftSelectionCommand(_DraftCommand):
 
 class CommitNetworkCommand(_DraftCommand):
     """One immutable boundary crossing from one document's DraftNetwork to Core."""
-    def __init__(self, *, project_id: str, activation_generation: int, draft_network: Mapping[str, Any], document_id: str | None = None, command_id=None, correlation_id=None, causation_id=None):
+
+    def __init__(
+        self,
+        *,
+        project_id: str,
+        activation_generation: int,
+        draft_network: Mapping[str, Any],
+        document_id: str,
+        command_id=None,
+        correlation_id=None,
+        causation_id=None,
+    ):
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError(
+                "CommitNetworkCommand requires a captured, non-empty document_id."
+            )
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError("CommitNetworkCommand requires a non-empty project_id.")
+        if (
+            isinstance(activation_generation, bool)
+            or not isinstance(activation_generation, int)
+            or activation_generation < 1
+        ):
+            raise ValueError(
+                "CommitNetworkCommand requires a positive activation_generation."
+            )
+        if not isinstance(draft_network, Mapping):
+            raise TypeError("CommitNetworkCommand draft_network must be a mapping.")
         super().__init__(
             COMMIT_NETWORK,
-            {"project_id": project_id, "activation_generation": int(activation_generation), "draft_network": dict(draft_network)},
-            document_id=document_id,
+            {
+                "project_id": project_id.strip(),
+                "activation_generation": activation_generation,
+                "draft_network": dict(draft_network),
+            },
+            document_id=document_id.strip(),
             command_id=command_id,
             correlation_id=correlation_id,
             causation_id=causation_id,
