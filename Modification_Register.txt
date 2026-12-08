@@ -13300,3 +13300,30 @@ Verification boundary:
   command rollback, physical switching interlocks, and GUI execution were not
   run. #840 remains open pending focused execution and domain interlock design.
 ======================================================================
+
+======================================================================
+GridForge V2 — Project-persisted Drawing Register foundation
+Date: 2026-12-08
+
+Changes:
+- Restored the immutable Application-owned DrawingRevision,
+  DrawingRecord, and DrawingRegisterSnapshot contract on the clean
+  integration branch.
+- Added the Drawing Register to LoadedProject and canonical project
+  persistence under the "drawings" field.
+- Added strict project identity/schema validation and preserved
+  compatibility with existing packages by loading an empty register
+  when the optional field is absent.
+- Exported the immutable register DTOs from core.application.
+
+Boundary:
+- This is the persistence/contract foundation only. Application command
+  mutation, lifecycle activation/rollback, dirty-state composition,
+  bootstrap saver wiring, Drawing Manager UI registration, and export
+  publication compensation remain open.
+- No CAD output is published by this change.
+
+Verification:
+- GitHub source fetch/write verification only. Tests, imports, CI,
+  application startup, GUI, and DWG conversion were not run.
+======================================================================
