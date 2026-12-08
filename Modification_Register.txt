@@ -13355,3 +13355,29 @@ Verification:
 - GitHub source fetch/write verification and root-relative branch compare.
 - No Python tests, imports, CI, GUI, or runtime checks were executed.
 ======================================================================
+
+======================================================================
+GridForge V2 — Drawing Register command history integration
+Date: 2026-12-08
+
+Changes:
+- Added immutable command factories for drawing creation and revision append.
+- Registered both commands with the Application CommandManager.
+- Handlers validate active project identity and create transaction undo
+  closures; redo re-executes the original immutable command through the
+  normal handler pipeline.
+- Application convenience APIs now execute those commands instead of
+  mutating the register directly.
+- Added drawing_register.changed semantic events for execute/undo/redo.
+- Added tests for immutable command payloads and frozen-payload round trips.
+- Exported the command factories and identifiers from core.application.
+
+Boundary:
+- The commands are project-scoped; use Application.undo_project() and
+  redo_project() for their history.
+- GUI integration and export publication compensation remain open.
+
+Verification:
+- GitHub fetch-back and source-level contract inspection only.
+- Tests/imports/CI/GUI/runtime were not executed.
+======================================================================
