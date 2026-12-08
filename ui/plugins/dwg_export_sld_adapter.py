@@ -175,10 +175,7 @@ class SLDDrawingSnapshotAdapter:
         base_x, base_y = definition.base_point
         base_offset = self._instance_vector(presentation, (base_x, base_y))
         anchor_offsets = {
-            name: self._instance_vector(
-                presentation,
-                (point[0] - base_x, point[1] - base_y),
-            )
+            name: self._instance_vector(presentation, point)
             for name, point in definition.terminal_anchors.items()
         }
         metadata = {
