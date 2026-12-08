@@ -13327,3 +13327,31 @@ Verification:
 - GitHub source fetch/write verification only. Tests, imports, CI,
   application startup, GUI, and DWG conversion were not run.
 ======================================================================
+
+======================================================================
+GridForge V2 — Application Drawing Register lifecycle integration
+Date: 2026-12-08
+
+Changes:
+- Bound the immutable Drawing Register to Application project lifecycle
+  activation through a composable project-state activator with rollback.
+- Added Application read/create/append-revision APIs; each mutation checks
+  active project identity and emits drawing_register.changed.
+- Added Drawing Register dirty-state comparison against the last persisted
+  immutable snapshot and included it in Application.is_dirty.
+- Prevented Drawing Register mutation during the synchronous project-save
+  window; captured and advanced the persisted register baseline only after
+  lifecycle save and project/revision identity checks succeed.
+- Wired the Application-owned snapshot into ProjectPersistenceService.save
+  through the canonical core/application/bootstrap.py saver.
+
+Boundary:
+- These are Application facade APIs, not yet CommandManager commands;
+  undo/redo command integration remains outstanding.
+- Drawing Manager GUI registration, export journal compensation, and
+  production DWG workflow remain outstanding.
+
+Verification:
+- GitHub source fetch/write verification and root-relative branch compare.
+- No Python tests, imports, CI, GUI, or runtime checks were executed.
+======================================================================
