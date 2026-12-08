@@ -21,6 +21,7 @@ from typing import Any, Mapping, Sequence
 from core.analysis.dynamic_model_association import DynamicMachineModelAssociation
 from core.application.project import ProjectContext
 from core.application.configuration_review import ConfigurationReviewRecord
+from core.application.drawing_register import DrawingRegisterSnapshot
 from core.application.revision import ProjectRevision
 from core.application.study import StudyCaseDefinition
 from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
@@ -85,6 +86,7 @@ class LoadedProject:
     temperature_instruments: TemperatureInstrumentInventory = TemperatureInstrumentInventory()
     configuration_reviews: tuple[ConfigurationReviewRecord, ...] = ()
     acquisition_profiles: tuple[Mapping[str, Any], ...] = ()
+    drawing_register: DrawingRegisterSnapshot | None = None
 
 
 def _reject_duplicate_json_object_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -283,6 +285,11 @@ class ProjectPersistenceService:
             temperature_instruments=temperature_instruments,
             configuration_reviews=configuration_reviews,
             acquisition_profiles=tuple(dict(item) for item in acquisition_profile_data["profiles"]),
+            drawing_register=(
+                DrawingRegisterSnapshot.from_dict(project["drawings"], project_id=project_id)
+                if project.get("drawings") is not None
+                else DrawingRegisterSnapshot(project_id=project_id)
+            ),
         )
 
     def save(self, context: ProjectContext, network: Network,
@@ -301,7 +308,8 @@ class ProjectPersistenceService:
              instrumentation_wiring: InstrumentationWiringInventory | None = None,
              temperature_instruments: TemperatureInstrumentInventory | None = None,
              configuration_reviews: Sequence[ConfigurationReviewRecord] = (),
-             acquisition_profiles: Sequence[Mapping[str, Any]] = ()) -> None:
+             acquisition_profiles: Sequence[Mapping[str, Any]] = (),
+             drawing_register: DrawingRegisterSnapshot | None = None) -> None:
         if path is None:
             path = presentation
             presentation = None
@@ -309,6 +317,11 @@ class ProjectPersistenceService:
             raise TypeError("path is required.")
         if not isinstance(context, ProjectContext):
             raise TypeError("context must be a ProjectContext.")
+        if drawing_register is not None:
+            if not isinstance(drawing_register, DrawingRegisterSnapshot):
+                raise TypeError("drawing_register must be a DrawingRegisterSnapshot or None.")
+            if drawing_register.project_id != context.project_id:
+                raise ProjectPersistenceError("Drawing Register project_id does not match the project.")
         if not isinstance(network, Network):
             raise TypeError("network must be a Network.")
         if draft_network is not None and draft_network_collection is not None:
@@ -475,6 +488,11 @@ class ProjectPersistenceService:
             "temperature_instruments": serialize_temperature_instruments(temperature_instruments),
             "acquisition_profiles": acquisition_profile_data,
             "configuration_reviews": [item.to_dict() for item in configuration_reviews],
+            "drawings": (
+                drawing_register.to_dict()
+                if drawing_register is not None
+                else DrawingRegisterSnapshot(project_id=context.project_id).to_dict()
+            ),
         }
         if protection_snapshot is not None:
             project["protection"] = protection_snapshot.to_dict()
@@ -826,7 +844,7 @@ class ProjectPersistenceService:
             "schema", "project", "network", "presentations", "dynamic_models",
             "measurement", "control", "control_signal_mapping", "protection", "protection_presentation",
             "draft_network", "draft_networks", "study_cases", "instrumentation_wiring", "temperature_instruments",
-            "configuration_reviews", "acquisition_profiles",
+            "configuration_reviews", "acquisition_profiles", "drawings",
         }
         unknown = sorted(set(project) - allowed)
         if unknown:
@@ -907,6 +925,12 @@ class ProjectPersistenceService:
             deserialize_acquisition_profiles(acquisition_profiles)
         except (TypeError, ValueError, KeyError) as exc:
             raise ProjectPersistenceError(f"Invalid canonical acquisition_profiles: {exc}") from exc
+        drawings = project.get("drawings")
+        if drawings is not None:
+            try:
+                DrawingRegisterSnapshot.from_dict(drawings, project_id=project_id)
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ProjectPersistenceError(f"Invalid canonical Drawing Register: {exc}") from exc
         study_cases = project.get("study_cases", [])
         if not isinstance(study_cases, list) or any(not isinstance(item, Mapping) for item in study_cases):
             raise ProjectPersistenceError("Canonical study_cases must be an array of objects.")
