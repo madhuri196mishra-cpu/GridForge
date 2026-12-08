@@ -12436,8 +12436,9 @@ Changes:
   presentation-owned nodes, symbol instances, layers, semantic endpoints
   and engineer-authored routes. It does not read Core or mutate Application.
 - Validates every visible SLD node's equipment identity against the
-  Application NetworkReadModel and resolves its symbol only through the
-  explicitly supplied reviewed SymbolRegistry.
+  Application NetworkReadModel and resolves its symbol only through an
+  explicit SLD definition-ID to DWG symbol-ID mapping plus the supplied
+  reviewed SymbolRegistry. Missing or ambiguous mappings fail closed.
 - Emits CAD-neutral INSERT and LWPOLYLINE entities, preserving source
   node/equipment/connection/endpoint/layer identities and symbol registry
   provenance. Uses the pinned SLDCoordinateTransform; no units, origin,
@@ -12448,8 +12449,8 @@ Changes:
 - CAD layer names are deterministic and safe while original SLD layer IDs
   and names remain in entity metadata.
 - Added tests/test_dwg_export_sld_adapter.py for revision provenance,
-  reviewed symbol/terminal mapping, route geometry, automatic-route
-  rejection and project-scope rejection.
+  reviewed symbol/terminal mapping, base-point compensation, route geometry,
+  automatic-route rejection, project-scope rejection and missing symbol maps.
 
 Fail-closed limitations:
 - Canvas-owned automatic routes are rejected because the production route
