@@ -99,8 +99,13 @@ class DraftEndpointReference:
             return TopologyEndpointReference.from_junction(self.object_id)
         if self.is_bus:
             return EndpointReference.bus(self.object_id, self.attachment_id or "")
+        canonical_type = str(self.equipment_type).strip().lower()
+        core_type = {
+            "potential_transformer": "pt",
+            "current_transformer": "ct",
+        }.get(canonical_type, canonical_type)
         return EndpointReference.terminal(
-            equipment_type=EquipmentType(str(self.equipment_type).strip().lower()),
+            equipment_type=EquipmentType(core_type),
             equipment_id=self.object_id,
             terminal_role=self.terminal_role or "",
         )
