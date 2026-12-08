@@ -12518,8 +12518,9 @@ Changes:
   rung references to absent components fail closed.
 - Component type to DWG symbol mapping is explicit. Every component symbol
   must resolve through the supplied reviewed SymbolRegistry. Port anchors
-  must match the exact input:<port-name> and output:<port-name> vocabulary;
-  missing mappings or anchors fail closed.
+  must match the exact input:<port-name> and output:<port-name> vocabulary
+  and the canonical ControlCanvas port coordinates from LadderGeometryPolicy;
+  missing or geometrically inconsistent mappings fail closed.
 - Control connections are emitted from the source-output and target-input
   identities in ControlConnectionReadModel using the reviewed symbol's
   terminal anchors. No port geometry is guessed from component IDs or list
