@@ -12427,3 +12427,54 @@ Verification boundary:
 - PR #19 remains OPEN and DRAFT. No PR was created against root and no
   changes were made to authoritative root main.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Upstream SLD-to-DWG Snapshot Adapter
+Date: 2026-12-08
+Repository: madhuri196mishra-cpu/GridForge
+Branch: feature/dwg-export-upstream-aligned
+Upstream baseline: SubhenduMishra29/GridForge main @ 949968cd6e0b9d8e9812a0123abc198872de324b
+
+Changes:
+- Extended ApplicationDrawingSnapshotAdapter with a project-scoped SLD
+  capture path. It reads Application.read_network(), stamps the source
+  Application revision, verifies the active project and activation
+  generation before/after snapshot construction, and records the SLD
+  document ID as source_document_id through the detached snapshot contract.
+- Added ui/plugins/dwg_export_sld_adapter.py. It reads SLDDocument's
+  presentation-owned nodes, symbol instances, layers, semantic endpoints
+  and engineer-authored routes. It does not read Core or mutate Application.
+- Validates every visible SLD node's equipment identity against the
+  Application NetworkReadModel and resolves its symbol only through the
+  explicitly supplied reviewed SymbolRegistry.
+- Emits CAD-neutral INSERT and LWPOLYLINE entities, preserving source
+  node/equipment/connection/endpoint/layer identities and symbol registry
+  provenance. Uses the pinned SLDCoordinateTransform; no units, origin,
+  scale, symbol or coordinate mapping is inferred.
+- Terminal anchors are resolved from the reviewed symbol definition and
+  the persisted endpoint terminal role / bus attachment identity. Instance
+  scale and rotation are applied before the reviewed document transform.
+- CAD layer names are deterministic and safe while original SLD layer IDs
+  and names remain in entity metadata.
+- Added tests/test_dwg_export_sld_adapter.py for revision provenance,
+  reviewed symbol/terminal mapping, route geometry, automatic-route
+  rejection and project-scope rejection.
+
+Fail-closed limitations:
+- Canvas-owned automatic routes are rejected because the production route
+  is currently generated from realized Qt scene obstacles and is not yet
+  available as a renderer-neutral immutable snapshot.
+- Visible SLD annotation blocks are rejected until their text is resolved
+  through the Application-backed annotation projection.
+- A bus endpoint must resolve to an exact reviewed terminal-anchor name
+  matching its attachment ID; no guessed attachment geometry is used.
+- No full UI Drawing Manager composition, ODA/AutoCAD conversion, symbol
+  catalogue review, CAD round-trip, or runtime/GUI validation is claimed.
+
+Verification boundary:
+- Source-level inspection and GitHub fetch-back are the verification scope.
+- Tests were authored but not executed, consistent with the current
+  source-audit-only workflow. No imports, compilation, pytest, Qt, ODA,
+  AutoCAD, CI or runtime checks were run.
+======================================================================
