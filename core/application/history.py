@@ -62,6 +62,11 @@ class CommandRecord:
     executed_at: datetime
     description: str | None = None
     undo_operations: UndoJournal = ()
+    scope_key: str = "project:legacy"
+    scope_kind: str = "project"
+    project_id: str | None = None
+    activation_generation: int = 0
+    document_id: str | None = None
 
     @property
     def command_type(self) -> str:
@@ -136,6 +141,11 @@ class CommandHistory:
         description: str | None = None,
         undo_operations: UndoJournal = (),
         clear_redo: bool = True,
+        scope_key: str = "project:legacy",
+        scope_kind: str = "project",
+        project_id: str | None = None,
+        activation_generation: int = 0,
+        document_id: str | None = None,
     ) -> CommandRecord:
         """
         Record a successfully committed command.
@@ -181,12 +191,25 @@ class CommandHistory:
             executed_at=datetime.now(timezone.utc),
             description=description,
             undo_operations=normalized_operations,
+            scope_key=str(scope_key),
+            scope_kind=str(scope_kind),
+            project_id=project_id,
+            activation_generation=int(activation_generation),
+            document_id=document_id,
         )
 
         self._append_undo_record(record)
 
         if clear_redo:
-            self._redo_stack.clear()
+            if record.scope_kind == "project":
+                self.clear_redo_for_project(record.project_id, record.activation_generation)
+            else:
+                self.clear_redo(scope_key=record.scope_key)
+                self.clear_redo_for_document(
+                    record.project_id,
+                    record.activation_generation,
+                    record.document_id,
+                )
 
         return record
 
@@ -201,12 +224,12 @@ class CommandHistory:
 
         return bool(self._undo_stack)
 
-    def can_undo(self) -> bool:
+    def can_undo(self, scope_key: str | None = None) -> bool:
         """
         Return True when the latest command is reversible.
         """
 
-        record = self.peek_undo()
+        record = self.peek_undo(scope_key=scope_key)
 
         return (
             record is not None
@@ -231,25 +254,25 @@ class CommandHistory:
             if record.reversible
         )
 
-    def peek_undo(self) -> CommandRecord | None:
+    def peek_undo(self, scope_key: str | None = None) -> CommandRecord | None:
         """
         Return the latest undo record without removing it.
         """
 
-        if not self._undo_stack:
-            return None
+        if scope_key is None:
+            return self._undo_stack[-1] if self._undo_stack else None
+        return next((record for record in reversed(self._undo_stack) if record.scope_key == scope_key), None)
 
-        return self._undo_stack[-1]
-
-    def pop_undo(self) -> CommandRecord | None:
+    def pop_undo(self, scope_key: str | None = None) -> CommandRecord | None:
         """
         Remove and return the latest undo record.
         """
 
-        if not self._undo_stack:
+        record = self.peek_undo(scope_key=scope_key)
+        if record is None:
             return None
-
-        return self._undo_stack.pop()
+        self._undo_stack.remove(record)
+        return record
 
     def push_undo(
         self,
@@ -320,12 +343,12 @@ class CommandHistory:
     # REDO
     # ========================================================
 
-    def can_redo(self) -> bool:
+    def can_redo(self, scope_key: str | None = None) -> bool:
         """
         Return True when a redo record exists.
         """
 
-        return self.peek_redo() is not None
+        return self.peek_redo(scope_key=scope_key) is not None
 
     def redo_count(self) -> int:
         """
@@ -334,25 +357,25 @@ class CommandHistory:
 
         return len(self._redo_stack)
 
-    def peek_redo(self) -> CommandRecord | None:
+    def peek_redo(self, scope_key: str | None = None) -> CommandRecord | None:
         """
         Return the latest redo record without removing it.
         """
 
-        if not self._redo_stack:
-            return None
+        if scope_key is None:
+            return self._redo_stack[-1] if self._redo_stack else None
+        return next((record for record in reversed(self._redo_stack) if record.scope_key == scope_key), None)
 
-        return self._redo_stack[-1]
-
-    def pop_redo(self) -> CommandRecord | None:
+    def pop_redo(self, scope_key: str | None = None) -> CommandRecord | None:
         """
         Remove and return the latest redo record.
         """
 
-        if not self._redo_stack:
+        record = self.peek_redo(scope_key=scope_key)
+        if record is None:
             return None
-
-        return self._redo_stack.pop()
+        self._redo_stack.remove(record)
+        return record
 
     def push_redo(
         self,
@@ -370,19 +393,19 @@ class CommandHistory:
     # INSPECTION
     # ========================================================
 
-    def undo_commands(self) -> tuple[CommandRecord, ...]:
+    def undo_commands(self, scope_key: str | None = None) -> tuple[CommandRecord, ...]:
         """
         Return an immutable snapshot of undo history.
         """
 
-        return tuple(self._undo_stack)
+        return tuple(self._undo_stack if scope_key is None else (r for r in self._undo_stack if r.scope_key == scope_key))
 
-    def redo_commands(self) -> tuple[CommandRecord, ...]:
+    def redo_commands(self, scope_key: str | None = None) -> tuple[CommandRecord, ...]:
         """
         Return an immutable snapshot of redo history.
         """
 
-        return tuple(self._redo_stack)
+        return tuple(self._redo_stack if scope_key is None else (r for r in self._redo_stack if r.scope_key == scope_key))
 
     def undo_name(self) -> str | None:
         """
@@ -426,12 +449,71 @@ class CommandHistory:
         self._undo_stack.clear()
         self._redo_stack.clear()
 
-    def clear_redo(self) -> None:
-        """
-        Clear only redo history.
-        """
+    def clear_redo(self, scope_key: str | None = None) -> None:
+        """Clear redo globally or only inside one history scope."""
+        if scope_key is None:
+            self._redo_stack.clear()
+        else:
+            self._redo_stack[:] = [record for record in self._redo_stack if record.scope_key != scope_key]
 
-        self._redo_stack.clear()
+    def clear_redo_for_project(self, project_id: str | None, activation_generation: int) -> None:
+        """Invalidate redo across every scope after a project-level Core mutation."""
+        self._redo_stack[:] = [
+            record for record in self._redo_stack
+            if not (
+                record.project_id == project_id
+                and record.activation_generation == activation_generation
+            )
+        ]
+
+    def clear_redo_for_document(
+        self,
+        project_id: str | None,
+        activation_generation: int,
+        document_id: str | None,
+    ) -> None:
+        """Invalidate redo records owned by a document, including mixed project records."""
+        if not isinstance(document_id, str) or not document_id.strip():
+            return
+        self._redo_stack[:] = [
+            record for record in self._redo_stack
+            if not (
+                record.project_id == project_id
+                and record.activation_generation == activation_generation
+                and record.document_id == document_id
+            )
+        ]
+
+    def purge_scope(self, scope_key: str) -> None:
+        """Release all undo/redo references owned by a closed document or retired scope."""
+        self._undo_stack[:] = [record for record in self._undo_stack if record.scope_key != scope_key]
+        self._redo_stack[:] = [record for record in self._redo_stack if record.scope_key != scope_key]
+
+    def purge_document(
+        self,
+        project_id: str,
+        activation_generation: int,
+        document_id: str,
+    ) -> None:
+        """Release all history owned by a closed document, including mixed project records."""
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("document_id must be a non-empty string.")
+        self._undo_stack[:] = [
+            record for record in self._undo_stack
+            if not (
+                record.project_id == project_id
+                and record.activation_generation == activation_generation
+                and record.document_id == document_id
+            )
+        ]
+        self._redo_stack[:] = [
+            record for record in self._redo_stack
+            if not (
+                record.project_id == project_id
+                and record.activation_generation == activation_generation
+                and record.document_id == document_id
+            )
+        ]
 
     def reset(self) -> None:
         """
