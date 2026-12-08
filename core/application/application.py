@@ -29,7 +29,6 @@ from .drawing_register import (
     DrawingRecord, DrawingRevision, DrawingRegisterSnapshot,
     CREATE_DRAWING_RECORD, APPEND_DRAWING_REVISION, RESTORE_DRAWING_RECORD,
     create_drawing_record_command, append_drawing_revision_command,
-    restore_drawing_record_command,
 )
 from .creation import CreationCommitIntent, CreationCommandPreparer, CreationContractRegistry
 from .engineering_configuration import EngineeringUpdatePreparer
