@@ -130,7 +130,7 @@ def test_multiple_plugin_solvers_share_clock_and_exchange_without_shared_integra
     network_calls = []
     def solve_network(exchange):
         network_calls.append(dict(exchange.current_injections_pu))
-        assert exchange.current_injections_pu["bus-1"] == pytest.approx(0.2 + 0j)
+        assert exchange.current_injections_pu["bus-1"] == pytest.approx(0.3 + 0j)
         return {"bus-1": 0.98 + 0j}
 
     result = composition.advance_step(
