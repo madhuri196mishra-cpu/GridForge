@@ -51,9 +51,10 @@ def _immutable_mapping(value: Mapping[str, Any], name: str) -> Mapping[str, Any]
 class ElectricalExchange:
     """Neutral, immutable electrical boundary shared by dynamic plugins.
 
-    Bus voltages and current injections use complex per-unit values. Sign and
-    base conventions are declared by the study adapter; this object does not
-    infer or convert plugin-specific dq/phase conventions.
+    Bus voltages and current injections use complex per-unit values, with
+    positive current defined into the network. Optional bus phase identifiers,
+    voltage/current bases, system MVA base and frequency make conversion context
+    explicit. Plugin adapters remain responsible for native dq/phase conversion.
     """
     time_s: float
     bus_voltages_pu: Mapping[str, complex]
@@ -143,6 +144,7 @@ class CompositionStepResult:
     start_time_s: float
     end_time_s: float
     topology_revision: int
+    coupling_mode: str
     outputs: Mapping[str, PluginStepOutput]
 
     def __post_init__(self) -> None:
@@ -171,6 +173,11 @@ class ElectricalDynamicsComposition:
         self._topology_revision: int | None = None
         self._started = False
         self._invalidated = False
+        self._coupling_mode: str | None = None
+
+    @property
+    def coupling_mode(self) -> str | None:
+        return self._coupling_mode
 
     @property
     def clock_s(self) -> float | None:
@@ -203,6 +210,7 @@ class ElectricalDynamicsComposition:
             raise ValueError("requests must be a non-empty mapping")
         staged: dict[str, _SolverEntry] = {}
         solver_instance_ids: set[int] = set()
+        selected_coupling_mode: str | None = None
         try:
             for plugin_id in sorted(requests):
                 item = requests[plugin_id]
@@ -211,6 +219,15 @@ class ElectricalDynamicsComposition:
                 if not isinstance(item, tuple) or len(item) != 2 or not isinstance(item[0], SolverRequest):
                     raise TypeError("each request entry must be (SolverRequest, configuration)")
                 request, configuration = item
+                if request.coupling_mode == "monolithic":
+                    raise DynamicsCompositionError(
+                        "monolithic coupling requires a shared residual/Jacobian contract; "
+                        "this independent-solver orchestrator supports partitioned and co_simulation"
+                    )
+                if selected_coupling_mode is None:
+                    selected_coupling_mode = request.coupling_mode
+                elif request.coupling_mode != selected_coupling_mode:
+                    raise DynamicsCompositionError("all plugin solvers in one composition must use the same coupling mode")
                 if request.plugin_id != plugin_id:
                     raise ValueError("request plugin_id must match its composition mapping key")
                 resolution = self.registry.resolve(request)
@@ -242,6 +259,7 @@ class ElectricalDynamicsComposition:
         self._topology_revision = topology_revision
         self._started = True
         self._invalidated = False
+        self._coupling_mode = selected_coupling_mode
         return MappingProxyType({key: value.resolution for key, value in staged.items()})
 
     def advance_step(
@@ -353,6 +371,7 @@ class ElectricalDynamicsComposition:
             start_time_s=self._clock_s,
             end_time_s=end_time,
             topology_revision=self._topology_revision,
+            coupling_mode=self._coupling_mode or "partitioned",
             outputs=advanced,
         )
         self._clock_s = end_time
@@ -380,6 +399,7 @@ class ElectricalDynamicsComposition:
         self._topology_revision = None
         self._started = False
         self._invalidated = False
+        self._coupling_mode = None
         if errors:
             raise DynamicsCompositionError(
                 "solver close failed for: " + ", ".join(plugin_id for plugin_id, _ in errors)
