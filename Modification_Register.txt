@@ -13734,7 +13734,7 @@ Date: 2026-12-09
 Branch: work/motor-load-electrical-dae-coupling-20261209
 
 - Added explicit Solver Provider Contract version 1.0 to solver descriptors and requests; registry resolution now filters by contract version.
-- Preserved multi-solver and multi-backend registration per plugin, capability filtering, explicit backend selection and compatible CPU fallback.
+- Preserved multi-solver and multi-backend registration per plugin, capability filtering, explicit backend selection and CPU fallback only when a shared numerical-contract ID and declared equivalence tolerance prove compatibility.
 - Added a checkpointable solver protocol and validation that rollback capability requires checkpoint capability.
 - Added Application-owned ElectricalDynamicsComposition with independent solver instances, common simulation clock, immutable/versioned electrical exchanges, namespaced plugin outputs, current-injection aggregation and optional network-solve callback.
 - Added transactional solver-step checkpoints and rollback; the shared clock advances only after every plugin advance succeeds. Topology revision changes invalidate the active session. Application shutdown closes all plugin solver instances.
