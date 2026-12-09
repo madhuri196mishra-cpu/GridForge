@@ -91,3 +91,27 @@ def test_registry_filters_by_workload_precision_and_coupling_mode():
             precision="float32",
             coupling_mode="co_simulation",
         ))
+
+
+
+def test_unavailable_accelerator_is_not_selected():
+    registry = SolverProviderRegistry()
+    cpu = _provider("cpu")
+    gpu = _Provider(SolverDescriptor(
+        plugin_id="example.motor",
+        solver_id="motor.batch",
+        version="1.0",
+        backend="gpu",
+        available=False,
+        workloads=frozenset({"ode"}),
+    ))
+    registry.register(cpu)
+    registry.register(gpu)
+
+    selected = registry.resolve(SolverRequest(
+        plugin_id="example.motor",
+        workload="ode",
+        requested_backend="gpu",
+    ))
+    assert selected.provider is cpu
+    assert selected.fallback_used is True
