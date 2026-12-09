@@ -4,10 +4,12 @@ on:
   push:
     branches:
       - remediation/solver-provider-contract-verification
-      - feature/versioned-solver-provider-orchestrator-2026-12-09\n      - feature/application-network-exchange-resolver-2026-12-09
+      - feature/versioned-solver-provider-orchestrator-2026-12-09
+      - feature/application-network-exchange-resolver-2026-12-09
   pull_request:
     paths:
-      - "core/application/solver_provider.py"\n      - "core/application/network_exchange.py"
+      - "core/application/solver_provider.py"
+      - "core/application/network_exchange.py"
       - "core/application/application.py"
       - "core/application/__init__.py"
       - "plugins/generator_dynamics/solver_provider.py"
@@ -17,7 +19,8 @@ on:
       - "plugins/motor_dynamics/plugin.py"
       - "plugins/load_dynamics/**"
       - "main.py"
-      - "tests/application/test_solver_provider_orchestration.py"\n      - "tests/application/test_network_exchange.py"
+      - "tests/application/test_solver_provider_orchestration.py"
+      - "tests/application/test_network_exchange.py"
       - "tests/plugins/test_generator_solver_provider_registration.py"
       - "tests/plugins/test_generator_incremental_solver.py"
       - "tests/plugins/test_generator_exchange_context.py"
@@ -42,7 +45,8 @@ jobs:
       - name: Run solver provider contract and plugin registration tests
         run: >-
           python -m pytest -q
-          tests/application/test_solver_provider_orchestration.py\n          tests/application/test_network_exchange.py
+          tests/application/test_solver_provider_orchestration.py
+          tests/application/test_network_exchange.py
           tests/plugins/test_generator_solver_provider_registration.py
           tests/plugins/test_generator_incremental_solver.py
           tests/plugins/test_generator_exchange_context.py
