@@ -233,3 +233,47 @@ def test_step_requires_checkpoint_and_rollback_capabilities():
     with pytest.raises(DynamicsCompositionError, match="checkpoint and rollback"):
         composition.advance_step(_exchange(), step_s=0.1, topology_revision=1)
     assert composition.clock_s == 0.0
+
+
+
+def test_composition_rejects_a_provider_reusing_one_solver_instance():
+    shared = _Solver("shared")
+    registry = SolverProviderRegistry()
+    generator = _Provider(
+        SolverDescriptor(
+            plugin_id="generator.plugin",
+            solver_id="generator.shared",
+            version="1.0",
+            backend="cpu",
+            workloads=frozenset({"ode"}),
+            supports_checkpoint=True,
+            supports_rollback=True,
+        ),
+        shared,
+    )
+    motor = _Provider(
+        SolverDescriptor(
+            plugin_id="motor.plugin",
+            solver_id="motor.shared",
+            version="1.0",
+            backend="cpu",
+            workloads=frozenset({"ode"}),
+            supports_checkpoint=True,
+            supports_rollback=True,
+        ),
+        shared,
+    )
+    registry.register(generator)
+    registry.register(motor)
+    composition = ElectricalDynamicsComposition(registry)
+
+    with pytest.raises(DynamicsCompositionError, match="independent solver instance"):
+        composition.configure(
+            {
+                "generator.plugin": (_request("generator.plugin"), {}),
+                "motor.plugin": (_request("motor.plugin"), {}),
+            },
+            start_time_s=0.0,
+            topology_revision=1,
+        )
+    assert composition.plugin_ids == ()
