@@ -3763,6 +3763,7 @@ class Application:
         self._study_service.ensure_no_active_studies()
         if not self._prepare_project_transition(decision, discard_before_transition=False):
             return self.project_lifecycle.context
+        previous_generation = self.project_lifecycle.activation_generation
         context = self._run_project_transition(self.project_lifecycle.close_project)
         if context is not None:
             self._event_bus.publish(ProjectClosed(metadata={
@@ -4470,7 +4471,9 @@ class Application:
         # removed entries, the original order, or the previous pre-commit hook.
         original_registry = command_manager.handler_registry_snapshot()
         original_pre_commit_hook = command_manager.pre_commit_hook
+        original_history_scope_provider = command_manager.history_scope_provider
         try:
+            command_manager.set_history_scope_provider(self._command_history_scope)
             if self._sld_service is not None:
                 for command_type, handler in SLDCommandHandlers(self._sld_service).handlers().items():
                     command_manager.register_handler(command_type, handler)
@@ -4511,6 +4514,10 @@ class Application:
                 command_manager.set_pre_commit_hook(original_pre_commit_hook)
             except BaseException as exc:
                 rollback_errors.append(("pre-commit hook", exc))
+            try:
+                command_manager.set_history_scope_provider(original_history_scope_provider)
+            except BaseException as exc:
+                rollback_errors.append(("history scope provider", exc))
             if rollback_errors:
                 failed_parts = ", ".join(part for part, _ in rollback_errors)
                 details = "; ".join(
