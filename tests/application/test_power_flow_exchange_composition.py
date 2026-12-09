@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from math import isclose, sqrt
+from math import cos, sin, sqrt
 
 import pytest
 from scipy.sparse import csr_matrix
@@ -76,8 +76,8 @@ def test_builds_initial_frame_from_matching_solved_power_flow_and_topology():
 
     assert frame.epoch == 0
     assert frame.time == 0.0
-    assert frame.bus_voltages_pu["bus-2"].real == pytest.approx(0.98 * __import__("math").cos(-0.1))
-    assert frame.bus_voltages_pu["bus-2"].imag == pytest.approx(0.98 * __import__("math").sin(-0.1))
+    assert frame.bus_voltages_pu["bus-2"].real == pytest.approx(0.98 * cos(-0.1))
+    assert frame.bus_voltages_pu["bus-2"].imag == pytest.approx(0.98 * sin(-0.1))
     assert frame.voltage_base_kv_by_bus["bus-1"] == 11.0
     assert frame.current_base_a_by_bus["bus-1"] == pytest.approx(100.0 * 1000.0 / (sqrt(3.0) * 11.0))
     assert frame.phase_ids_by_bus["bus-1"] == ("A", "B", "C")
