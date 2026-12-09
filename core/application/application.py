@@ -105,6 +105,7 @@ from .services.validation_service import ValidationService
 from .study import StudyCaseDefinition, StudyExecutionContext, StudyRequest, StudyResult, StudyService
 from .protection_study import ProtectionStudyHandler
 from .validation import ValidationResult
+from .electrical_dynamics_composition import ElectricalDynamicsComposition
 
 
 class Application:
@@ -151,6 +152,9 @@ class Application:
         # Opaque capability retained only by this Application and injected into its active runtimes.
         self._directional_snapshot_issuance_capability = object()
         self._command_manager = command_manager
+        # Study-scoped plugin physics remain outside Core; Application owns only
+        # provider resolution, solver lifecycle, clock coordination and rollback.
+        self._electrical_dynamics_composition = ElectricalDynamicsComposition()
         self._command_manager.set_history_scope_provider(self._command_history_scope)
         self._read_service = read_service
         self._protection_read_service = protection_read_service
@@ -230,6 +234,11 @@ class Application:
         self._command_manager.set_pre_commit_hook(self._coordinate_pre_commit)
         if self._sld_service is not None:
             self._register_sld_handlers(self._sld_service)
+
+    @property
+    def electrical_dynamics_composition(self) -> ElectricalDynamicsComposition:
+        """Return the Application-owned plugin solver composition boundary."""
+        return self._electrical_dynamics_composition
 
     @property
     def terminal_roles_by_type(self) -> Mapping[str, tuple[str, ...]]:
