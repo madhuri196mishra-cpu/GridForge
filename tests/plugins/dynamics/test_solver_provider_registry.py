@@ -1,0 +1,93 @@
+from dataclasses import dataclass
+
+import pytest
+
+from plugins.dynamics.solver_provider import (
+    SolverDescriptor,
+    SolverProviderRegistry,
+    SolverRequest,
+)
+
+
+@dataclass
+class _Provider:
+    descriptor: SolverDescriptor
+
+    def create_solver(self, configuration):
+        return object()
+
+
+def _provider(backend: str, solver_id: str = "motor.rk") -> _Provider:
+    return _Provider(SolverDescriptor(
+        plugin_id="example.motor",
+        solver_id=solver_id,
+        version="1.0",
+        backend=backend,
+        workloads=frozenset({"ode"}),
+        precisions=frozenset({"float64"}),
+        coupling_modes=frozenset({"partitioned"}),
+    ))
+
+
+def test_registry_supports_multiple_solvers_and_backends_per_plugin():
+    registry = SolverProviderRegistry()
+    cpu = _provider("cpu", "motor.reference")
+    gpu = _provider("gpu", "motor.batch")
+    registry.register(cpu)
+    registry.register(gpu)
+
+    assert len(registry.descriptors("example.motor")) == 2
+    selected = registry.resolve(SolverRequest(
+        plugin_id="example.motor",
+        workload="ode",
+        requested_backend="gpu",
+    ))
+    assert selected.provider is gpu
+    assert selected.fallback_used is False
+
+
+def test_registry_uses_cpu_when_requested_backend_has_no_compatible_solver():
+    registry = SolverProviderRegistry()
+    cpu = _provider("cpu")
+    registry.register(cpu)
+
+    selected = registry.resolve(SolverRequest(
+        plugin_id="example.motor",
+        workload="ode",
+        requested_backend="gpu",
+    ))
+    assert selected.provider is cpu
+    assert selected.fallback_used is True
+    assert selected.reason == "requested_backend_unavailable_cpu_fallback"
+
+
+def test_registry_does_not_fallback_without_cpu_solver():
+    registry = SolverProviderRegistry()
+    registry.register(_provider("gpu"))
+
+    with pytest.raises(LookupError, match="no compatible CPU solver"):
+        registry.resolve(SolverRequest(
+            plugin_id="example.motor",
+            workload="ode",
+            requested_backend="npu",
+        ))
+
+
+def test_registry_rejects_duplicate_variant_identity():
+    registry = SolverProviderRegistry()
+    registry.register(_provider("cpu"))
+    with pytest.raises(ValueError, match="already registered"):
+        registry.register(_provider("cpu"))
+
+
+def test_registry_filters_by_workload_precision_and_coupling_mode():
+    registry = SolverProviderRegistry()
+    registry.register(_provider("cpu"))
+
+    with pytest.raises(LookupError, match="satisfies"):
+        registry.resolve(SolverRequest(
+            plugin_id="example.motor",
+            workload="dae",
+            precision="float32",
+            coupling_mode="co_simulation",
+        ))
