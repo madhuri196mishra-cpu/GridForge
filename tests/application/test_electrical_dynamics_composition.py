@@ -225,15 +225,15 @@ def test_step_requires_checkpoint_and_rollback_capabilities():
     )
     registry.register(provider)
     composition = ElectricalDynamicsComposition(registry)
-    composition.configure(
-        {"motor.plugin": (_request("motor.plugin"), {})},
-        start_time_s=0.0,
-        topology_revision=1,
-    )
 
     with pytest.raises(DynamicsCompositionError, match="checkpoint and rollback"):
-        composition.advance_step(_exchange(), step_s=0.1, topology_revision=1)
-    assert composition.clock_s == 0.0
+        composition.configure(
+            {"motor.plugin": (_request("motor.plugin"), {})},
+            start_time_s=0.0,
+            topology_revision=1,
+        )
+    assert composition.clock_s is None
+    assert composition.plugin_ids == ()
 
 
 
