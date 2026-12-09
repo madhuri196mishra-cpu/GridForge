@@ -5,7 +5,14 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
+from core.application.network_exchange import (
+    TERMINAL_CURRENT_INJECTION_CHANNEL,
+    TerminalCurrentInjection,
+    TerminalCurrentInjectionBatch,
+)
 from core.application.solver_provider import ElectricalExchangeFrame, SolverBackend
+from core.model.endpoint_reference import EndpointReference, EquipmentType
+from core.network.topology_endpoint_reference import TopologyEndpointReference
 from plugins.generator_dynamics.incremental_solver import (
     GeneratorIncrementalSolverError,
     GeneratorIncrementalSolverPlugin,
@@ -16,17 +23,23 @@ from plugins.generator_dynamics.incremental_solver import (
 class StepResult:
     state: np.ndarray
     simulation_time_s: float
+    terminal_current_injections: TerminalCurrentInjectionBatch | None = None
 
 
 class FakeGeneratorStepper:
     def __init__(self) -> None:
         self.bound_frame = None
         self.fail = False
+        self.terminal_current_batch = None
 
     def step(self, state, simulation_time_s, dt):
         if self.fail:
             raise RuntimeError("synthetic stage failure")
-        return StepResult(np.asarray(state) + dt, simulation_time_s + dt)
+        return StepResult(
+            np.asarray(state) + dt,
+            simulation_time_s + dt,
+            self.terminal_current_batch,
+        )
 
 
 class Harness:
@@ -248,3 +261,42 @@ def test_generator_solver_rolls_back_exchange_context_after_failed_step():
     assert after["time"] == pytest.approx(before["time"])
     assert after["state"] == pytest.approx(before["state"])
     assert context.frame is first_frame
+
+
+
+def test_generator_adapter_publishes_only_typed_plugin_computed_terminal_currents():
+    harness = Harness()
+    terminal = TopologyEndpointReference.from_terminal(
+        EndpointReference.terminal(
+            equipment_type=EquipmentType.GENERATOR,
+            equipment_id="G1",
+            terminal_role="terminal",
+        )
+    )
+    batch = TerminalCurrentInjectionBatch((
+        TerminalCurrentInjection(
+            terminal_reference=terminal,
+            conductor_role="A",
+            phase_identity="phase-A",
+            current_a=120.0 - 15.0j,
+        ),
+    ))
+    harness.adapter.terminal_current_batch = batch
+
+    result = harness.solver.advance_to(target_time=0.1, exchanges=frame())
+
+    assert result.exchanges[0].channel == "generator.augmented_dae.state"
+    assert result.exchanges[0].payload["electrical_terminal_injection_published"] is True
+    assert result.exchanges[1].channel == TERMINAL_CURRENT_INJECTION_CHANNEL
+    assert result.exchanges[1].payload is batch
+
+
+def test_generator_rejects_untyped_terminal_current_adapter_output_and_rolls_back():
+    harness = Harness()
+    harness.adapter.terminal_current_batch = {"current_a": 120.0}
+
+    with pytest.raises(TypeError, match="TerminalCurrentInjectionBatch"):
+        harness.solver.advance_to(target_time=0.1, exchanges=frame())
+
+    assert harness.solver.checkpoint()["time"] == pytest.approx(0.0)
+    assert harness.solver.checkpoint()["state"] == pytest.approx((0.0, 1.0))
