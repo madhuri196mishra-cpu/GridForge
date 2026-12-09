@@ -13726,3 +13726,20 @@ Issues: #859 / #961 (first implementation tranche)
   tests, imports, CI, numerical transient studies and runtime execution were
   not run. #859/#961 remain open for island-scoped COI and acceptance.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Versioned Solver Provider Contract and Application Dynamics Composition
+Date: 2026-12-09
+Branch: work/motor-load-electrical-dae-coupling-20261209
+
+- Added explicit Solver Provider Contract version 1.0 to solver descriptors and requests; registry resolution now filters by contract version.
+- Preserved multi-solver and multi-backend registration per plugin, capability filtering, explicit backend selection and compatible CPU fallback.
+- Added a checkpointable solver protocol and validation that rollback capability requires checkpoint capability.
+- Added Application-owned ElectricalDynamicsComposition with independent solver instances, common simulation clock, immutable/versioned electrical exchanges, namespaced plugin outputs, current-injection aggregation and optional network-solve callback.
+- Added transactional solver-step checkpoints and rollback; the shared clock advances only after every plugin advance succeeds. Topology revision changes invalidate the active session.
+- Supports partitioned and co-simulation orchestration without forcing a common numerical integrator. Monolithic coupling fails closed until a shared residual/Jacobian contract exists.
+- Kept generator, motor and load equations and accelerator runtime dependencies out of Core; plugin adapters own native phase/dq and base conversion.
+- Added focused registry and composition regression tests for version filtering, multiple solvers/backends, factory failure, clock coordination, electrical exchange, rollback, independent instances and topology invalidation.
+- Verification boundary: static GitHub fetch-back and branch comparison only. Local pytest/import/compile execution and CI were not available in this session; no tests are claimed as passing.
+======================================================================
