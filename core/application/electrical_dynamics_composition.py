@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from plugins.dynamics.solver_provider import (
     SolverProviderRegistry,
@@ -77,13 +77,19 @@ class ElectricalExchange:
         object.__setattr__(self, "channels", _immutable_mapping(self.channels, "channels"))
         object.__setattr__(self, "plugin_outputs", _immutable_mapping(self.plugin_outputs, "plugin_outputs"))
 
-    def with_plugin_outputs(self, outputs: Mapping[str, Any]) -> "ElectricalExchange":
+    def with_updates(
+        self,
+        *,
+        bus_voltages_pu: Mapping[str, complex] | None = None,
+        current_injections_pu: Mapping[str, complex] | None = None,
+        plugin_outputs: Mapping[str, Any] | None = None,
+    ) -> "ElectricalExchange":
         return ElectricalExchange(
             time_s=self.time_s,
-            bus_voltages_pu=self.bus_voltages_pu,
-            current_injections_pu=self.current_injections_pu,
+            bus_voltages_pu=self.bus_voltages_pu if bus_voltages_pu is None else bus_voltages_pu,
+            current_injections_pu=self.current_injections_pu if current_injections_pu is None else current_injections_pu,
             channels=self.channels,
-            plugin_outputs=outputs,
+            plugin_outputs=self.plugin_outputs if plugin_outputs is None else plugin_outputs,
         )
 
 
@@ -206,6 +212,7 @@ class ElectricalDynamicsComposition:
         *,
         step_s: float,
         topology_revision: int,
+        network_solver: Callable[[ElectricalExchange], Mapping[str, complex]] | None = None,
     ) -> CompositionStepResult:
         """Advance all plugin solvers atomically at one common clock interval."""
         if not self._started or self._clock_s is None:
@@ -235,7 +242,32 @@ class ElectricalDynamicsComposition:
         # Publish namespaced peer outputs into a new immutable exchange. No
         # plugin can overwrite another plugin's namespace.
         peer_outputs = {plugin_id: evaluated[plugin_id] for plugin_id in sorted(evaluated)}
-        staged_exchange = exchange.with_plugin_outputs(peer_outputs)
+        # The reserved current_injections_pu output uses positive-into-network
+        # complex per-unit values. Plugin adapters own conversion from their
+        # native phase/dq conventions and declared equipment bases.
+        combined_injections = dict(exchange.current_injections_pu)
+        for plugin_id, values in evaluated.items():
+            plugin_injections = values.get("current_injections_pu", {})
+            if not isinstance(plugin_injections, Mapping):
+                raise TypeError(f"{plugin_id!r} current_injections_pu output must be a mapping")
+            for bus_id, current in plugin_injections.items():
+                key = str(bus_id)
+                value = complex(current)
+                if not (math.isfinite(value.real) and math.isfinite(value.imag)):
+                    raise ValueError(f"{plugin_id!r} produced a non-finite current injection")
+                combined_injections[key] = combined_injections.get(key, 0j) + value
+
+        staged_exchange = exchange.with_updates(
+            current_injections_pu=combined_injections,
+            plugin_outputs=peer_outputs,
+        )
+        if network_solver is not None:
+            if not callable(network_solver):
+                raise TypeError("network_solver must be callable or None")
+            solved_voltages = network_solver(staged_exchange)
+            if not isinstance(solved_voltages, Mapping):
+                raise TypeError("network_solver must return a bus-voltage mapping")
+            staged_exchange = staged_exchange.with_updates(bus_voltages_pu=solved_voltages)
 
         checkpoints: dict[str, Any] = {}
         for plugin_id, entry in self._entries.items():
