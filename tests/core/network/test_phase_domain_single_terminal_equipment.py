@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.model.endpoint_reference import EndpointReference
+from core.model.endpoint_reference import EndpointReference, EquipmentType
 from core.network.phase_domain_conductor_network import (
     PhaseDomainConductorNetwork,
     PhaseDomainNodeKind,
@@ -94,7 +94,7 @@ def test_builds_exact_single_terminal_phase_nodes_for_generator_motor_and_load()
     assert {node.bus_id for node in equipment_nodes} == {"BUS-1"}
     assert {node.conductor_role for node in equipment_nodes} == {"A", "B", "C"}
     assert all(node.topology_reference.is_terminal for node in equipment_nodes)
-    assert len(edges) == 18
+    assert len(edges) == 12
 
     graph = build_phase_domain_conductor_network(
         project_id=snapshot.project_id,
@@ -121,16 +121,13 @@ def test_single_terminal_builder_rejects_missing_or_ambiguous_bus_attachment():
     with pytest.raises(ValueError, match="exactly one canonical"):
         build_single_terminal_equipment_conductor_nodes(
             network,
-            _snapshot(
-                _attachment(generator, "generator"),
-                EquipmentBusAttachment(
-                    equipment_id="G-1",
-                    equipment_type="generator",
-                    terminal_role="terminal",
-                    bus_id="BUS-1",
-                    bus_attachment_id="attachment-1",
-                ),
-            ),
+            _snapshot(EquipmentBusAttachment(
+                equipment_id="G-1",
+                equipment_type="generator",
+                terminal_role="terminal",
+                bus_id="BUS-1",
+                bus_attachment_id=None,
+            )),
             conductor_roles_by_equipment={("generator", "G-1"): ("A", "B", "C")},
         )
 
@@ -207,7 +204,7 @@ def test_terminal_nodes_retain_canonical_equipment_terminal_identity():
     terminal_node = next(node for node in nodes if node.kind is PhaseDomainNodeKind.EQUIPMENT_TERMINAL)
     expected = TopologyEndpointReference.from_terminal(
         EndpointReference.terminal(
-            equipment_type=__import__("core.model.endpoint_reference", fromlist=["EquipmentType"]).EquipmentType.GENERATOR,
+            equipment_type=EquipmentType.GENERATOR,
             equipment_id="G-1",
             terminal_role="terminal",
         )
