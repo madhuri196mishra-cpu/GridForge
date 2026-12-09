@@ -138,6 +138,7 @@ def test_multiple_plugin_solvers_share_clock_and_exchange_without_shared_integra
     )
     assert result.start_time_s == 0.0
     assert result.end_time_s == pytest.approx(0.01)
+    assert result.coupling_mode == "partitioned"
     assert composition.clock_s == pytest.approx(0.01)
     assert result.outputs["generator.plugin"].backend == "cpu"
     assert result.outputs["motor.plugin"].backend == "gpu"
@@ -277,3 +278,40 @@ def test_composition_rejects_a_provider_reusing_one_solver_instance():
             topology_revision=1,
         )
     assert composition.plugin_ids == ()
+
+
+
+def test_monolithic_coupling_is_rejected_without_a_shared_residual_contract():
+    registry = SolverProviderRegistry()
+    solver = _Solver("motor.plugin")
+    provider = _Provider(
+        SolverDescriptor(
+            plugin_id="motor.plugin",
+            solver_id="motor.monolithic",
+            version="1.0",
+            backend="cpu",
+            workloads=frozenset({"dae"}),
+            coupling_modes=frozenset({"monolithic"}),
+            supports_checkpoint=True,
+            supports_rollback=True,
+        ),
+        solver,
+    )
+    registry.register(provider)
+    composition = ElectricalDynamicsComposition(registry)
+
+    with pytest.raises(DynamicsCompositionError, match="shared residual/Jacobian"):
+        composition.configure(
+            {
+                "motor.plugin": (
+                    SolverRequest(
+                        plugin_id="motor.plugin",
+                        workload="dae",
+                        coupling_mode="monolithic",
+                    ),
+                    {},
+                )
+            },
+            start_time_s=0.0,
+            topology_revision=1,
+        )
