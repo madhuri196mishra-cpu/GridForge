@@ -35,10 +35,12 @@ def test_registry_supports_multiple_solvers_and_backends_per_plugin():
     registry = SolverProviderRegistry()
     cpu = _provider("cpu", "motor.reference")
     gpu = _provider("gpu", "motor.batch")
+    npu = _provider("npu", "motor.npu")
     registry.register(cpu)
     registry.register(gpu)
+    registry.register(npu)
 
-    assert len(registry.descriptors("example.motor")) == 2
+    assert len(registry.descriptors("example.motor")) == 3
     selected = registry.resolve(SolverRequest(
         plugin_id="example.motor",
         workload="ode",
@@ -48,6 +50,14 @@ def test_registry_supports_multiple_solvers_and_backends_per_plugin():
     ))
     assert selected.provider is gpu
     assert selected.fallback_used is False
+    npu_selected = registry.resolve(SolverRequest(
+        plugin_id="example.motor",
+        workload="ode",
+        requested_backend="npu",
+        numerical_contract_id="example.motor.ode.v1",
+        maximum_equivalence_tolerance=1e-8,
+    ))
+    assert npu_selected.provider is npu
 
 
 def test_registry_uses_cpu_when_requested_backend_has_no_compatible_solver():
