@@ -777,7 +777,13 @@ class TransientNetworkSolver:
         self.residual_tolerance = float(residual_tolerance)
         self.condition_limit = float(condition_limit)
 
-    def solve(self, state: np.ndarray, time: float) -> AlgebraicNetworkSolution:
+    def solve(
+        self,
+        state: np.ndarray,
+        time: float,
+        *,
+        current_injections_pu: Mapping[str, complex] | None = None,
+    ) -> AlgebraicNetworkSolution:
         evaluation_time = float(time)
         if not np.isfinite(evaluation_time):
             raise ValueError("Transient algebraic evaluation time must be finite.")
@@ -789,6 +795,46 @@ class TransientNetworkSolver:
             passive.bus_ids,
         )
         source = np.zeros(len(reduced_bus_ids), dtype=np.complex128)
+
+        # External dynamic-plugin contributions enter only as immutable,
+        # per-evaluation positive-into-network bus-current injections. The
+        # solver owns the Y-bus assembly; plugin physics and state remain
+        # outside Core. Values are per-unit on the detached study base.
+        if current_injections_pu is not None:
+            if not isinstance(current_injections_pu, Mapping):
+                raise TypeError("current_injections_pu must be a bus-to-current mapping.")
+            normalized_injections: dict[str, complex] = {}
+            for raw_bus_id, raw_current in current_injections_pu.items():
+                bus_id = str(raw_bus_id).strip()
+                if not bus_id or bus_id not in bus_to_index:
+                    raise ValueError(
+                        f"External current injection references unknown Bus '{bus_id}'."
+                    )
+                if bus_id in normalized_injections:
+                    raise ValueError(f"Duplicate normalized external injection Bus '{bus_id}'.")
+                try:
+                    current = complex(raw_current)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"External current injection at Bus '{bus_id}' must be complex numeric."
+                    ) from exc
+                if not np.isfinite(current.real) or not np.isfinite(current.imag):
+                    raise ValueError(
+                        f"External current injection at Bus '{bus_id}' must be finite."
+                    )
+                normalized_injections[bus_id] = current
+
+            for bus_id, current in normalized_injections.items():
+                index = bus_to_index[bus_id]
+                if (
+                    not np.any(np.abs(matrix[index, :]) > 1e-14)
+                    and not np.any(np.abs(matrix[:, index]) > 1e-14)
+                    and abs(current) > 1e-14
+                ):
+                    raise ValueError(
+                        f"External current injection at isolated Bus '{bus_id}' has no electrical return path."
+                    )
+                source[index] += current
 
         self._apply_active_fault(matrix, self.network_state.active_fault, bus_to_index)
 
