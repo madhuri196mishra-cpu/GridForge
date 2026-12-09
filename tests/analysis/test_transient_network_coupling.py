@@ -12,8 +12,12 @@ def test_machine_algebraic_coupling_uses_detached_passive_network():
         branches=(PreparedBranch("L1", "B1", "B2", 0.0, 0.2, 0.0),),
         transformers=(),
         shunts=(PreparedShunt("S1", "B2", 0.0, 0.0),),
-        breaker_states={},
+        breaker_states={"CB1": True},
+        switch_available_states={"CB1": True},
+        switch_connections={"CB1": ("B1", "B2")},
         equipment_states={"L1": True},
+        machine_connection_paths={"G1": ("CB1",)},
+        machine_rotor_policies={"G1": "continue_with_zero_electrical_power"},
         topology_revision=7,
     )
     machine = ClassicalSynchronousMachine(
