@@ -14444,3 +14444,29 @@ Branch: fix/ui-wire-tool-application-preflight-20261209
 - Preview remains read-only; the immutable Application command remains mutation authority and repeats validation at commit.
 - Verification boundary: source-level implementation and GitHub readback only; tests, imports, runtime, GUI and CI were not run.
 ======================================================================
+
+GridForge V2 — Explicit single-terminal phase-domain equipment construction
+Date: 2026-12-09
+PR: pending
+
+- Added an explicit conductor-role inventory input for single-terminal
+  Generator, Motor and Load equipment. No phase count or A/B/C/N/PE conductor
+  inventory is inferred from the generic Terminal role.
+- Resolves each selected equipment identity through the authoritative Network,
+  requires exactly one owned canonical "terminal" Terminal, and requires one
+  canonical SLD Bus attachment slot with a concrete attachment identity.
+- Emits deterministic equipment-terminal, Bus-attachment and Busbar nodes with
+  explicit continuity edges for each declared conductor role.
+- Integrates the optional inventory into the SLD phase-domain graph builder;
+  existing branch, transformer and switching-equipment behavior remains
+  unchanged when the optional mapping is omitted.
+- Out-of-service equipment is excluded. Unknown equipment, type mismatch,
+  missing/ambiguous attachment, malformed terminal ownership and unsupported
+  conductor roles fail closed.
+- Added tests for Generator/Motor/Load phase nodes, graph assembly, SLD builder
+  integration, missing attachment, equipment identity/type mismatch, invalid
+  conductor roles, canonical terminal ownership and out-of-service behavior.
+- Focused CI workflow added. This provides terminal topology only; it does not
+  add generator/motor/load physics or calculate terminal currents.
+
+======================================================================
