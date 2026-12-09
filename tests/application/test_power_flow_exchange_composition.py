@@ -102,7 +102,7 @@ def test_rejects_stale_topology_provenance():
     )
 
     with pytest.raises(PowerFlowExchangeCompositionError, match="provenance"):
-        build_initial_electrical_exchange_frame(prepared, result, stale, phase_ids_by_bus=phases)
+        build_initial_electrical_exchange_frame(prepared, result, stale, phase_ids_by_bus=phases, phase_graph_topology_revision=12)
 
 
 def test_requires_explicit_phase_metadata_for_every_bus():
@@ -120,7 +120,7 @@ def test_non_three_phase_bus_requires_explicit_current_base():
 
     with pytest.raises(PowerFlowExchangeCompositionError, match="explicit current base"):
         build_initial_electrical_exchange_frame(
-            prepared, result, topology, phase_ids_by_bus=phases
+            prepared, result, topology, phase_ids_by_bus=phases, phase_graph_topology_revision=12
         )
 
     frame = build_initial_electrical_exchange_frame(
