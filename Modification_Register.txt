@@ -14571,3 +14571,33 @@ Verification:
 - Source fetch-back and diff review only. No tests, imports, Qt runtime,
   application startup, GUI interaction, persistence round-trip or CI were run.
 ======================================================================
+
+GridForge V2 — Application terminal-current network exchange resolver
+Date: 2026-12-09
+PR: replacement for stale PR #1668
+
+- Added a typed terminal-current contribution contract: exact canonical
+  equipment Terminal, physical phase conductor role, explicit Bus phase
+  identity, finite SI current phasor, and positive-into-network sign.
+- Added a batch envelope so one independent plugin instance can publish its
+  complete terminal-current set under one source/channel identity.
+- Added an Application-owned resolver that binds each contribution to exactly
+  one phase-domain equipment-terminal node, checks project activation and
+  topology revision against the committed Power Flow frame, validates the
+  explicit bus-role-to-phase identity map, and converts amperes to per-unit
+  using the declared Bus current base.
+- Returns immutable per-Bus/per-phase current injections. It does not collapse
+  unbalanced phase currents into the legacy scalar Bus injection field and
+  does not perform network numerical solution.
+- Generator incremental solver forwards an optional typed current batch
+  returned by its plugin-owned numerical stepper. Invalid batches fail the
+  step and use the existing rollback path. The bundled generator stepper does
+  not yet calculate a batch. Motor remains state telemetry; load ZIP remains
+  a P/Q demand envelope and is not treated as current.
+- Explicit phase-domain terminal nodes remain a prerequisite before routing
+  each supported machine/load equipment family.
+- Focused tests cover aggregation, state/demand isolation, stale topology,
+  ambiguous terminal bindings, phase-map validation, malformed payloads,
+  sign convention, finite numeric values, and generator batch forwarding.
+
+======================================================================
