@@ -156,6 +156,14 @@ SolverFactory = Callable[[SolverBackend], SolverPlugin]
 
 
 @dataclass(frozen=True, slots=True)
+class SolverCompositionCheckpoint:
+    """Atomic composition checkpoint, including the committed exchange snapshot."""
+
+    frame: ElectricalExchangeFrame
+    solvers: tuple[SolverCheckpoint, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class _ProviderRegistration:
     descriptor: SolverProviderDescriptor
     factory: SolverFactory
@@ -268,16 +276,20 @@ class MultiPluginSolverOrchestrator:
             retained = tuple(item for item in self._frame.exchanges if item.source_instance_id != instance_id)
             self._frame = ElectricalExchangeFrame(self._frame.epoch + 1, self._frame.time, retained)
 
-    def checkpoint(self) -> tuple[SolverCheckpoint, ...]:
+    def checkpoint(self) -> SolverCompositionCheckpoint:
         with self._lock:
-            return tuple(
+            checkpoints = tuple(
                 SolverCheckpoint(item.instance_id, item.descriptor.provider_id, item.time,
                                  item.solver.checkpoint())
                 for item in sorted(self._instances.values(), key=lambda value: value.instance_id)
             )
+            return SolverCompositionCheckpoint(self._frame, checkpoints)
 
-    def restore(self, checkpoints: tuple[SolverCheckpoint, ...]) -> None:
+    def restore(self, checkpoint_state: SolverCompositionCheckpoint) -> None:
+        if not isinstance(checkpoint_state, SolverCompositionCheckpoint):
+            raise TypeError("checkpoint_state must be a SolverCompositionCheckpoint.")
         with self._lock:
+            checkpoints = checkpoint_state.solvers
             supplied = {item.instance_id: item for item in checkpoints}
             if set(supplied) != set(self._instances):
                 raise SolverProviderError("Checkpoint instance set does not match the active solver set.")
@@ -292,8 +304,9 @@ class MultiPluginSolverOrchestrator:
             times = {item.time for item in self._instances.values()}
             if len(times) > 1:
                 raise SolverSynchronizationError("Restored plugin checkpoints do not share one simulation time.")
-            if times:
-                self._frame = ElectricalExchangeFrame(self._frame.epoch + 1, next(iter(times)), ())
+            if times and next(iter(times)) != checkpoint_state.frame.time:
+                raise SolverSynchronizationError("Restored solver time does not match checkpoint exchange frame.")
+            self._frame = checkpoint_state.frame
 
     def advance_to(self, target_time: float) -> ElectricalExchangeFrame:
         if not isfinite(target_time):
@@ -303,7 +316,8 @@ class MultiPluginSolverOrchestrator:
                 raise ValueError("target_time must be greater than the committed simulation time.")
             if not self._instances:
                 raise SolverSynchronizationError("Cannot advance an empty solver composition.")
-            checkpoints = self.checkpoint()
+            checkpoint_state = self.checkpoint()
+            checkpoints = checkpoint_state.solvers
             previous_frame = self._frame
             pending: list[ElectricalExchange] = []
             try:
@@ -321,6 +335,10 @@ class MultiPluginSolverOrchestrator:
                             f"Solver {instance_id!r} reached {result.time}, expected barrier {target_time}."
                         )
                     for exchange in result.exchanges:
+                        if not isinstance(exchange, ElectricalExchange):
+                            raise SolverSynchronizationError(
+                                f"Solver {instance_id!r} emitted a non-ElectricalExchange value."
+                            )
                         if exchange.source_instance_id != instance_id:
                             raise SolverSynchronizationError(
                                 f"Solver {instance_id!r} emitted exchange for another source."
@@ -337,12 +355,9 @@ class MultiPluginSolverOrchestrator:
                 rollback_errors: list[Exception] = []
                 for instance_id in sorted(self._instances):
                     try:
-                        self._instances[instance_id].solver.restore(
-                            next(item.payload for item in checkpoints if item.instance_id == instance_id)
-                        )
-                        self._instances[instance_id].time = next(
-                            item.time for item in checkpoints if item.instance_id == instance_id
-                        )
+                        saved = next(item for item in checkpoints if item.instance_id == instance_id)
+                        self._instances[instance_id].solver.restore(saved.payload)
+                        self._instances[instance_id].time = saved.time
                     except Exception as rollback_error:
                         rollback_errors.append(rollback_error)
                 self._frame = previous_frame
