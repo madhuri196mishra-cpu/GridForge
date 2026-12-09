@@ -14332,3 +14332,28 @@ PR: Subhendu #1645 / Madhuri mirror #260
   Other load families and physical terminal-current coupling remain open.
 
 ======================================================================
+GridForge V2 — Power Flow operating-point exchange composition
+Date: 2026-12-09
+Branch: feature/power-flow-exchange-frame-2026-12-09
+
+- Added an Application-owned builder that converts a successful immutable
+  Power Flow result and its PreparedPowerFlow snapshot into the initial
+  ElectricalExchangeFrame used by independent dynamic solver plugins.
+- Requires exact project ID, activation generation, topology revision and
+  canonical topology fingerprint agreement between prepared study and the
+  supplied TopologySnapshot; also requires exact Bus ordering and matching
+  Power Flow input snapshot identity.
+- Requires explicit phase identities for every Bus from the validated
+  phase-domain conductor graph. Three-phase current bases are derived only
+  from the declared three-phase MVA and line-to-line kV bases; non-three-phase
+  buses require explicit current bases.
+- Publishes solved per-unit bus voltage phasors, voltage/current bases,
+  frequency, power base and provenance. Does not synthesize terminal-current
+  injections from P/Q envelopes or infer phase/conductor topology.
+- Added focused tests for successful frame construction, stale topology,
+  incomplete phase metadata, non-three-phase base requirements and mismatched
+  Power Flow snapshot identity.
+- Verification is pending CI on this feature branch; no end-to-end dynamic
+  network-coupled transient simulation is claimed.
+
+======================================================================
