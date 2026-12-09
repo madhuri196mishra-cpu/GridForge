@@ -237,14 +237,20 @@ class ElectricalDynamicsComposition:
                 if id(solver) in solver_instance_ids:
                     raise DynamicsCompositionError("each plugin must receive an independent solver instance")
                 solver_instance_ids.add(id(solver))
+                staged[plugin_id] = _SolverEntry(resolution, solver, configuration)
                 if not callable(getattr(solver, "initialize", None)) or not callable(getattr(solver, "evaluate", None)) or not callable(getattr(solver, "advance", None)):
                     raise TypeError(f"solver for {plugin_id!r} does not implement initialize/evaluate/advance")
-                staged[plugin_id] = _SolverEntry(resolution, solver, configuration)
-            initialized: list[_SolverEntry] = []
+                if not (resolution.descriptor.supports_checkpoint and resolution.descriptor.supports_rollback):
+                    raise DynamicsCompositionError(
+                        f"solver {plugin_id!r} must declare checkpoint and rollback support"
+                    )
+                if not callable(getattr(solver, "checkpoint", None)) or not callable(getattr(solver, "restore", None)):
+                    raise DynamicsCompositionError(
+                        f"solver {plugin_id!r} declares rollback but does not implement checkpoint()/restore()"
+                    )
             for plugin_id in sorted(staged):
                 entry = staged[plugin_id]
                 entry.solver.initialize(entry.configuration)
-                initialized.append(entry)
         except Exception:
             for entry in reversed(list(staged.values())):
                 close = getattr(entry.solver, "close", None)
