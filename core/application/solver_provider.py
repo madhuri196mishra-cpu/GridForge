@@ -198,7 +198,10 @@ class SolverProviderRegistry:
                 ) from exc
 
     def create(self, provider_id: str, backend: SolverBackend) -> SolverPlugin:
-        backend = SolverBackend(backend)
+        try:
+            backend = SolverBackend(backend)
+        except ValueError as exc:
+            raise SolverProviderRegistrationError(f"Unsupported solver backend {backend!r}.") from exc
         with self._lock:
             registration = self._registrations.get(provider_id)
         if registration is None:
@@ -261,11 +264,15 @@ class MultiPluginSolverOrchestrator:
             if instance_id in self._instances:
                 raise SolverProviderRegistrationError(f"Solver instance {instance_id!r} already exists.")
             descriptor = self._registry.descriptor(provider_id)
-            solver = self._registry.create(provider_id, SolverBackend(backend))
+            try:
+                selected_backend = SolverBackend(backend)
+            except ValueError as exc:
+                raise SolverProviderRegistrationError(f"Unsupported solver backend {backend!r}.") from exc
+            solver = self._registry.create(provider_id, selected_backend)
             config = MappingProxyType(dict(configuration or {}))
             solver.initialize(instance_id=instance_id, initial_time=self._frame.time, configuration=config)
             self._instances[instance_id] = _SolverInstance(
-                instance_id, descriptor, SolverBackend(backend), solver, self._frame.time
+                instance_id, descriptor, selected_backend, solver, self._frame.time
             )
 
     def remove_solver(self, instance_id: str) -> None:
