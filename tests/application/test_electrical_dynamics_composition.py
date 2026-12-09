@@ -18,13 +18,14 @@ class _Solver:
         self.state = 0
         self.initialized = False
         self.closed = False
+        self.last_exchange = None
 
     def initialize(self, configuration):
         self.initialized = True
 
     def evaluate(self, exchange, time_s):
         assert exchange.time_s == time_s
-        return {"observed_time": time_s, "state": self.state}
+        return {"observed_time": time_s, "state": self.state, "current_injections_pu": {"bus-1": 0.1 + 0j}}
 
     def checkpoint(self):
         return self.state
@@ -35,6 +36,7 @@ class _Solver:
     def advance(self, exchange, time_s, step_s):
         assert exchange.time_s == time_s
         assert set(exchange.plugin_outputs) == {"generator.plugin", "motor.plugin"}
+        self.last_exchange = exchange
         self.state += 1
         if self.fail:
             raise RuntimeError("injected plugin failure")
@@ -125,13 +127,24 @@ def test_multiple_plugin_solvers_share_clock_and_exchange_without_shared_integra
     assert generator.solver.initialized and motor.solver.initialized
     assert generator.solver is not motor.solver
 
-    result = composition.advance_step(_exchange(), step_s=0.01, topology_revision=12)
+    network_calls = []
+    def solve_network(exchange):
+        network_calls.append(dict(exchange.current_injections_pu))
+        assert exchange.current_injections_pu["bus-1"] == pytest.approx(0.2 + 0j)
+        return {"bus-1": 0.98 + 0j}
+
+    result = composition.advance_step(
+        _exchange(), step_s=0.01, topology_revision=12, network_solver=solve_network
+    )
     assert result.start_time_s == 0.0
     assert result.end_time_s == pytest.approx(0.01)
     assert composition.clock_s == pytest.approx(0.01)
     assert result.outputs["generator.plugin"].backend == "cpu"
     assert result.outputs["motor.plugin"].backend == "gpu"
     assert generator.solver.state == motor.solver.state == 1
+    assert len(network_calls) == 1
+    assert generator.solver.last_exchange.bus_voltages_pu["bus-1"] == pytest.approx(0.98 + 0j)
+    assert motor.solver.last_exchange.current_injections_pu["bus-1"] == pytest.approx(0.2 + 0j)
 
 
 def test_plugin_failure_rolls_back_every_solver_and_does_not_advance_clock():
