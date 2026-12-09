@@ -114,7 +114,7 @@ def build_initial_electrical_exchange_frame(
             )
         phases[bus_id] = values
 
-    supplied_current_bases = current_base_a_by_bus
+    if (\n        isinstance(phase_graph_topology_revision, bool)\n        or not isinstance(phase_graph_topology_revision, int)\n        or phase_graph_topology_revision != prepared.topology_revision\n    ):\n        raise PowerFlowExchangeCompositionError(\n            "Phase-domain conductor graph revision must match the prepared topology revision."\n        )\n\n    supplied_current_bases = current_base_a_by_bus
     if supplied_current_bases is not None and not isinstance(supplied_current_bases, Mapping):
         raise TypeError("current_base_a_by_bus must be a mapping when supplied.")
     if supplied_current_bases is not None and set(supplied_current_bases) != set(bus_ids):
@@ -162,7 +162,7 @@ def build_initial_electrical_exchange_frame(
         "project_id": prepared.project_id,
         "activation_generation": prepared.activation_generation,
         "topology_revision": prepared.topology_revision,
-        "topology_fingerprint": prepared.canonical_topology_fingerprint,
+        "topology_fingerprint": prepared.canonical_topology_fingerprint,\n        "phase_graph_topology_revision": phase_graph_topology_revision,
         "source_revision": prepared.source_revision,
         "power_flow_snapshot_id": prepared.input.snapshot_id,
         "current_base_source": (
