@@ -158,11 +158,32 @@ class CanvasHitTarget:
         )
 
     @classmethod
-    def connection(cls, *, object_id: Any, presentation_id: str | None, core_connection_id: str | None) -> "CanvasHitTarget":
-        """Create a presentation connection hit."""
+    def connection(
+        cls,
+        core_connection_id: str | None = None,
+        *,
+        object_id: Any = None,
+        presentation_id: str | None = None,
+    ) -> "CanvasHitTarget":
+        """Create a presentation connection hit.
+
+        The optional positional identity is the canonical Core connection ID.
+        Keyword metadata remains available to the canvas adapter. This factory
+        deliberately creates a generic CONNECTION hit; it never upgrades a
+        connection to SIMPLE_WIRE_SEGMENT or supplies a DraftNetwork identity.
+        """
+        if core_connection_id is not None and (
+            not isinstance(core_connection_id, str) or not core_connection_id.strip()
+        ):
+            return cls.none()
         if object_id is None and core_connection_id is None:
             return cls.none()
-        return cls(kind=CanvasHitKind.CONNECTION, object_id=object_id, presentation_id=presentation_id, core_connection_id=core_connection_id)
+        return cls(
+            kind=CanvasHitKind.CONNECTION,
+            object_id=object_id,
+            presentation_id=presentation_id,
+            core_connection_id=core_connection_id,
+        )
 
     @classmethod
     def simple_wire_segment(
