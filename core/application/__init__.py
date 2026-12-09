@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from .application import Application
-from .solver_provider import (
+from .power_flow_exchange import (\n    PowerFlowExchangeCompositionError,\n    build_initial_electrical_exchange_frame,\n)\nfrom .solver_provider import (
     SOLVER_PROVIDER_CONTRACT_VERSION,
     ElectricalExchange,
     ElectricalExchangeFrame,
@@ -136,7 +136,7 @@ from .services.voltage_instrument_measurement_association_service import (
 
 __all__ = [
     "Application",
-    "SOLVER_PROVIDER_CONTRACT_VERSION",
+    "SOLVER_PROVIDER_CONTRACT_VERSION",\n    "PowerFlowExchangeCompositionError",\n    "build_initial_electrical_exchange_frame",
     "ElectricalExchange",
     "ElectricalExchangeFrame",
     "MultiPluginSolverOrchestrator",
