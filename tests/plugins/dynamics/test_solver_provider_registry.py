@@ -24,6 +24,8 @@ def _provider(backend: str, solver_id: str = "motor.rk") -> _Provider:
         version="1.0",
         backend=backend,
         workloads=frozenset({"ode"}),
+        numerical_contract_id="example.motor.ode.v1",
+        numerical_equivalence_tolerance=1e-8,
         precisions=frozenset({"float64"}),
         coupling_modes=frozenset({"partitioned"}),
     ))
@@ -115,3 +117,23 @@ def test_unavailable_accelerator_is_not_selected():
     ))
     assert selected.provider is cpu
     assert selected.fallback_used is True
+
+
+
+def test_cpu_fallback_requires_explicit_numerical_equivalence_contract():
+    registry = SolverProviderRegistry()
+    cpu = _Provider(SolverDescriptor(
+        plugin_id="example.motor",
+        solver_id="motor.reference",
+        version="1.0",
+        backend="cpu",
+        workloads=frozenset({"ode"}),
+    ))
+    registry.register(cpu)
+
+    with pytest.raises(LookupError, match="numerical equivalence"):
+        registry.resolve(SolverRequest(
+            plugin_id="example.motor",
+            workload="ode",
+            requested_backend="gpu",
+        ))
