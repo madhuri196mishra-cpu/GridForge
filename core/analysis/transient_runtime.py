@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from typing import Mapping
+from typing import Callable, Mapping
 
 from core.model.conductor import ConductorThermalEnvironment
 
@@ -16,13 +16,16 @@ from .transient_network import TransientNetworkSolver
 class TransientNetworkRuntime:
     """Expose the current detached event-state network through the DAE callback."""
 
-    def __init__(self, event_state: TransientEventState, machine_system: MultiMachineSystem, *, thermal_environment: ConductorThermalEnvironment | None = None, base_mva: float | None = None, bus_voltage_bases_kv: Mapping[str, float] | None = None) -> None:
+    def __init__(self, event_state: TransientEventState, machine_system: MultiMachineSystem, *, thermal_environment: ConductorThermalEnvironment | None = None, base_mva: float | None = None, bus_voltage_bases_kv: Mapping[str, float] | None = None, current_injection_provider: Callable[[np.ndarray, float], Mapping[str, complex]] | None = None) -> None:
         if not isinstance(event_state, TransientEventState):
             raise TypeError("event_state must be TransientEventState.")
         if not isinstance(machine_system, MultiMachineSystem):
             raise TypeError("machine_system must be MultiMachineSystem.")
         self.event_state = event_state
         self.machine_system = machine_system
+        if current_injection_provider is not None and not callable(current_injection_provider):
+            raise TypeError("current_injection_provider must be callable or None.")
+        self.current_injection_provider = current_injection_provider
         if thermal_environment is not None and not isinstance(thermal_environment, ConductorThermalEnvironment):
             raise TypeError('thermal_environment must be ConductorThermalEnvironment or None.')
         self.thermal_environment = thermal_environment
@@ -35,7 +38,19 @@ class TransientNetworkRuntime:
 
     def solve(self, state: np.ndarray, time: float):
         detached = self.event_state.detached_view()
-        return TransientNetworkSolver(detached, self.machine_system).solve(state, time)
+        injections = None
+        if self.current_injection_provider is not None:
+            # The provider is an Application composition seam. It returns
+            # transient values only; this runtime never owns plugin state or
+            # commits plugin side effects during an integrator stage.
+            candidate_state = np.asarray(state, dtype=float).copy()
+            candidate_state.setflags(write=False)
+            injections = self.current_injection_provider(candidate_state, float(time))
+        return TransientNetworkSolver(detached, self.machine_system).solve(
+            state,
+            time,
+            current_injections_pu=injections,
+        )
 
     def is_machine_connected(self, machine_id: str) -> bool:
         """Expose the same detached path state used by Norton-source assembly."""
