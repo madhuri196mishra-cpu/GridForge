@@ -22,8 +22,8 @@ class SolverDescriptor:
     solver_id: str
     version: str
     backend: BackendKind
-    available: bool = True
     workloads: frozenset[str]
+    available: bool = True
     precisions: frozenset[str] = frozenset({"float64"})
     coupling_modes: frozenset[CouplingMode] = frozenset({"partitioned"})
     deterministic: bool = True
