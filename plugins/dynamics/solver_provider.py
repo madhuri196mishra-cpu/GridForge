@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
+SOLVER_PROVIDER_CONTRACT_VERSION = "1.0"
+
 BackendKind = Literal["cpu", "gpu", "npu"]
 CouplingMode = Literal["monolithic", "partitioned", "co_simulation"]
 
@@ -23,7 +25,7 @@ class SolverDescriptor:
     version: str
     backend: BackendKind
     workloads: frozenset[str]
-    contract_version: str = "1.0"
+    contract_version: str = SOLVER_PROVIDER_CONTRACT_VERSION
     available: bool = True
     precisions: frozenset[str] = frozenset({"float64"})
     coupling_modes: frozenset[CouplingMode] = frozenset({"partitioned"})
@@ -60,11 +62,24 @@ class SolverDescriptor:
 
 @runtime_checkable
 class PluginSolver(Protocol):
-    """Lifecycle expected of an instantiated plugin-owned solver."""
+    """Lifecycle expected of an instantiated plugin-owned solver.
+
+    evaluate() must be observational/read-only because integrators and
+    partitioned couplers may call it repeatedly at the same simulation time.
+    advance() may mutate private plugin state.
+    """
 
     def initialize(self, configuration: Any) -> Any: ...
     def evaluate(self, inputs: Any, time_s: float) -> Any: ...
     def advance(self, inputs: Any, time_s: float, step_s: float) -> Any: ...
+
+
+@runtime_checkable
+class CheckpointablePluginSolver(PluginSolver, Protocol):
+    """Transactional extension required for multi-plugin accepted steps."""
+
+    def checkpoint(self) -> Any: ...
+    def restore(self, checkpoint: Any) -> None: ...
 
 
 @runtime_checkable
@@ -87,7 +102,7 @@ class SolverRequest:
     coupling_mode: CouplingMode = "partitioned"
     requested_backend: str = "auto"
     backend_preference: tuple[BackendKind, ...] = ("gpu", "npu", "cpu")
-    contract_version: str = "1.0"
+    contract_version: str = SOLVER_PROVIDER_CONTRACT_VERSION
 
     def __post_init__(self) -> None:
         if not isinstance(self.plugin_id, str) or not self.plugin_id.strip():
@@ -211,6 +226,7 @@ class SolverProviderRegistry:
 
 
 __all__ = [
-    "BackendKind", "CouplingMode", "SolverDescriptor", "PluginSolver",
+    "SOLVER_PROVIDER_CONTRACT_VERSION", "BackendKind", "CouplingMode",
+    "SolverDescriptor", "PluginSolver", "CheckpointablePluginSolver",
     "SolverProvider", "SolverRequest", "SolverResolution", "SolverProviderRegistry",
 ]
