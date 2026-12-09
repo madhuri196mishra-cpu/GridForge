@@ -315,3 +315,29 @@ def test_monolithic_coupling_is_rejected_without_a_shared_residual_contract():
             start_time_s=0.0,
             topology_revision=1,
         )
+
+
+
+def test_close_releases_all_plugin_solvers_and_clears_clock():
+    registry = SolverProviderRegistry()
+    generator = _provider("generator.plugin")
+    motor = _provider("motor.plugin")
+    registry.register(generator)
+    registry.register(motor)
+    composition = ElectricalDynamicsComposition(registry)
+    composition.configure(
+        {
+            "generator.plugin": (_request("generator.plugin"), {}),
+            "motor.plugin": (_request("motor.plugin"), {}),
+        },
+        start_time_s=0.0,
+        topology_revision=1,
+    )
+
+    composition.close()
+
+    assert generator.solver.closed and motor.solver.closed
+    assert composition.plugin_ids == ()
+    assert composition.clock_s is None
+    assert composition.topology_revision is None
+    assert composition.coupling_mode is None
