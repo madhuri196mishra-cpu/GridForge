@@ -946,15 +946,20 @@ def build_single_terminal_equipment_conductor_nodes(
     for raw_key, raw_roles in conductor_roles_by_equipment.items():
         if not isinstance(raw_key, tuple) or len(raw_key) != 2:
             raise TypeError("equipment role keys must be (equipment_type, equipment_id) tuples.")
-        equipment_type = _identity(str(raw_key[0]).strip().lower(), "equipment_type")
-        equipment_id = _identity(str(raw_key[1]), "equipment_id")
+        if not isinstance(raw_key[0], str) or not isinstance(raw_key[1], str):
+            raise TypeError("equipment_type and equipment_id mapping values must be strings.")
+        equipment_type = _identity(raw_key[0].strip().lower(), "equipment_type")
+        equipment_id = _identity(raw_key[1], "equipment_id")
         if equipment_type not in allowed_types:
             raise ValueError(
                 f"Single-terminal conductor mapping does not support equipment type {equipment_type!r}."
             )
         if isinstance(raw_roles, (str, bytes)):
             raise TypeError("conductor roles must be an ordered collection, not a string.")
-        roles = tuple(_identity(str(item).strip().upper(), "conductor_role") for item in raw_roles)
+        raw_role_values = tuple(raw_roles)
+        if any(not isinstance(item, str) for item in raw_role_values):
+            raise TypeError("conductor role values must be strings.")
+        roles = tuple(_identity(item.strip().upper(), "conductor_role") for item in raw_role_values)
         if not roles or any(role not in allowed_roles for role in roles):
             raise ValueError("conductor roles must be non-empty supported physical conductor roles.")
         if len(roles) != len(set(roles)):
@@ -980,7 +985,10 @@ def build_single_terminal_equipment_conductor_nodes(
             raise ValueError(
                 f"Equipment {equipment_id!r} is {actual_type!r}, not mapped type {equipment_type!r}."
             )
-        if not getattr(device, "in_service", True):
+        in_service = getattr(device, "in_service", True)
+        if type(in_service) is not bool:
+            raise TypeError(f"{equipment_type.title()} {equipment_id!r} in_service must be bool.")
+        if not in_service:
             continue
 
         terminals = tuple(getattr(device, "terminals", ()) or ())
