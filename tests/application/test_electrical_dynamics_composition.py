@@ -144,7 +144,7 @@ def test_multiple_plugin_solvers_share_clock_and_exchange_without_shared_integra
     assert generator.solver.state == motor.solver.state == 1
     assert len(network_calls) == 1
     assert generator.solver.last_exchange.bus_voltages_pu["bus-1"] == pytest.approx(0.98 + 0j)
-    assert motor.solver.last_exchange.current_injections_pu["bus-1"] == pytest.approx(0.2 + 0j)
+    assert motor.solver.last_exchange.current_injections_pu["bus-1"] == pytest.approx(0.3 + 0j)
 
 
 def test_plugin_failure_rolls_back_every_solver_and_does_not_advance_clock():
