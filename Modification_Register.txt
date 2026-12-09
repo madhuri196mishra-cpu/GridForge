@@ -13785,7 +13785,7 @@ Architecture boundary:
 - Application owns provider lifecycle and cross-plugin orchestration only.
 
 Verification:
-- Source changes committed and fetch-back/static review pending.
+- Source changes committed and fetched back for static source review.
 - Tests, imports, type checks, CI and numerical plugin execution have not been
   run in this environment. Do not mark runtime acceptance complete.
 ======================================================================
