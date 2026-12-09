@@ -404,6 +404,10 @@ def build_phase_domain_conductor_network_from_sld(
     equipotential Bus model; no impedance or grounding is invented for N,
     PE, screens, or earth. Direct attachments without a canonical SLD slot
     are unavailable and fail closed.
+
+    Single-terminal Generator, Motor and Load terminals are included only
+    when single_terminal_conductor_roles_by_equipment supplies an explicit
+    physical conductor inventory for each selected equipment identity.
     """
     from core.model.endpoint_reference import EndpointReference, EquipmentType
     from .physical_conductor_topology import build_physical_conductor_topology_snapshot
