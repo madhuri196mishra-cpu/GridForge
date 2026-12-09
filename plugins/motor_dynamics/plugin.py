@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from .persistence import MotorPluginPersistenceHandler
 from .read_models import MotorSimulationReadModelStore
 from .study_handler import MotorTransientResultPublisher, MotorTransientStudyHandler
+from .solver_provider import register_motor_solver_provider
 from core.application.events import StudyCancelled, StudyCompleted, StudyFailed, StudyStarted
 from core.plugin_sdk import (
     SUPPORTED_PLUGIN_API_VERSION,
@@ -152,6 +153,7 @@ class MotorDynamicsPlugin(GridForgePlugin):
         dashboard = None
         persistence = None
         study_unhook = None
+        solver_provider_unhook = None
         publisher = None
         event_bus = None
         try:
@@ -169,6 +171,11 @@ class MotorDynamicsPlugin(GridForgePlugin):
                     "register_motor_extension must return a callable teardown "
                     "for the registered motor command handlers."
                 )
+
+            # The motor plugin owns its incremental induction solver. The
+            # Application receives only the provider factory and lifecycle
+            # handle; it does not import or implement motor physics.
+            solver_provider_unhook = register_motor_solver_provider(application)
 
             persistence = MotorPluginPersistenceHandler(application)
             event_bus = getattr(application, "event_bus", None) or getattr(context, "event_bus", None)
@@ -265,6 +272,13 @@ class MotorDynamicsPlugin(GridForgePlugin):
                     cleanup_errors.append(exc)
                     self._unhooks.append(study_unhook)
 
+            if callable(solver_provider_unhook):
+                try:
+                    solver_provider_unhook()
+                except BaseException as exc:
+                    cleanup_errors.append(exc)
+                    self._unhooks.append(solver_provider_unhook)
+
             if callable(token):
                 try:
                     token()
@@ -297,6 +311,8 @@ class MotorDynamicsPlugin(GridForgePlugin):
         # Shutdown unwinds in reverse order: close/unregister study
         # publication before removing the command registration.
         self._unhooks.append(token)
+        if callable(solver_provider_unhook):
+            self._unhooks.append(solver_provider_unhook)
         if callable(study_unhook):
             self._unhooks.append(study_unhook)
         self.dashboard = dashboard

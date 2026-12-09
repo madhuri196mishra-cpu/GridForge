@@ -105,6 +105,7 @@ from .services.validation_service import ValidationService
 from .study import StudyCaseDefinition, StudyExecutionContext, StudyRequest, StudyResult, StudyService
 from .protection_study import ProtectionStudyHandler
 from .validation import ValidationResult
+from .solver_provider import MultiPluginSolverOrchestrator, SolverProviderRegistry
 
 
 class Application:
@@ -196,6 +197,12 @@ class Application:
             recovery_directory=Path.home() / ".gridforge" / "recovery",
         )
         self._creation_contract_registry = CreationContractRegistry()
+        # Solver plugins own their physics and numerical methods; Application owns
+        # provider discovery, lifecycle, synchronization and exchange routing.
+        self._solver_provider_registry = SolverProviderRegistry()
+        self._multi_plugin_solver_orchestrator = MultiPluginSolverOrchestrator(
+            self._solver_provider_registry
+        )
         # Extension factories are durable across project-runtime replacement.
         # Each factory must bind handlers to the candidate CommandManager rather
         # than retaining handlers that capture the previous project's runtime.
@@ -230,6 +237,16 @@ class Application:
         self._command_manager.set_pre_commit_hook(self._coordinate_pre_commit)
         if self._sld_service is not None:
             self._register_sld_handlers(self._sld_service)
+
+    @property
+    def solver_provider_registry(self) -> SolverProviderRegistry:
+        """Return the Application-owned registry for versioned solver providers."""
+        return self._solver_provider_registry
+
+    @property
+    def multi_plugin_solver_orchestrator(self) -> MultiPluginSolverOrchestrator:
+        """Return the Application-owned multi-plugin solver coordinator."""
+        return self._multi_plugin_solver_orchestrator
 
     @property
     def terminal_roles_by_type(self) -> Mapping[str, tuple[str, ...]]:

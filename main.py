@@ -19,6 +19,8 @@ from core.application.events import ProjectLoaded
 from core.application.services.sld_service import SLDService
 from core.plugin_sdk import EngineeringPluginHost
 from plugins.motor_dynamics.plugin import MotorDynamicsPlugin
+from plugins.generator_dynamics.solver_plugin import GeneratorSolverProviderPlugin
+from plugins.load_dynamics.solver_plugin import LoadSolverProviderPlugin
 from plugins.motor_dynamics.dashboard import MotorTelemetryDashboardWidget
 from core.network.network import Network
 
@@ -294,6 +296,15 @@ def _build_application_impl(
             "motor_dynamics_composition": gridforge_application.motor_dynamics_composition,
         },
     )
+    # Generator solver registration is an explicit engineering-plugin lifecycle.
+    # Its provider remains independent of the legacy StudyService adapter until
+    # a canonical generator transient solver and project exchange binder exist.
+    generator_solver_plugin = GeneratorSolverProviderPlugin()
+    engineering_plugin_host.activate(generator_solver_plugin, services={})
+    # Load ZIP demand is an independent algebraic provider; other load families
+    # remain unadvertised until their numerical adapters are implemented.
+    load_solver_plugin = LoadSolverProviderPlugin()
+    engineering_plugin_host.activate(load_solver_plugin, services={})
     startup_splash.status("Initializing SLD presentation…")
     sld_projection_manager = SLDProjectionManager(); sld_read_synchronizer = SLDReadSynchronizer(sld_projection_manager, application=gridforge_application)
     resources["sld_projection_manager"] = sld_projection_manager

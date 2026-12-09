@@ -1,0 +1,50 @@
+name: Solver provider contract verification (generator exchange rollback)
+
+on:
+  push:
+    branches:
+      - remediation/solver-provider-contract-verification
+      - feature/versioned-solver-provider-orchestrator-2026-12-09
+  pull_request:
+    paths:
+      - "core/application/solver_provider.py"
+      - "core/application/application.py"
+      - "core/application/__init__.py"
+      - "plugins/generator_dynamics/solver_provider.py"
+      - "plugins/generator_dynamics/incremental_solver.py"
+      - "plugins/generator_dynamics/exchange_context.py"
+      - "plugins/motor_dynamics/solver_provider.py"
+      - "plugins/motor_dynamics/plugin.py"
+      - "plugins/load_dynamics/**"
+      - "main.py"
+      - "tests/application/test_solver_provider_orchestration.py"
+      - "tests/plugins/test_generator_solver_provider_registration.py"
+      - "tests/plugins/test_generator_incremental_solver.py"
+      - "tests/plugins/test_generator_exchange_context.py"
+      - "tests/plugins/test_motor_solver_provider_registration.py"
+      - "tests/plugins/test_load_solver_provider_registration.py"
+
+jobs:
+  solver-provider-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install headless Qt runtime dependency
+        run: sudo apt-get update && sudo apt-get install -y libegl1
+      - name: Install GridForge development dependencies
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+      - name: Verify Python source syntax
+        run: python -m compileall -q core/application plugins/generator_dynamics plugins/motor_dynamics plugins/load_dynamics
+      - name: Run solver provider contract and plugin registration tests
+        run: >-
+          python -m pytest -q
+          tests/application/test_solver_provider_orchestration.py
+          tests/plugins/test_generator_solver_provider_registration.py
+          tests/plugins/test_generator_incremental_solver.py
+          tests/plugins/test_generator_exchange_context.py
+          tests/plugins/test_motor_solver_provider_registration.py
+          tests/plugins/test_load_solver_provider_registration.py

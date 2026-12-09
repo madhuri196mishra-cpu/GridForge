@@ -13892,3 +13892,468 @@ Issue: #833
 - Static source review only. No tests, imports, CI, application startup, Qt
   runtime or GUI playback were executed.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Versioned Solver Provider Contract and Application Orchestrator
+Date: 2026-12-09
+Branch: feature/versioned-solver-provider-orchestrator-2026-12-09
+
+Implemented:
+- Added versioned Solver Provider Contract 1.0 with semantic-version validation,
+  provider/plugin identities, and explicit CPU/GPU/NPU backend capabilities.
+- Added Application-owned SolverProviderRegistry. Providers register factories;
+  independent solver instances are created and validated against the contract.
+- Added MultiPluginSolverOrchestrator with independent plugin solver instances,
+  common synchronization barriers, electrical exchange frames, and atomic
+  publication only after every solver reaches the requested barrier.
+- Each plugin retains its own numerical method and opaque state. Application
+  does not import accelerator libraries or implement generator, motor or load
+  physics.
+- Added composition checkpoints containing plugin checkpoint payloads and the
+  committed exchange frame. Failed barriers restore plugin instances and leave
+  the prior exchange frame published; explicit restore is transactional.
+- Exposed registry and orchestrator from Application; exported public contract
+  types from core.application.
+- Added six focused regression tests for version/backend validation,
+  independent instances, synchronization, exchange publication, checkpoint
+  restore and failed-step rollback.
+
+Architecture boundary:
+- Core remains authoritative for engineering truth and topology.
+- Generator, motor, load and third-party plugins own their physics and solver
+  implementations.
+- Application owns provider lifecycle and cross-plugin orchestration only.
+
+Verification:
+- Source changes fetched back and statically reviewed.
+- Tests, imports, type checks, CI and numerical plugin execution have not been
+  run in this environment. Do not mark runtime acceptance complete.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Generator Dynamics Solver Provider Registration
+Date: 2026-12-09
+Branch: feature/versioned-solver-provider-orchestrator-2026-12-09
+
+Implemented:
+- Added a generator-plugin registration bridge for the versioned
+  Application-owned SolverProviderRegistry.
+- Stable provider identity: gridforge.plugin.generator_dynamics.solver.
+- Generator plugin supplies its own solver factory; each provider request
+  creates an independent plugin-owned solver implementing SolverPlugin.
+- Explicit backend registration supports CPU/GPU for physical generator
+  transient solving. NPU remains limited to inference under the existing
+  generator compute policy and is rejected for this physical solver provider.
+- Added identity-safe provider unregistration and an orchestrator guard that
+  prevents provider teardown while any of its solver instances remain active.
+- Added four focused tests covering CPU/GPU registration, independent solver
+  instances, lifecycle teardown, NPU rejection and duplicate registration.
+
+Integration boundary:
+- The adapter does not import generator physics or accelerator runtimes into
+  Core. It does not force the generator plugin to use a shared numerical method.
+- The existing generator-dynamics plugin branch is substantially divergent
+  from current upstream (381 ahead / 769 behind in the comparison performed).
+  Its full plugin package has not been copied or merged. This registration
+  bridge is staged on the upstream-aligned feature branch for a controlled
+  follow-up wiring into GeneratorDynamicsPlugin.initialize().
+- Existing generator study handlers and numerical implementations remain
+  unchanged on their source branch.
+
+Verification:
+- New files and Core provider lifecycle changes fetched back for static review.
+- Four new tests have not been executed; full test suite, imports, type checks
+  and CI remain pending.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Motor Dynamics Solver Provider Registration
+Date: 2026-12-09
+Branch: feature/versioned-solver-provider-orchestrator-2026-12-09
+
+Implemented:
+- Added a stable versioned-provider bridge for gridforge.plugin.motor_dynamics.
+- MotorDynamicsPlugin.initialize() now registers the plugin-owned incremental
+  induction-DQ SolverPlugin through the Application registry. The Application
+  receives a factory and lifecycle handle only; motor physics remains inside
+  plugins/motor_dynamics. The returned teardown is retained and unwound with
+  plugin lifecycle rollback/shutdown.
+- Added provider teardown protection while motor solver instances remain active.
+- Added four focused registration tests for independent CPU instances,
+  exchange publication, teardown ordering, duplicate registration and backend
+  capability rejection.
+
+Backend boundary:
+- The current motor transient CUDA implementation is batch-oriented (multiple
+  independent motor trajectories), whereas the present orchestrator advances
+  one independent SolverPlugin instance at a time. GPU is therefore not
+  advertised by this per-instance provider until a batch-aware orchestration
+  contract exists.
+- NPU remains inference-only; it is not claimed for recurrent physical motor
+  transient integration.
+- CPU is the only currently declared per-instance motor provider backend.
+- The existing StudyService motor_transient study path remains available; the
+  new solver-provider path is an additional incremental execution surface.
+
+Verification:
+- Provider bridge, plugin lifecycle integration, and focused tests were
+  fetched back for static review.
+- Tests, imports, type checks, full CI, numerical reference cases and
+  accelerator hardware validation have not been executed.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Solver Provider Contract Reconciliation and Electrical Exchange
+Date: 2026-12-09
+Branch: feature/versioned-solver-provider-orchestrator-2026-12-09
+
+Cross-branch reconciliation:
+- Reviewed Madhuri branch work/motor-load-electrical-dae-coupling-20261209
+  against Subhendu main e919171014f88b9a389474b5caee04203cce908f:
+  44 commits ahead / 4 behind; it contains an earlier
+  plugins/dynamics/solver_provider.py and
+  core/application/electrical_dynamics_composition.py.
+- Did not merge the branch wholesale or retain a second registry. Its
+  useful contract metadata was reconciled into the single Core/Application
+  provider registry: workload, precision, coupling mode, availability,
+  determinism, checkpoint/rollback declarations, numerical-equivalence
+  identity/tolerance, SolverRequest, SolverResolution and explicit CPU
+  fallback selection.
+- Migrated the electrical exchange context into the Application-owned
+  exchange frame: per-unit bus voltages/current injections, voltage/current
+  bases, phase identities, power/frequency bases, topology revision, plugin
+  outputs and current sign convention.
+- Added an optional network-solve barrier callback. A failed network solve
+  rolls back every plugin solver and leaves the prior exchange frame published.
+- Added initial exchange-frame binding, topology-revision fail-closed checks,
+  safe solver removal/close, and cleanup when plugin initialization fails.
+- The earlier branch remains preserved for further selective comparison.
+  No competing plugins/dynamics registry or second Application orchestrator
+  was introduced.
+
+Three-repository dynamics scan:
+- Madhuri load-dynamics-plugin branch: 65 ahead / 770 behind latest upstream.
+  Preserved; no wholesale merge. Its plugin package is absent from current main.
+- Madhuri electrical-dynamics-unified-current: 417 ahead / 770 behind.
+  Preserved; not used as a merge source.
+- Subhendu feature/motor-dynamics-extension-v2: 318 ahead / 2275 behind.
+  Subhendu integration/motor-dynamics-family-models: 0 ahead / 464 behind.
+  Both preserved; current main motor plugin is the authoritative base.
+- Panda Raseswari repo has no matching dynamics/solver/instrumentation branches
+  or indexed generator/motor/load solver-provider files. Its main is stale
+  relative to current Subhendu main; no Panda content was merged.
+
+Verification:
+- Added focused tests for capability filtering, numerical-equivalence fallback,
+  unavailable backends, typed electrical exchange immutability, network solve
+  rollback, topology revision binding and solver lifecycle teardown.
+- Total authored focused tests: 15 Application orchestration/provider tests,
+  4 generator registration tests and 4 motor registration tests.
+- Added .github/workflows/solver-provider-contract.yml to run these tests and
+  compile the touched Python packages. Execution is pending on the dedicated
+  verification branch.
+- No test, import, type-check, numerical reference-case or accelerator
+  hardware result is claimed at this stage.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Incremental Induction Motor Solver Provider
+Date: 2026-12-09
+Branch: feature/versioned-solver-provider-orchestrator-2026-12-09
+
+Implemented:
+- Added InductionMotorSolverPlugin as a plugin-owned SolverPlugin adapter.
+- Reuses the existing motor plugin's induction-DQ derivative and
+  core.numerics.ode NumericalProblem/RK4 primitive; it does not duplicate motor
+  equations or place motor physics in Core.
+- Each independent motor instance owns its own state vector, clock, input
+  resolver and step-size policy. advance_to() advances only from the last
+  accepted state to the requested barrier.
+- Consumes committed ElectricalExchangeFrame channels through an optional
+  plugin-owned input_resolver, with validated static dq voltage/frequency/torque
+  defaults.
+- Emits a detached motor.induction_dq.state exchange with named machine state,
+  electrical frequency and load torque.
+- Implements checkpoint(), restore() and close(); provider unregistration
+  remains blocked while instances are active.
+- MotorDynamicsPlugin.initialize() now registers this default CPU provider
+  directly. The existing CUDA solver remains a batch workload (minimum batch
+  size eight) and is not misrepresented as a per-instance GPU backend. NPU
+  remains inference-only.
+- Added two integration tests for incremental stepping/checkpoint restore and
+  exchange-frame input resolution.
+
+Scope boundary:
+- This first provider implements the induction-DQ family only. Other motor
+  families remain in the existing motor transient solver and will need their
+  own explicit incremental SolverPlugin adapters before they can join a
+  multi-plugin composition.
+- The state exchange is not yet a terminal-current injection adapter; bus
+  phase mapping, electrical bases and injection sign remain a follow-on
+  integration contract. No fabricated network injection is emitted.
+
+Verification:
+- Focused workflow previously passed the then-current 23 tests; the two new
+  induction-motor integration tests and current plugin lifecycle wiring are
+  pending a fresh run.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Solver Provider Focused CI Verification
+Date: 2026-12-09
+Branch: feature/versioned-solver-provider-orchestrator-2026-12-09
+Subhendu PR: #1645
+
+Verification result:
+- Dedicated solver-provider workflow completed successfully on Subhendu PR
+  head 887c8422b1f755a440bfea8636869c8de85d8510 (workflow run #7).
+- Python compileall completed successfully for core/application,
+  plugins/generator_dynamics and plugins/motor_dynamics.
+- Focused pytest result: 25 passed in 1.62s.
+- Covered Application registry/orchestrator, version and backend resolution,
+  numerical-equivalence fallback, atomic rollback, electrical exchange frames,
+  network-solve rollback, topology revision, lifecycle cleanup, generator
+  registration and motor registration/incremental induction-DQ stepping.
+- The separate Subhendu startup workflow remains red on the pre-existing
+  breaker creation-contract field phase_domain_pole_states; the DraftNetwork
+  commit-boundary job also remains red on its existing regression cases.
+  Those failures are outside the provider PR's changed source files and are
+  tracked in the existing issue #994 thread.
+- Numerical benchmark/reference validation and GPU/NPU hardware execution
+  remain outstanding. This verification is not a claim of accelerator parity.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Final Focused Verification on Current PR Head
+Date: 2026-12-09
+Subhendu PR: #1645
+Head: e72542290fd563474f984b01e8afa17655ddaae9
+Base: fe632eaf5a73cfe81c85f70fc40de576dccace33
+
+- Subhendu focused workflow #8 completed successfully on the current PR head.
+- Python compileall passed for core/application, plugins/generator_dynamics
+  and plugins/motor_dynamics.
+- pytest result: 25 passed in 1.98s.
+- PR comparison remains 43 ahead / 0 behind; GitHub reports mergeable=true.
+- The separate full startup workflow #6299 remains red on the known breaker
+  creation-contract disposition gap (phase_domain_pole_states); downstream
+  startup and full-suite stages are skipped. The DraftNetwork regression job
+  remains a separate inherited failure and is not caused by provider files.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Incremental generator SolverPlugin adapter
+Date: 2026-12-09
+Issue: #1649
+Branch: feature/versioned-solver-provider-orchestrator-2026-12-09
+
+Implementation:
+- Added plugins/generator_dynamics/incremental_solver.py implementing the
+  versioned Application SolverPlugin protocol with plugin-owned accepted
+  state, simulation clock and bounded incremental stepping.
+- The adapter factory is plugin-owned and supplies the existing generator
+  augmented DAE stepper; no generator physics or accelerator runtime is
+  imported into Core.
+- Committed ElectricalExchangeFrame input is bound through an explicit
+  callback. Transactional checkpoint/restore hooks cover the adapter's
+  exchange-binding context. The frame is checked against the solver clock
+  and mandatory configured topology revision before stepping.
+- Each accepted substep is validated for finite state, fixed state-layout
+  size and exact requested simulation time. A failed step restores the
+  previous state, clock and bound exchange context.
+- Checkpoints include a schema version, accepted state, clock, topology
+  revision and opaque exchange-context token.
+- Publishes only a versioned generator augmented-state envelope. Terminal
+  current injection is explicitly not published until terminal identity,
+  phase mapping, bases and sign convention are validated by the generator
+  network integration.
+- Updated provider registration to default to the executable CPU adapter.
+  GPU is no longer advertised because no independent per-instance generator
+  GPU implementation/parity evidence exists; NPU remains inference-only.
+- Added focused tests for incremental stepping, independent instances,
+  checkpoint/restore, failed-step rollback, stale topology and frame-clock
+  rejection. Added these tests to the dedicated provider CI workflow.
+- Added GeneratorElectricalExchangeContext to validate canonical machine-to-bus
+  identities, per-bus voltage/current bases, ordered phase IDs, power/frequency
+  bases, topology revision and positive-into-network sign convention before
+  a frame is bound. The context is checkpointable and can be supplied directly
+  to the incremental solver; the host network-stage closure consumes its
+  validated frame without Application interpreting electrical physics.
+
+Remaining integration:
+- The divergent preserved generator package still requires a host composition
+  to construct the augmented DAE adapter and implement the explicit exchange
+  frame binder/checkpoint/restore callbacks from canonical project terminals.
+- GeneratorDynamicsPlugin lifecycle wiring is not yet activated on this
+  branch because its full package remains on the divergent integration branch.
+- GPU/NPU physical solver execution and terminal-current injection remain
+  unclaimed.
+
+Verification: dedicated provider workflow passed on code head
+e86070c6070248b2693701b229936c25a3ad32bc: compileall succeeded and all
+38 focused tests passed in 1.86 seconds, including exchange-context identity,
+base, phase, topology, checkpoint/restore and failed-step rollback. The
+dedicated provider workflow completed successfully. No numerical reference parity or hardware execution claim
+is made; host composition integration remains outstanding.
+
+
+======================================================================
+GridForge V2 — Generator Provider Lifecycle Reconciliation Audit
+Date: 2026-12-09
+Issue: Subhendu #1649 / #1055 / #1036
+
+Source findings:
+- The current solver-provider branch contains only the generator provider bridge,
+  incremental solver adapter and electrical exchange context from the
+  generator_dynamics package; it does not contain the actual
+  GeneratorDynamicsPlugin lifecycle module.
+- The preserved generator-dynamics-plugin branch contains
+  GeneratorDynamicsPlugin.initialize()/shutdown(). Initialization currently
+  registers the generator extension hook and the existing StudyService
+  transient handler with reverse-order, retryable cleanup.
+- Its Application-owned generator_dynamics_composition selects either the
+  legacy sampled_ggov1 path or the explicitly opted-in augmented_dae path.
+  The augmented path requires a host-owned generator_augmented_transient_solver
+  and create_generator_augmented_adapter factory.
+- The current solver-provider adapter additionally requires an explicit
+  adapter_factory, topology revision and validated exchange binder/context.
+  No canonical host factory mapping these requirements to the preserved
+  composition was found on the solver-provider branch.
+- Issues #1055 and #1036 remain open prerequisites for production transient
+  DAE composition and executable AVR/governor/PSS integration. Do not claim
+  that the provider adapter alone completes the physical generator model.
+
+Disposition:
+- Do not copy the historical plugin module wholesale or replace its StudyService
+  registration. The lifecycle integration must register the provider as a
+  third reversible hook alongside the existing extension and study-handler
+  registrations, and only for a host composition that supplies the complete
+  validated augmented-DAE adapter/exchange-context factory.
+- Keep sampled_ggov1 as the existing default. Do not silently switch existing
+  studies to augmented_dae or publish terminal-current injection without
+  validated terminal identity, bases, phases and sign convention.
+- Next implementation: selectively reconcile the generator composition factory
+  and lifecycle module, add rollback/teardown tests for partial registration,
+  active solver refusal and retryable shutdown, then verify mixed generator/motor
+  orchestration. Load dynamics remains a separate subsequent integration.
+
+Verification:
+- Current feature-branch dedicated solver-provider workflow run #62 passed
+  on commit 9a71b2bf7de894d49a91bf26fd1aa39417b1aa04.
+- Current feature-branch startup workflow run #3421 failed; it is a separate
+  startup gate and must be inspected before attributing it to this change.
+- This entry records source reconciliation only; no generator host lifecycle
+  code was changed or claimed complete.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Generator solver provider lifecycle activation
+Date: 2026-12-09
+PR: Subhendu #1645 / Madhuri mirror #260
+
+- Added GeneratorSolverProviderPlugin as a narrow EngineeringPluginHost
+  lifecycle adapter for the existing Application-owned solver registry and
+  multi-plugin orchestrator.
+- Activated the generator provider from the canonical main.py composition
+  root beside Motor Dynamics. No second registry, orchestrator, StudyService,
+  solver scheduler, or numerical method was introduced.
+- Teardown is retryable: provider unregistration remains owned when active
+  generator solver instances prevent removal; the host retains the plugin
+  until instances stop and shutdown succeeds.
+- Added lifecycle coverage for active-instance teardown refusal/retry,
+  duplicate provider registration rollback, and independent generator/motor
+  provider instances advancing together at one Application barrier.
+- Deliberately did not activate the historical GeneratorDynamicsPlugin
+  StudyService adapter. Current Application composition does not provide
+  generator_dynamics_composition, a canonical generator transient solver,
+  or a project-derived augmented adapter/exchange binder. The existing
+  sampled_ggov1 default and augmented_dae opt-in remain unchanged.
+- The generator provider advertises CPU only. No GPU/NPU execution, numerical
+  reference parity, or physical terminal-current injection is claimed.
+- Next prerequisite: implement and validate the Application-owned generator
+  transient composition/adapter factory from canonical project topology and
+  equipment records, then selectively connect StudyService lifecycle without
+  importing the divergent generator package wholesale.
+- Verification: solver-provider PR workflow succeeded on
+  82a50911586727e20f7e64d2bc79eeb7d7acb8ce; compileall succeeded and all
+  41 focused provider/orchestration/lifecycle tests passed in 1.82 seconds,
+  including mixed generator/motor provider instances at one common barrier.
+  The separate startup workflow remains red on existing unrelated defects:
+  breaker creation-contract disposition for `phase_domain_pole_states`, and
+  DraftNetwork regressions (including stale Bus fixture and obsolete
+  CanvasHitTarget.connection call). No local runtime or GUI experiment is claimed.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Load ZIP solver provider selective integration
+Date: 2026-12-09
+PR: Subhendu #1645 / Madhuri mirror #260
+
+- Selectively ported the immutable load nameplate, ZIP model and demand
+  profile contracts from the preserved load-dynamics-plugin branch. The
+  divergent branch itself remains intact; no wholesale merge of its 772-
+  commit-behind Application/UI changes was performed.
+- Added Application SolverPlugin implementation and provider registration
+  for an independent CPU ZIP demand solver. It consumes the last committed
+  bus-voltage frame and publishes a load-owned P/Q demand envelope with
+  positive-consumption convention and explicit sample/input-frame times.
+- Fail-closed electrical context requires the canonical Bus identity,
+  explicit voltage base matching the load nameplate, exactly three phase
+  identities and positive finite voltage. No current injection is fabricated.
+- Capability is intentionally narrow: balanced three-phase star/delta
+  resistive and lighting ZIP demand only. Motor, converter, furnace, composite,
+  single-phase and other families require their own numerical adapters.
+  GPU/NPU are not advertised for this provider.
+- Added reversible LoadSolverProviderPlugin lifecycle and activated it from
+  main.py through the existing EngineeringPluginHost and the same
+  Application-owned registry/orchestrator as generator and motor providers.
+- Added tests for ZIP voltage/profile evaluation, explicit base/phase rejection,
+  unsupported family/connection rejection, checkpoint/restore, failed-step
+  rollback, retryable lifecycle teardown and common generator/motor/load barrier.
+- Verification: solver-provider PR workflow succeeded on
+  cf5da4143ed73a6623604728ef86675135203085; compileall succeeded and all
+  48 focused provider/orchestration tests passed in 1.83 seconds.
+- The separate startup/DraftNetwork gate remains red on the previously
+  recorded breaker creation-contract and DraftNetwork test defects. These
+  failures are not attributed to the provider workflow and are not changed
+  in this load-provider increment.
+- The historical LoadDynamicsPlugin StudyService adapter is not activated:
+  no canonical host load transient solver/composition exists on this branch.
+  Other load families and physical terminal-current coupling remain open.
+
+======================================================================
+GridForge V2 — Power Flow operating-point exchange composition
+Date: 2026-12-09
+Branch: feature/power-flow-exchange-frame-2026-12-09
+
+- Added an Application-owned builder that converts a successful immutable
+  Power Flow result and its PreparedPowerFlow snapshot into the initial
+  ElectricalExchangeFrame used by independent dynamic solver plugins.
+- Requires exact project ID, activation generation, topology revision and
+  canonical topology fingerprint agreement between prepared study and the
+  supplied TopologySnapshot; also requires exact Bus ordering and matching
+  Power Flow input snapshot identity.
+- Requires explicit phase identities for every Bus from the validated
+  phase-domain conductor graph. Three-phase current bases are derived only
+  from the declared three-phase MVA and line-to-line kV bases; non-three-phase
+  buses require explicit current bases.
+- Publishes solved per-unit bus voltage phasors, voltage/current bases,
+  frequency, power base and provenance. Does not synthesize terminal-current
+  injections from P/Q envelopes or infer phase/conductor topology.
+- Added focused tests for successful frame construction, stale topology,
+  incomplete phase metadata, non-three-phase base requirements and mismatched
+  Power Flow snapshot identity.
+- Verification is pending CI on this feature branch; no end-to-end dynamic
+  network-coupled transient simulation is claimed.
+
+======================================================================
