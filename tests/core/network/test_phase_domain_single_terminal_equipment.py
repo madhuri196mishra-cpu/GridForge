@@ -9,6 +9,7 @@ from core.network.phase_domain_conductor_network import (
     PhaseDomainConductorNetwork,
     PhaseDomainNodeKind,
     build_phase_domain_conductor_network,
+    build_phase_domain_conductor_network_from_sld,
     build_single_terminal_equipment_conductor_nodes,
 )
 from core.network.topology_endpoint_reference import TopologyEndpointReference
@@ -210,3 +211,36 @@ def test_terminal_nodes_retain_canonical_equipment_terminal_identity():
         )
     )
     assert terminal_node.topology_reference == expected
+
+
+
+def test_sld_phase_domain_builder_includes_explicit_single_terminal_equipment_nodes(monkeypatch):
+    from core.network import physical_conductor_topology
+    from core.network.phase_domain_conductor_network import (
+        build_phase_domain_conductor_network_from_sld,
+    )
+
+    generator = _device("GENERATOR", "G-1")
+    network = FakeNetwork(generator)
+    snapshot = _snapshot(_attachment(generator, "generator"))
+    monkeypatch.setattr(
+        physical_conductor_topology,
+        "build_physical_conductor_topology_snapshot",
+        lambda *_args: SimpleNamespace(branches=()),
+    )
+
+    graph = build_phase_domain_conductor_network_from_sld(
+        network,
+        snapshot,
+        single_terminal_conductor_roles_by_equipment={
+            ("generator", "G-1"): ("A", "B", "C"),
+        },
+    )
+
+    terminal_nodes = tuple(
+        node for node in graph.nodes
+        if node.kind is PhaseDomainNodeKind.EQUIPMENT_TERMINAL
+    )
+    assert len(terminal_nodes) == 3
+    assert {node.equipment_id for node in terminal_nodes} == {"G-1"}
+    assert {node.bus_id for node in terminal_nodes} == {"BUS-1"}
