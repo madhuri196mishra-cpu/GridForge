@@ -48,6 +48,8 @@ class SolverDescriptor:
         if self.numerical_contract_id is not None:
             if not isinstance(self.numerical_contract_id, str) or not self.numerical_contract_id.strip():
                 raise ValueError("numerical_contract_id must be a non-empty string")
+            if isinstance(self.numerical_equivalence_tolerance, bool):
+                raise TypeError("numerical_equivalence_tolerance must be numeric")
             tolerance = float(self.numerical_equivalence_tolerance)
             if tolerance <= 0.0 or not math.isfinite(tolerance):
                 raise ValueError("numerical_equivalence_tolerance must be positive and finite")
@@ -134,8 +136,10 @@ class SolverRequest:
         if self.numerical_contract_id is not None:
             if not isinstance(self.numerical_contract_id, str) or not self.numerical_contract_id.strip():
                 raise ValueError("numerical_contract_id must be a non-empty string")
+            if isinstance(self.maximum_equivalence_tolerance, bool):
+                raise TypeError("maximum_equivalence_tolerance must be numeric")
             tolerance = float(self.maximum_equivalence_tolerance)
-            if tolerance <= 0.0 or not __import__("math").isfinite(tolerance):
+            if tolerance <= 0.0 or not math.isfinite(tolerance):
                 raise ValueError("maximum_equivalence_tolerance must be positive and finite")
             object.__setattr__(self, "maximum_equivalence_tolerance", tolerance)
         if self.requested_backend != "auto" and self.requested_backend not in ("cpu", "gpu", "npu"):
