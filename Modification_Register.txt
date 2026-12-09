@@ -14571,3 +14571,28 @@ Verification:
 - Source fetch-back and diff review only. No tests, imports, Qt runtime,
   application startup, GUI interaction, persistence round-trip or CI were run.
 ======================================================================
+
+GridForge V2 — Power Flow operating-point exchange composition
+Date: 2026-12-09
+PR: replacement for stale PR #1667
+
+- Added an Application-owned builder that converts a successful immutable
+  Power Flow result and its PreparedPowerFlow snapshot into the initial
+  ElectricalExchangeFrame used by independent dynamic solver plugins.
+- Requires exact project ID, activation generation, topology revision and
+  canonical topology fingerprint agreement between prepared study and the
+  supplied TopologySnapshot; also requires exact Bus ordering and matching
+  Power Flow input snapshot identity.
+- Requires explicit phase identities for every Bus and an explicit phase-graph
+  topology revision equal to the prepared study revision. Three-phase current
+  bases are derived only from the declared three-phase MVA and line-to-line kV
+  bases; non-three-phase buses require explicit current bases.
+- Publishes solved per-unit bus voltage phasors, voltage/current bases,
+  frequency, power base and provenance. Does not synthesize terminal-current
+  injections from P/Q envelopes or infer phase/conductor topology.
+- Added focused tests for successful frame construction, stale topology,
+  phase-graph revision mismatch, incomplete phase metadata, non-three-phase
+  base requirements and mismatched Power Flow snapshot identity.
+- This increment does not claim end-to-end network-coupled transient simulation.
+
+======================================================================
