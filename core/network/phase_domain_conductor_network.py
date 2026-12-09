@@ -391,6 +391,7 @@ def build_phase_domain_conductor_network_from_sld(
     *,
     additional_nodes: Iterable[PhaseDomainConductorNode] = (),
     additional_connections: Iterable[PhaseDomainConnection] = (),
+    single_terminal_conductor_roles_by_equipment: Mapping[tuple[str, str], Iterable[str]] | None = None,
 ) -> PhaseDomainConductorNetwork:
     """Build branch and transformer winding terminals from committed SLD topology.
 
@@ -887,6 +888,17 @@ def build_phase_domain_conductor_network_from_sld(
                         ),
                     ))
 
+    if single_terminal_conductor_roles_by_equipment is not None:
+        terminal_nodes, terminal_connections = build_single_terminal_equipment_conductor_nodes(
+            network,
+            topology_snapshot,
+            conductor_roles_by_equipment=single_terminal_conductor_roles_by_equipment,
+        )
+        for node in terminal_nodes:
+            add_node(node)
+        for edge in terminal_connections:
+            add_connection(edge)
+
     for node in additional_nodes:
         add_node(node)
     for edge in additional_connections:
@@ -901,6 +913,178 @@ def build_phase_domain_conductor_network_from_sld(
     )
 
 
+
+def build_single_terminal_equipment_conductor_nodes(
+    network: object,
+    topology_snapshot: object,
+    *,
+    conductor_roles_by_equipment: Mapping[tuple[str, str], Iterable[str]],
+) -> tuple[tuple[PhaseDomainConductorNode, ...], tuple[PhaseDomainConnection, ...]]:
+    """Build explicit phase-domain terminal nodes for single-terminal injections.
+
+    Generator, Motor and Load each own one canonical Terminal, but their
+    physical phase inventory is not encoded by that generic Terminal role.
+    Callers must therefore supply an explicit equipment-to-conductor-role
+    inventory. No phase count, conductor role, Bus, or attachment is inferred.
+    """
+    import json
+
+    from core.model.endpoint_reference import EndpointReference, EquipmentType
+    from .topology_snapshot import TopologySnapshot
+    from .topology_endpoint_reference import TopologyEndpointReference
+
+    if network is None or not callable(getattr(network, "get_by_identity", None)):
+        raise TypeError("An authoritative Network is required.")
+    if not isinstance(topology_snapshot, TopologySnapshot):
+        raise TypeError("topology_snapshot must be a canonical TopologySnapshot.")
+    if not isinstance(conductor_roles_by_equipment, Mapping):
+        raise TypeError("conductor_roles_by_equipment must be an explicit mapping.")
+
+    allowed_types = {"generator", "motor", "load"}
+    allowed_roles = {"A", "B", "C", "N", "PE", "SHIELD", "PILOT", "OTHER"}
+    normalized: dict[tuple[str, str], tuple[str, ...]] = {}
+    for raw_key, raw_roles in conductor_roles_by_equipment.items():
+        if not isinstance(raw_key, tuple) or len(raw_key) != 2:
+            raise TypeError("equipment role keys must be (equipment_type, equipment_id) tuples.")
+        equipment_type = _identity(str(raw_key[0]).strip().lower(), "equipment_type")
+        equipment_id = _identity(str(raw_key[1]), "equipment_id")
+        if equipment_type not in allowed_types:
+            raise ValueError(
+                f"Single-terminal conductor mapping does not support equipment type {equipment_type!r}."
+            )
+        if isinstance(raw_roles, (str, bytes)):
+            raise TypeError("conductor roles must be an ordered collection, not a string.")
+        roles = tuple(_identity(str(item).strip().upper(), "conductor_role") for item in raw_roles)
+        if not roles or any(role not in allowed_roles for role in roles):
+            raise ValueError("conductor roles must be non-empty supported physical conductor roles.")
+        if len(roles) != len(set(roles)):
+            raise ValueError("conductor roles must be unique for each single-terminal equipment item.")
+        key = (equipment_type, equipment_id)
+        if key in normalized:
+            raise ValueError(f"Duplicate normalized equipment conductor mapping {key!r}.")
+        normalized[key] = roles
+
+    nodes: dict[str, PhaseDomainConductorNode] = {}
+    connections: dict[str, PhaseDomainConnection] = {}
+
+    def stable_id(*parts: str) -> str:
+        return json.dumps(parts, ensure_ascii=True, separators=(",", ":"))
+
+    for (equipment_type, equipment_id), roles in sorted(normalized.items()):
+        try:
+            device = network.get_by_identity(equipment_id)
+        except (KeyError, LookupError) as exc:
+            raise ValueError(f"Unknown single-terminal equipment identity {equipment_id!r}.") from exc
+        actual_type = str(getattr(device, "TYPE", "")).strip().lower()
+        if actual_type != equipment_type:
+            raise ValueError(
+                f"Equipment {equipment_id!r} is {actual_type!r}, not mapped type {equipment_type!r}."
+            )
+        if not getattr(device, "in_service", True):
+            continue
+
+        terminals = tuple(getattr(device, "terminals", ()) or ())
+        if not terminals:
+            terminal = getattr(device, "terminal", None)
+            terminals = () if terminal is None else (terminal,)
+        if len(terminals) != 1:
+            raise ValueError(
+                f"{equipment_type.title()} {equipment_id!r} must expose exactly one canonical Terminal."
+            )
+        terminal = terminals[0]
+        if getattr(terminal, "owner", None) is not device or getattr(terminal, "role", None) != "terminal":
+            raise ValueError(
+                f"{equipment_type.title()} {equipment_id!r} must expose its owned canonical 'terminal' Terminal."
+            )
+
+        attachments = tuple(
+            item for item in topology_snapshot.equipment_bus_attachments
+            if item.equipment_id == equipment_id
+            and item.equipment_type == equipment_type
+            and item.terminal_role == terminal.role
+        )
+        if len(attachments) != 1 or attachments[0].bus_attachment_id is None:
+            raise ValueError(
+                f"{equipment_type.title()} {equipment_id!r} requires exactly one canonical "
+                "SLD Bus attachment slot for its Terminal."
+            )
+        attachment = attachments[0]
+        terminal_reference = EndpointReference.terminal(
+            equipment_type=EquipmentType(equipment_type),
+            equipment_id=equipment_id,
+            terminal_role=terminal.role,
+        )
+        topology_terminal_reference = TopologyEndpointReference.from_terminal(terminal_reference)
+        bus_reference = TopologyEndpointReference.from_bus(
+            EndpointReference.bus(
+                bus_id=attachment.bus_id,
+                attachment_id=attachment.bus_attachment_id,
+            )
+        )
+
+        for role in roles:
+            terminal_node_id = stable_id(
+                "single-terminal-equipment", equipment_type, equipment_id, terminal.role, role
+            )
+            attachment_node_id = stable_id(
+                "bus-attachment", attachment.bus_id, attachment.bus_attachment_id, role
+            )
+            busbar_node_id = stable_id("busbar", attachment.bus_id, role)
+
+            nodes[terminal_node_id] = PhaseDomainConductorNode(
+                node_id=terminal_node_id,
+                kind=PhaseDomainNodeKind.EQUIPMENT_TERMINAL,
+                conductor_role=role,
+                conductor_id=stable_id("single-terminal-conductor", equipment_type, equipment_id, role),
+                equipment_id=equipment_id,
+                terminal_role=terminal.role,
+                bus_id=attachment.bus_id,
+                topology_reference=topology_terminal_reference,
+            )
+            nodes.setdefault(attachment_node_id, PhaseDomainConductorNode(
+                node_id=attachment_node_id,
+                kind=PhaseDomainNodeKind.BUS_CONDUCTOR,
+                conductor_role=role,
+                conductor_id=stable_id("attachment-conductor", attachment.bus_attachment_id, role),
+                bus_id=attachment.bus_id,
+                topology_reference=bus_reference,
+            ))
+            nodes.setdefault(busbar_node_id, PhaseDomainConductorNode(
+                node_id=busbar_node_id,
+                kind=PhaseDomainNodeKind.BUS_CONDUCTOR,
+                conductor_role=role,
+                conductor_id=stable_id("busbar-conductor", role),
+                bus_id=attachment.bus_id,
+            ))
+
+            terminal_edge_id = stable_id(
+                "single-terminal-continuity", equipment_type, equipment_id, terminal.role, role
+            )
+            busbar_edge_id = stable_id(
+                "busbar-continuity", attachment.bus_id, attachment.bus_attachment_id, role
+            )
+            connections[terminal_edge_id] = PhaseDomainConnection(
+                connection_id=terminal_edge_id,
+                kind=PhaseDomainConnectionKind.CONTINUITY,
+                from_node_id=terminal_node_id,
+                to_node_id=attachment_node_id,
+                impedance_ohm=0j,
+                source_reference=f"SINGLE-TERMINAL:{equipment_type.upper()}:{equipment_id}:{terminal.role}:{role}",
+            )
+            connections.setdefault(busbar_edge_id, PhaseDomainConnection(
+                connection_id=busbar_edge_id,
+                kind=PhaseDomainConnectionKind.CONTINUITY,
+                from_node_id=attachment_node_id,
+                to_node_id=busbar_node_id,
+                impedance_ohm=0j,
+                source_reference=f"BUSBAR:{attachment.bus_id}:{attachment.bus_attachment_id}:{role}",
+            ))
+
+    return (
+        tuple(sorted(nodes.values(), key=lambda item: item.node_id)),
+        tuple(sorted(connections.values(), key=lambda item: item.connection_id)),
+    )
+
 __all__ = [
     "PhaseDomainNodeKind",
     "PhaseDomainConnectionKind",
@@ -909,4 +1093,5 @@ __all__ = [
     "PhaseDomainConductorNetwork",
     "build_phase_domain_conductor_network",
     "build_phase_domain_conductor_network_from_sld",
+    "build_single_terminal_equipment_conductor_nodes",
 ]
