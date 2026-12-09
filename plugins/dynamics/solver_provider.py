@@ -23,6 +23,7 @@ class SolverDescriptor:
     version: str
     backend: BackendKind
     workloads: frozenset[str]
+    contract_version: str = "1.0"
     available: bool = True
     precisions: frozenset[str] = frozenset({"float64"})
     coupling_modes: frozenset[CouplingMode] = frozenset({"partitioned"})
@@ -35,6 +36,8 @@ class SolverDescriptor:
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value.strip() or value != value.strip():
                 raise ValueError(f"{field_name} must be a canonical non-empty string")
+        if not isinstance(self.contract_version, str) or not self.contract_version.strip() or self.contract_version != self.contract_version.strip():
+            raise ValueError("contract_version must be a canonical non-empty version string")
         if self.backend not in ("cpu", "gpu", "npu"):
             raise ValueError("backend must be cpu, gpu, or npu")
         for field_name in ("workloads", "precisions", "coupling_modes"):
@@ -84,6 +87,7 @@ class SolverRequest:
     coupling_mode: CouplingMode = "partitioned"
     requested_backend: str = "auto"
     backend_preference: tuple[BackendKind, ...] = ("gpu", "npu", "cpu")
+    contract_version: str = "1.0"
 
     def __post_init__(self) -> None:
         if not isinstance(self.plugin_id, str) or not self.plugin_id.strip():
@@ -92,6 +96,8 @@ class SolverRequest:
             raise ValueError("workload must be a non-empty string")
         if not isinstance(self.precision, str) or not self.precision.strip():
             raise ValueError("precision must be a non-empty string")
+        if not isinstance(self.contract_version, str) or not self.contract_version.strip():
+            raise ValueError("contract_version must be a non-empty version string")
         if self.requested_backend != "auto" and self.requested_backend not in ("cpu", "gpu", "npu"):
             raise ValueError("requested_backend must be auto, cpu, gpu, or npu")
         if self.coupling_mode not in ("monolithic", "partitioned", "co_simulation"):
@@ -155,6 +161,7 @@ class SolverProviderRegistry:
         candidates = [
             provider for provider in self._providers.values()
             if provider.descriptor.plugin_id == request.plugin_id
+            and provider.descriptor.contract_version == request.contract_version
             and provider.descriptor.available
             and request.workload in provider.descriptor.workloads
             and request.precision in provider.descriptor.precisions
