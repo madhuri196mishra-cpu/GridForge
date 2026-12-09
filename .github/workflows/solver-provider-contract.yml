@@ -1,3 +1,4 @@
+# Re-run after adding the incremental induction-motor SolverPlugin adapter.
 name: Solver provider contract verification
 
 on:
