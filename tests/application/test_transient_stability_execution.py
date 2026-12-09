@@ -222,6 +222,9 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
         value=transient_result(0.0),
         message="archived run",
         metadata={},
+        draft_document_id=None,
+        draft_snapshot_id=None,
+        draft_revision=None,
     )
     live_result = StudyResultReadModel(
         study_id=live_study_id,
@@ -600,6 +603,7 @@ def test_study_case_controller_rejects_non_string_comparison_source():
     application = SimpleNamespace(
         study_case=lambda study_id: calls.append(("study_case", study_id)),
         execute_study_case=lambda study_id: calls.append(("execute", study_id)),
+        submit_study_case=lambda study_id: calls.append(("submit", study_id)),
     )
     controller = StudyCaseController(
         application=application,
@@ -620,7 +624,7 @@ def test_study_case_controller_rejects_non_string_comparison_source():
 
 def test_application_rejects_non_string_study_comparison_source():
     application = Application.__new__(Application)
-    application.project_lifecycle = SimpleNamespace(
+    application._project_lifecycle = SimpleNamespace(
         context=SimpleNamespace(project_id="project"),
         has_project=True,
         state="ACTIVE",
