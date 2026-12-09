@@ -6,7 +6,7 @@ electrical exchange publication, and transactional checkpoint/rollback.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from math import isfinite
 from threading import RLock
@@ -291,21 +291,44 @@ class MultiPluginSolverOrchestrator:
         with self._lock:
             checkpoints = checkpoint_state.solvers
             supplied = {item.instance_id: item for item in checkpoints}
-            if set(supplied) != set(self._instances):
+            if len(supplied) != len(checkpoints) or set(supplied) != set(self._instances):
                 raise SolverProviderError("Checkpoint instance set does not match the active solver set.")
+            checkpoint_times = {item.time for item in checkpoints}
+            if any(not isfinite(item.time) for item in checkpoints):
+                raise SolverProviderError("Checkpoint contains a non-finite solver clock.")
+            if len(checkpoint_times) > 1 or (
+                checkpoint_times and next(iter(checkpoint_times)) != checkpoint_state.frame.time
+            ):
+                raise SolverSynchronizationError("Checkpoint solvers and exchange frame do not share one time.")
             for instance_id, instance in sorted(self._instances.items()):
-                checkpoint = supplied[instance_id]
-                if checkpoint.provider_id != instance.descriptor.provider_id:
+                if supplied[instance_id].provider_id != instance.descriptor.provider_id:
                     raise SolverProviderError(f"Checkpoint provider mismatch for {instance_id!r}.")
-            for instance_id, instance in sorted(self._instances.items()):
-                checkpoint = supplied[instance_id]
-                instance.solver.restore(checkpoint.payload)
-                instance.time = checkpoint.time
-            times = {item.time for item in self._instances.values()}
-            if len(times) > 1:
-                raise SolverSynchronizationError("Restored plugin checkpoints do not share one simulation time.")
-            if times and next(iter(times)) != checkpoint_state.frame.time:
-                raise SolverSynchronizationError("Restored solver time does not match checkpoint exchange frame.")
+
+            current = tuple(
+                SolverCheckpoint(item.instance_id, item.descriptor.provider_id, item.time,
+                                 item.solver.checkpoint())
+                for item in sorted(self._instances.values(), key=lambda value: value.instance_id)
+            )
+            try:
+                for instance_id, instance in sorted(self._instances.items()):
+                    saved = supplied[instance_id]
+                    instance.solver.restore(saved.payload)
+                    instance.time = saved.time
+            except Exception as error:
+                rollback_errors: list[Exception] = []
+                for instance_id, instance in sorted(self._instances.items()):
+                    try:
+                        saved = next(item for item in current if item.instance_id == instance_id)
+                        instance.solver.restore(saved.payload)
+                        instance.time = saved.time
+                    except Exception as rollback_error:
+                        rollback_errors.append(rollback_error)
+                if rollback_errors:
+                    raise SolverRollbackError(
+                        f"Checkpoint restore failed ({error!r}) and {len(rollback_errors)} "
+                        "rollback operation(s) failed."
+                    ) from error
+                raise
             self._frame = checkpoint_state.frame
 
     def advance_to(self, target_time: float) -> ElectricalExchangeFrame:
