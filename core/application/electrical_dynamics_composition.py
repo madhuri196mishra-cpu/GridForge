@@ -26,6 +26,16 @@ class StaleTopologyError(DynamicsCompositionError):
     """Raised when a solver session is used after its topology binding changes."""
 
 
+def _freeze_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze_value(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_value(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_freeze_value(item) for item in value)
+    return value
+
+
 def _immutable_mapping(value: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise TypeError(f"{name} must be a mapping")
@@ -33,7 +43,7 @@ def _immutable_mapping(value: Mapping[str, Any], name: str) -> Mapping[str, Any]
     for key, item in value.items():
         if not isinstance(key, str) or not key.strip():
             raise ValueError(f"{name} keys must be non-empty strings")
-        prepared[key] = item
+        prepared[key] = _freeze_value(item)
     return MappingProxyType(prepared)
 
 
