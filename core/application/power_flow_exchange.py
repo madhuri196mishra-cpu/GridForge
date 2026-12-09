@@ -7,6 +7,7 @@ injections from load/generator power envelopes.
 """
 from __future__ import annotations
 
+from cmath import rect
 from math import isfinite, sqrt
 from typing import Mapping
 
@@ -27,16 +28,18 @@ def build_initial_electrical_exchange_frame(
     topology_snapshot: TopologySnapshot,
     *,
     phase_ids_by_bus: Mapping[str, tuple[str, ...]],
+    phase_graph_topology_revision: int,
     current_base_a_by_bus: Mapping[str, float] | None = None,
     initial_time: float = 0.0,
 ) -> ElectricalExchangeFrame:
     """Build the first dynamic exchange frame from one solved Power Flow study.
 
-    Phase identities must come from an explicitly validated phase-domain
-    conductor graph; this function never guesses phases from bus names or
-    equipment labels. Three-phase current bases are derived from the prepared
-    three-phase MVA and line-to-line kV bases. Other phase counts require
-    caller-supplied current bases.
+    Phase identities must come from the caller's validated phase-domain
+    conductor graph, whose topology revision must match this prepared study.
+    This function never guesses phases from bus names or equipment labels.
+    Three-phase current bases are derived from the prepared three-phase MVA
+    and line-to-line kV bases. Other phase counts require caller-supplied
+    current bases.
 
     The resulting frame contains bus voltages and study provenance only.
     It does not manufacture terminal-current injections.
@@ -82,10 +85,19 @@ def build_initial_electrical_exchange_frame(
         raise PowerFlowExchangeCompositionError(
             "Topology snapshot provenance does not match the prepared Power Flow study."
         )
+
     bus_ids = tuple(prepared.input.bus_ids)
     if tuple(topology_snapshot.bus_ids) != bus_ids:
         raise PowerFlowExchangeCompositionError(
             "Topology snapshot Bus ordering does not match the prepared Power Flow study."
+        )
+    if (
+        isinstance(phase_graph_topology_revision, bool)
+        or not isinstance(phase_graph_topology_revision, int)
+        or phase_graph_topology_revision != prepared.topology_revision
+    ):
+        raise PowerFlowExchangeCompositionError(
+            "Phase-domain conductor graph revision must match the prepared topology revision."
         )
 
     if len(result.voltage_magnitudes) != len(bus_ids) or len(result.voltage_angles) != len(bus_ids):
@@ -114,7 +126,7 @@ def build_initial_electrical_exchange_frame(
             )
         phases[bus_id] = values
 
-    if (\n        isinstance(phase_graph_topology_revision, bool)\n        or not isinstance(phase_graph_topology_revision, int)\n        or phase_graph_topology_revision != prepared.topology_revision\n    ):\n        raise PowerFlowExchangeCompositionError(\n            "Phase-domain conductor graph revision must match the prepared topology revision."\n        )\n\n    supplied_current_bases = current_base_a_by_bus
+    supplied_current_bases = current_base_a_by_bus
     if supplied_current_bases is not None and not isinstance(supplied_current_bases, Mapping):
         raise TypeError("current_base_a_by_bus must be a mapping when supplied.")
     if supplied_current_bases is not None and set(supplied_current_bases) != set(bus_ids):
@@ -155,14 +167,14 @@ def build_initial_electrical_exchange_frame(
             raise PowerFlowExchangeCompositionError(
                 f"Power Flow voltage for Bus {bus_id!r} is invalid."
             )
-        from cmath import rect
         voltages[bus_id] = rect(magnitude, angle)
 
     provenance_record = {
         "project_id": prepared.project_id,
         "activation_generation": prepared.activation_generation,
         "topology_revision": prepared.topology_revision,
-        "topology_fingerprint": prepared.canonical_topology_fingerprint,\n        "phase_graph_topology_revision": phase_graph_topology_revision,
+        "topology_fingerprint": prepared.canonical_topology_fingerprint,
+        "phase_graph_topology_revision": phase_graph_topology_revision,
         "source_revision": prepared.source_revision,
         "power_flow_snapshot_id": prepared.input.snapshot_id,
         "current_base_source": (
