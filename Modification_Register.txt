@@ -13751,3 +13751,41 @@ Issue: #957 (first implementation tranche)
 - Static source review only; tests, imports, numerical island cases, CI and
   runtime execution were not run.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Versioned Solver Provider Contract and Application Orchestrator
+Date: 2026-12-09
+Branch: reconcile/current-subhendu-main-2026-12-09
+
+Implemented:
+- Added versioned Solver Provider Contract 1.0 with semantic-version validation,
+  provider/plugin identities, and explicit CPU/GPU/NPU backend capabilities.
+- Added Application-owned SolverProviderRegistry. Providers register factories;
+  solver instances are created independently and validated against the contract.
+- Added MultiPluginSolverOrchestrator with independent plugin solver instances,
+  common synchronization barriers, immutable electrical exchange frames, and
+  atomic publication only after every solver reaches the requested barrier.
+- Each plugin retains its own numerical method and opaque state. The Application
+  does not import accelerator libraries or implement generator, motor or load
+  physics.
+- Added composition checkpoints containing plugin checkpoint payloads and the
+  committed exchange frame. Failed barriers restore all plugin instances and
+  leave the prior exchange frame published.
+- Exposed registry and orchestrator from Application; exported public contract
+  types from core.application.
+- Added focused tests for version/backend validation, independent instances,
+  CPU/GPU/NPU selection, synchronization, exchange publication, checkpoint
+  restore and failed-step rollback.
+
+Architecture boundary:
+- Core remains authoritative for engineering truth and topology.
+- Generator, motor, load and third-party plugins own their physics and solver
+  implementations.
+- Application owns provider lifecycle and cross-plugin orchestration only.
+
+Verification:
+- Source changes committed and fetch-back/static review pending.
+- Tests, imports, type checks, CI and numerical plugin execution have not been
+  run in this environment. Do not mark runtime acceptance complete.
+======================================================================
