@@ -71,7 +71,7 @@ def test_builds_initial_frame_from_matching_solved_power_flow_and_topology():
     prepared, result, topology, phases = _study()
 
     frame = build_initial_electrical_exchange_frame(
-        prepared, result, topology, phase_ids_by_bus=phases
+        prepared, result, topology, phase_ids_by_bus=phases, phase_graph_topology_revision=12
     )
 
     assert frame.epoch == 0
@@ -110,7 +110,7 @@ def test_requires_explicit_phase_metadata_for_every_bus():
 
     with pytest.raises(PowerFlowExchangeCompositionError, match="every prepared Bus"):
         build_initial_electrical_exchange_frame(
-            prepared, result, topology, phase_ids_by_bus={"bus-1": ("A", "B", "C")}
+            prepared, result, topology, phase_ids_by_bus={"bus-1": ("A", "B", "C")}, phase_graph_topology_revision=12
         )
 
 
@@ -128,6 +128,7 @@ def test_non_three_phase_bus_requires_explicit_current_base():
         result,
         topology,
         phase_ids_by_bus=phases,
+        phase_graph_topology_revision=12,
         current_base_a_by_bus={"bus-1": 100.0, "bus-2": 100.0},
     )
     assert frame.current_base_a_by_bus == {"bus-1": 100.0, "bus-2": 100.0}
@@ -150,5 +151,5 @@ def test_rejects_result_from_another_power_flow_snapshot():
 
     with pytest.raises(PowerFlowExchangeCompositionError, match="does not belong"):
         build_initial_electrical_exchange_frame(
-            prepared, other, topology, phase_ids_by_bus=phases
+            prepared, other, topology, phase_ids_by_bus=phases, phase_graph_topology_revision=12
         )
