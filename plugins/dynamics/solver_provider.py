@@ -26,6 +26,8 @@ class SolverDescriptor:
     backend: BackendKind
     workloads: frozenset[str]
     contract_version: str = SOLVER_PROVIDER_CONTRACT_VERSION
+    numerical_contract_id: str | None = None
+    numerical_equivalence_tolerance: float | None = None
     available: bool = True
     precisions: frozenset[str] = frozenset({"float64"})
     coupling_modes: frozenset[CouplingMode] = frozenset({"partitioned"})
@@ -40,6 +42,15 @@ class SolverDescriptor:
                 raise ValueError(f"{field_name} must be a canonical non-empty string")
         if not isinstance(self.contract_version, str) or not self.contract_version.strip() or self.contract_version != self.contract_version.strip():
             raise ValueError("contract_version must be a canonical non-empty version string")
+        if (self.numerical_contract_id is None) != (self.numerical_equivalence_tolerance is None):
+            raise ValueError("numerical contract ID and equivalence tolerance must be declared together")
+        if self.numerical_contract_id is not None:
+            if not isinstance(self.numerical_contract_id, str) or not self.numerical_contract_id.strip():
+                raise ValueError("numerical_contract_id must be a non-empty string")
+            tolerance = float(self.numerical_equivalence_tolerance)
+            if tolerance <= 0.0 or not __import__("math").isfinite(tolerance):
+                raise ValueError("numerical_equivalence_tolerance must be positive and finite")
+            object.__setattr__(self, "numerical_equivalence_tolerance", tolerance)
         if self.backend not in ("cpu", "gpu", "npu"):
             raise ValueError("backend must be cpu, gpu, or npu")
         for field_name in ("workloads", "precisions", "coupling_modes"):
@@ -105,6 +116,8 @@ class SolverRequest:
     requested_backend: str = "auto"
     backend_preference: tuple[BackendKind, ...] = ("gpu", "npu", "cpu")
     contract_version: str = SOLVER_PROVIDER_CONTRACT_VERSION
+    numerical_contract_id: str | None = None
+    maximum_equivalence_tolerance: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.plugin_id, str) or not self.plugin_id.strip():
@@ -115,6 +128,15 @@ class SolverRequest:
             raise ValueError("precision must be a non-empty string")
         if not isinstance(self.contract_version, str) or not self.contract_version.strip():
             raise ValueError("contract_version must be a non-empty version string")
+        if (self.numerical_contract_id is None) != (self.maximum_equivalence_tolerance is None):
+            raise ValueError("numerical contract ID and maximum equivalence tolerance must be declared together")
+        if self.numerical_contract_id is not None:
+            if not isinstance(self.numerical_contract_id, str) or not self.numerical_contract_id.strip():
+                raise ValueError("numerical_contract_id must be a non-empty string")
+            tolerance = float(self.maximum_equivalence_tolerance)
+            if tolerance <= 0.0 or not __import__("math").isfinite(tolerance):
+                raise ValueError("maximum_equivalence_tolerance must be positive and finite")
+            object.__setattr__(self, "maximum_equivalence_tolerance", tolerance)
         if self.requested_backend != "auto" and self.requested_backend not in ("cpu", "gpu", "npu"):
             raise ValueError("requested_backend must be auto, cpu, gpu, or npu")
         if self.coupling_mode not in ("monolithic", "partitioned", "co_simulation"):
@@ -197,9 +219,17 @@ class SolverProviderRegistry:
             if selected is not None:
                 return SolverResolution(selected, selected.descriptor, request.requested_backend, False,
                                          "explicit_backend_supported")
-            candidates = [item for item in candidates if item.descriptor.backend == "cpu"]
+            candidates = [
+                item for item in candidates
+                if item.descriptor.backend == "cpu"
+                and request.numerical_contract_id is not None
+                and item.descriptor.numerical_contract_id == request.numerical_contract_id
+                and item.descriptor.numerical_equivalence_tolerance is not None
+                and request.maximum_equivalence_tolerance is not None
+                and item.descriptor.numerical_equivalence_tolerance <= request.maximum_equivalence_tolerance
+            ]
             if not candidates:
-                raise LookupError("requested backend is unsupported and no compatible CPU solver is registered")
+                raise LookupError("requested backend is unsupported and no CPU solver declares the requested numerical equivalence within tolerance")
             selected = sorted(candidates, key=lambda item: (item.descriptor.solver_id, item.descriptor.version))[0]
             return SolverResolution(selected, selected.descriptor, request.requested_backend, True,
                                     "requested_backend_unavailable_cpu_fallback")
