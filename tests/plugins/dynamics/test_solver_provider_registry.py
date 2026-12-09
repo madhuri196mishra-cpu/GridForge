@@ -43,6 +43,8 @@ def test_registry_supports_multiple_solvers_and_backends_per_plugin():
         plugin_id="example.motor",
         workload="ode",
         requested_backend="gpu",
+        numerical_contract_id="example.motor.ode.v1",
+        maximum_equivalence_tolerance=1e-8,
     ))
     assert selected.provider is gpu
     assert selected.fallback_used is False
@@ -67,7 +69,7 @@ def test_registry_does_not_fallback_without_cpu_solver():
     registry = SolverProviderRegistry()
     registry.register(_provider("gpu"))
 
-    with pytest.raises(LookupError, match="no compatible CPU solver"):
+    with pytest.raises(LookupError, match="numerical equivalence"):
         registry.resolve(SolverRequest(
             plugin_id="example.motor",
             workload="ode",
