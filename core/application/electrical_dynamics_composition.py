@@ -168,6 +168,7 @@ class ElectricalDynamicsComposition:
         if not isinstance(requests, Mapping) or not requests:
             raise ValueError("requests must be a non-empty mapping")
         staged: dict[str, _SolverEntry] = {}
+        solver_instance_ids: set[int] = set()
         try:
             for plugin_id in sorted(requests):
                 item = requests[plugin_id]
@@ -182,6 +183,9 @@ class ElectricalDynamicsComposition:
                 solver = resolution.provider.create_solver(configuration)
                 if solver is None:
                     raise DynamicsCompositionError(f"provider for {plugin_id!r} returned no solver")
+                if id(solver) in solver_instance_ids:
+                    raise DynamicsCompositionError("each plugin must receive an independent solver instance")
+                solver_instance_ids.add(id(solver))
                 if not callable(getattr(solver, "initialize", None)) or not callable(getattr(solver, "evaluate", None)) or not callable(getattr(solver, "advance", None)):
                     raise TypeError(f"solver for {plugin_id!r} does not implement initialize/evaluate/advance")
                 staged[plugin_id] = _SolverEntry(resolution, solver, configuration)
