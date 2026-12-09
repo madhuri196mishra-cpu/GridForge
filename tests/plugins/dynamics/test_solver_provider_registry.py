@@ -69,6 +69,8 @@ def test_registry_uses_cpu_when_requested_backend_has_no_compatible_solver():
         plugin_id="example.motor",
         workload="ode",
         requested_backend="gpu",
+        numerical_contract_id="example.motor.ode.v1",
+        maximum_equivalence_tolerance=1e-8,
     ))
     assert selected.provider is cpu
     assert selected.fallback_used is True
@@ -126,6 +128,8 @@ def test_unavailable_accelerator_is_not_selected():
         plugin_id="example.motor",
         workload="ode",
         requested_backend="gpu",
+        numerical_contract_id="example.motor.ode.v1",
+        maximum_equivalence_tolerance=1e-8,
     ))
     assert selected.provider is cpu
     assert selected.fallback_used is True
