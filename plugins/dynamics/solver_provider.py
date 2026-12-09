@@ -8,6 +8,7 @@ implementations and each implementation may expose several backend variants.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Literal, Protocol, runtime_checkable
 
 SOLVER_PROVIDER_CONTRACT_VERSION = "1.0"
@@ -48,7 +49,7 @@ class SolverDescriptor:
             if not isinstance(self.numerical_contract_id, str) or not self.numerical_contract_id.strip():
                 raise ValueError("numerical_contract_id must be a non-empty string")
             tolerance = float(self.numerical_equivalence_tolerance)
-            if tolerance <= 0.0 or not __import__("math").isfinite(tolerance):
+            if tolerance <= 0.0 or not math.isfinite(tolerance):
                 raise ValueError("numerical_equivalence_tolerance must be positive and finite")
             object.__setattr__(self, "numerical_equivalence_tolerance", tolerance)
         if self.backend not in ("cpu", "gpu", "npu"):
