@@ -28,6 +28,7 @@ from .dae_solver import (
     DAESolver,
 )
 from .transient_stability import (
+    MachineFrequencyReadModel,
     TransientStabilityError,
     TransientStabilityResult,
     TransientStabilitySolver,
@@ -57,6 +58,7 @@ __all__ = [
     "DAENumericalError",
     "DAESolution",
     "DAESolver",
+    "MachineFrequencyReadModel",
     "TransientStabilityError",
     "TransientStabilityResult",
     "TransientDiscontinuity",

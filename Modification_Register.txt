@@ -13700,3 +13700,29 @@ PR source: #1488 (selective current-main reconciliation)
 - The runtime smoke script already passes its captured document_id to CommitNetworkCommand on current main; no duplicate change was made there. DraftConnection and DraftSLDCanvasConnection already enforce simple_wire-only semantics on current main.
 - Verification boundary: static fetch-back only. Tests, imports, compilation, CI, runtime smoke, GUI and save/reopen were not run.
 ======================================================================
+
+======================================================================
+GridForge V2 — Per-machine transient rotor-frequency read model
+Date: 2026-12-09
+Issues: #859 / #961 (first implementation tranche)
+
+- TransientStabilitySolver now records each dynamic machine's canonical state
+  slice in immutable result provenance alongside the prepared nominal frequency.
+- TransientStabilityResult exposes an immutable, time-aligned
+  MachineFrequencyReadModel derived from the machine-local per-unit speed
+  deviation: f_machine = f_nominal * (1 + omega_pu).
+- Machine identity and exact solver sample alignment are preserved; unsupported
+  state layouts, missing nominal frequency, empty trajectories and non-finite
+  derived values fail to an explicit UNAVAILABLE/PARTIAL status rather than
+  substituting nominal frequency.
+- The read model explicitly reports COI frequency as unavailable until
+  post-switching island partition (#957) and machine inertia MVA bases are
+  authoritative. It does not aggregate machines across islands or store
+  frequency on TopologyManager.
+- Added focused regression source for positive/negative speed deviations,
+  multiple machine identity mapping, unsupported state layouts and missing
+  nominal frequency.
+- Verification boundary: source changes and tests are committed in this PR;
+  tests, imports, CI, numerical transient studies and runtime execution were
+  not run. #859/#961 remain open for island-scoped COI and acceptance.
+======================================================================

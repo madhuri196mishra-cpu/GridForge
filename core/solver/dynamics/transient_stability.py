@@ -33,6 +33,62 @@ def _freeze_provenance_value(value: object) -> object:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class MachineFrequencyReadModel:
+    """Immutable per-machine rotor-frequency samples derived from the DAE state."""
+
+    time: np.ndarray
+    samples: tuple[Mapping[str, float], ...]
+    status: str
+    nominal_frequency_hz: float | None
+    unavailable_machines: Mapping[str, str] = field(default_factory=dict)
+    coi_status: str = "UNAVAILABLE_REQUIRES_ISLAND_PARTITION_AND_MACHINE_MVA_BASES"
+
+    def __post_init__(self) -> None:
+        time = np.asarray(self.time, dtype=float).copy()
+        if time.ndim != 1 or not np.all(np.isfinite(time)):
+            raise ValueError("Machine-frequency time must be a finite one-dimensional array.")
+        if time.size and np.any(np.diff(time) <= 0.0):
+            raise ValueError("Machine-frequency time samples must be strictly increasing.")
+        if self.status not in {"AVAILABLE", "PARTIAL", "UNAVAILABLE"}:
+            raise ValueError("Unsupported machine-frequency read-model status.")
+        nominal = self.nominal_frequency_hz
+        if nominal is not None:
+            if isinstance(nominal, bool):
+                raise TypeError("nominal_frequency_hz must be numeric or None.")
+            nominal = float(nominal)
+            if not math.isfinite(nominal) or nominal <= 0.0:
+                raise ValueError("nominal_frequency_hz must be positive and finite.")
+        samples = tuple(self.samples)
+        if len(samples) != time.size:
+            raise ValueError("Machine-frequency samples must align exactly with the time trajectory.")
+        frozen_samples = []
+        for index, sample in enumerate(samples):
+            if not isinstance(sample, Mapping):
+                raise TypeError("Each machine-frequency sample must be a mapping.")
+            converted = {}
+            for machine_id, raw in sample.items():
+                key = str(machine_id).strip()
+                value = float(raw)
+                if not key or not math.isfinite(value):
+                    raise ValueError(f"Machine-frequency sample {index} contains an invalid identity or value.")
+                converted[key] = value
+            frozen_samples.append(MappingProxyType(converted))
+        unavailable = {}
+        for machine_id, reason in self.unavailable_machines.items():
+            key, message = str(machine_id).strip(), str(reason).strip()
+            if not key or not message:
+                raise ValueError("Unavailable machine-frequency diagnostics require identity and reason.")
+            unavailable[key] = message
+        if not isinstance(self.coi_status, str) or not self.coi_status.strip():
+            raise ValueError("coi_status must be a non-empty status string.")
+        time.setflags(write=False)
+        object.__setattr__(self, "time", time)
+        object.__setattr__(self, "samples", tuple(frozen_samples))
+        object.__setattr__(self, "nominal_frequency_hz", nominal)
+        object.__setattr__(self, "unavailable_machines", MappingProxyType(unavailable))
+
+
 class TransientStabilityError(RuntimeError):
     """Raised when a transient-stability simulation cannot proceed."""
 
@@ -263,6 +319,70 @@ class TransientStabilityResult:
         object.__setattr__(self, "events", events)
         object.__setattr__(self, "discontinuities", discontinuities)
         object.__setattr__(self, "provenance", _freeze_provenance_value(self.provenance))
+
+    @property
+    def machine_frequency_read_model(self) -> MachineFrequencyReadModel:
+        """Return rotor-frequency traces without conflating per-machine and COI frequency."""
+        metadata = self.provenance.get("machine_frequency")
+        if not isinstance(metadata, Mapping):
+            return MachineFrequencyReadModel(
+                time=self.time, samples=tuple({} for _ in self.time), status="UNAVAILABLE",
+                nominal_frequency_hz=None,
+                unavailable_machines={"*": "Machine-frequency state layout is absent from result provenance."},
+            )
+        raw_nominal = metadata.get("nominal_frequency_hz")
+        raw_layout = metadata.get("machine_state_slices", {})
+        layout = raw_layout if isinstance(raw_layout, Mapping) else {}
+        if not layout:
+            return MachineFrequencyReadModel(
+                time=self.time, samples=tuple({} for _ in self.time), status="UNAVAILABLE",
+                nominal_frequency_hz=None,
+                unavailable_machines={"*": "No dynamic-machine state slices were recorded."},
+            )
+        try:
+            nominal = float(raw_nominal)
+            if isinstance(raw_nominal, bool) or not math.isfinite(nominal) or nominal <= 0.0:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            return MachineFrequencyReadModel(
+                time=self.time, samples=tuple({} for _ in self.time), status="UNAVAILABLE",
+                nominal_frequency_hz=None,
+                unavailable_machines={str(machine_id): "Authoritative nominal frequency is unavailable or invalid." for machine_id in layout},
+            )
+        if self.time.size == 0:
+            return MachineFrequencyReadModel(
+                time=self.time, samples=(), status="UNAVAILABLE", nominal_frequency_hz=nominal,
+                unavailable_machines={str(machine_id): "Transient trajectory contains no accepted samples." for machine_id in layout},
+            )
+        columns: dict[str, np.ndarray] = {}
+        unavailable: dict[str, str] = {}
+        for raw_machine_id, raw_slice in layout.items():
+            machine_id = str(raw_machine_id).strip()
+            if not machine_id or not isinstance(raw_slice, Mapping):
+                unavailable[machine_id or "<invalid>"] = "Machine state-slice metadata is malformed."
+                continue
+            start, stop = raw_slice.get("start"), raw_slice.get("stop")
+            if (
+                isinstance(start, bool) or not isinstance(start, int)
+                or isinstance(stop, bool) or not isinstance(stop, int)
+                or start < 0 or stop > self.states.shape[1] or stop - start != 2
+            ):
+                unavailable[machine_id] = "The current frequency projection requires the canonical [delta_rad, omega_pu] two-state machine layout."
+                continue
+            frequency = nominal * (1.0 + self.states[:, start + 1])
+            if not np.all(np.isfinite(frequency)):
+                unavailable[machine_id] = "Rotor-frequency derivation produced a non-finite value."
+                continue
+            columns[machine_id] = frequency
+        samples = tuple(
+            {machine_id: float(values[index]) for machine_id, values in columns.items()}
+            for index in range(self.time.size)
+        )
+        status = "AVAILABLE" if columns and not unavailable else ("PARTIAL" if columns else "UNAVAILABLE")
+        return MachineFrequencyReadModel(
+            time=self.time, samples=samples, status=status, nominal_frequency_hz=nominal,
+            unavailable_machines=unavailable,
+        )
 
     @property
     def final_time(self) -> float:
@@ -730,6 +850,20 @@ class TransientStabilitySolver:
     ) -> TransientStabilityResult:
         result_provenance = dict(self.provenance if provenance is None else provenance)
         result_provenance["execution_status"] = str(execution_status)
+        machine_system = self.dae_solver.machine_system
+        result_provenance["machine_frequency"] = {
+            "schema_version": 1,
+            "model": "nominal_frequency_hz * (1 + omega_pu)",
+            "nominal_frequency_hz": result_provenance.get("nominal_frequency_hz"),
+            "frequency_unit": "Hz",
+            "speed_deviation_unit": "pu",
+            "state_order": ("delta_rad", "omega_pu"),
+            "machine_state_slices": {
+                item.machine_id: {"start": int(item.start), "stop": int(item.stop)}
+                for item in machine_system.state_layout
+            },
+            "coi_status": "UNAVAILABLE_REQUIRES_ISLAND_PARTITION_AND_MACHINE_MVA_BASES",
+        }
         result_provenance["electrical_output_channels"] = {
             "branch_current": {"unit": "p.u.", "components": ("from_end_complex", "to_end_complex")},
             "switch_conduction_state": {"unit": "bool", "sampling": "exact_solver_sample"},
