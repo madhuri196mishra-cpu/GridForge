@@ -796,6 +796,29 @@ class TransientNetworkSolver:
         )
         source = np.zeros(len(reduced_bus_ids), dtype=np.complex128)
 
+        self._apply_active_fault(matrix, self.network_state.active_fault, bus_to_index)
+
+        source_ids: list[str] = []
+        offset = 0
+        for machine in self.machine_system.machines:
+            local_state = dynamic_state[offset:offset + machine.state_size]
+            offset += machine.state_size
+            bus_id = str(machine.bus_id)
+            if bus_id not in bus_to_index:
+                raise ValueError(f"Machine '{machine.machine_id}' references unknown bus '{bus_id}'.")
+            # Rotor state is always retained in the global differential state.
+            # The electrical Norton equivalent is included only while every
+            # explicitly captured breaker-controlled path component conducts.
+            if not self.network_state.is_machine_connected(machine.machine_id):
+                continue
+            index = bus_to_index[bus_id]
+            delta = float(local_state[0])
+            e_internal = float(machine.parameters.Efd) * np.exp(1j * delta)
+            admittance = 1.0 / (1j * float(machine.parameters.Xd_prime))
+            matrix[index, index] += admittance
+            source[index] += admittance * e_internal
+            source_ids.append(str(machine.machine_id))
+
         # External dynamic-plugin contributions enter only as immutable,
         # per-evaluation positive-into-network bus-current injections. The
         # solver owns the Y-bus assembly; plugin physics and state remain
@@ -836,28 +859,6 @@ class TransientNetworkSolver:
                     )
                 source[index] += current
 
-        self._apply_active_fault(matrix, self.network_state.active_fault, bus_to_index)
-
-        source_ids: list[str] = []
-        offset = 0
-        for machine in self.machine_system.machines:
-            local_state = dynamic_state[offset:offset + machine.state_size]
-            offset += machine.state_size
-            bus_id = str(machine.bus_id)
-            if bus_id not in bus_to_index:
-                raise ValueError(f"Machine '{machine.machine_id}' references unknown bus '{bus_id}'.")
-            # Rotor state is always retained in the global differential state.
-            # The electrical Norton equivalent is included only while every
-            # explicitly captured breaker-controlled path component conducts.
-            if not self.network_state.is_machine_connected(machine.machine_id):
-                continue
-            index = bus_to_index[bus_id]
-            delta = float(local_state[0])
-            e_internal = float(machine.parameters.Efd) * np.exp(1j * delta)
-            admittance = 1.0 / (1j * float(machine.parameters.Xd_prime))
-            matrix[index, index] += admittance
-            source[index] += admittance * e_internal
-            source_ids.append(str(machine.machine_id))
 
         # A disconnected generator terminal can become an isolated Bus after
         # its breaker opens. Such a node has no defined network voltage and
