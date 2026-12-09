@@ -4020,10 +4020,13 @@ class Application:
         try:
             self.shutdown_studies(wait=wait)
         finally:
-            self._commit_executor.shutdown(
-                wait=wait,
-                cancel_futures=not wait,
-            )
+            try:
+                self._electrical_dynamics_composition.close()
+            finally:
+                self._commit_executor.shutdown(
+                    wait=wait,
+                    cancel_futures=not wait,
+                )
 
     def cancel_study(self, study_id, *, project_id: str, activation_generation: int) -> bool:
         return self._study_service.cancel(study_id, project_id=project_id, activation_generation=activation_generation)
