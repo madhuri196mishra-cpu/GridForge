@@ -6,7 +6,7 @@ about generator, motor, or load equations and does not select a shared integrato
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
@@ -60,12 +60,23 @@ class ElectricalExchange:
     current_injections_pu: Mapping[str, complex]
     channels: Mapping[str, Any]
     plugin_outputs: Mapping[str, Any]
+    schema_version: int = 1
+    voltage_base_kv_by_bus: Mapping[str, float] = field(default_factory=dict)
+    current_base_a_by_bus: Mapping[str, float] = field(default_factory=dict)
+    phase_ids_by_bus: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    power_base_mva: float | None = None
+    frequency_hz: float | None = None
+    current_sign_convention: str = "positive_into_network"
 
     def __post_init__(self) -> None:
         time_s = float(self.time_s)
         if not math.isfinite(time_s):
             raise ValueError("exchange time_s must be finite")
         object.__setattr__(self, "time_s", time_s)
+        if self.schema_version != 1:
+            raise ValueError("unsupported ElectricalExchange schema_version")
+        if self.current_sign_convention != "positive_into_network":
+            raise ValueError("current_sign_convention must be positive_into_network")
         for field_name in ("bus_voltages_pu", "current_injections_pu"):
             source = getattr(self, field_name)
             if not isinstance(source, Mapping):
@@ -76,6 +87,22 @@ class ElectricalExchange:
             object.__setattr__(self, field_name, MappingProxyType(values))
         object.__setattr__(self, "channels", _immutable_mapping(self.channels, "channels"))
         object.__setattr__(self, "plugin_outputs", _immutable_mapping(self.plugin_outputs, "plugin_outputs"))
+        for field_name in ("voltage_base_kv_by_bus", "current_base_a_by_bus"):
+            bases = {str(key): float(value) for key, value in getattr(self, field_name).items()}
+            if any(not math.isfinite(value) or value <= 0.0 for value in bases.values()):
+                raise ValueError(f"{field_name} values must be positive and finite")
+            object.__setattr__(self, field_name, MappingProxyType(bases))
+        phases = {str(key): tuple(str(phase) for phase in values) for key, values in self.phase_ids_by_bus.items()}
+        if any(not values or any(not phase for phase in values) for values in phases.values()):
+            raise ValueError("phase_ids_by_bus must contain non-empty phase identifiers")
+        object.__setattr__(self, "phase_ids_by_bus", MappingProxyType(phases))
+        for field_name in ("power_base_mva", "frequency_hz"):
+            value = getattr(self, field_name)
+            if value is not None:
+                numeric = float(value)
+                if not math.isfinite(numeric) or numeric <= 0.0:
+                    raise ValueError(f"{field_name} must be positive and finite when provided")
+                object.__setattr__(self, field_name, numeric)
 
     def with_updates(
         self,
@@ -90,6 +117,13 @@ class ElectricalExchange:
             current_injections_pu=self.current_injections_pu if current_injections_pu is None else current_injections_pu,
             channels=self.channels,
             plugin_outputs=self.plugin_outputs if plugin_outputs is None else plugin_outputs,
+            schema_version=self.schema_version,
+            voltage_base_kv_by_bus=self.voltage_base_kv_by_bus,
+            current_base_a_by_bus=self.current_base_a_by_bus,
+            phase_ids_by_bus=self.phase_ids_by_bus,
+            power_base_mva=self.power_base_mva,
+            frequency_hz=self.frequency_hz,
+            current_sign_convention=self.current_sign_convention,
         )
 
 
