@@ -58,6 +58,8 @@ class SolverDescriptor:
             raise TypeError("deterministic must be bool")
         if not isinstance(self.supports_checkpoint, bool) or not isinstance(self.supports_rollback, bool):
             raise TypeError("checkpoint and rollback capabilities must be bool")
+        if self.supports_rollback and not self.supports_checkpoint:
+            raise ValueError("rollback support requires checkpoint support")
 
 
 @runtime_checkable
