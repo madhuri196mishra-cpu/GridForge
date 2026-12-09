@@ -14400,3 +14400,33 @@ Verification boundary:
   pass. Existing DraftNetwork/history and startup cleanup defects remain
   separately tracked; this entry does not claim they are fixed.
 ======================================================================
+
+
+GridForge V2 — Application terminal-current network exchange resolver
+Date: 2026-12-09
+PR: pending
+
+- Added a typed, versioned-by-channel terminal-current contribution contract:
+  exact canonical equipment Terminal, physical phase conductor role, explicit
+  bus phase identity, finite SI current phasor, and positive-into-network sign.
+- Added a batch envelope so one independent plugin instance can publish its
+  complete terminal-current set under one source/channel identity.
+- Added an Application-owned resolver that binds each contribution to exactly
+  one phase-domain equipment-terminal node, checks project activation and
+  topology revision against the committed Power Flow frame, validates the
+  explicit bus-role-to-phase identity map, and converts amperes to per-unit
+  using the declared Bus current base.
+- Returns immutable per-Bus/per-phase current injections. It does not collapse
+  unbalanced phase currents into the legacy scalar Bus injection field and
+  does not perform network numerical solution.
+- Generator/motor state channels and load.zip_demand P/Q envelopes are
+  deliberately ignored; none are promoted to current injections. Existing
+  plugin physics remains independently owned by each plugin.
+- Focused tests cover multi-source aggregation, demand/state channel isolation,
+  stale topology, ambiguous terminal bindings, missing phase mappings,
+  malformed payloads, sign convention, and non-finite currents.
+- Verification pending CI. First-party generator/motor plugins do not yet
+  publish this current-injection contract; that requires plugin-owned terminal
+  current calculations and explicit terminal binding configuration.
+
+======================================================================
