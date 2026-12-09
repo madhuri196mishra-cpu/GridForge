@@ -22,6 +22,7 @@ class SolverDescriptor:
     solver_id: str
     version: str
     backend: BackendKind
+    available: bool = True
     workloads: frozenset[str]
     precisions: frozenset[str] = frozenset({"float64"})
     coupling_modes: frozenset[CouplingMode] = frozenset({"partitioned"})
@@ -46,6 +47,8 @@ class SolverDescriptor:
             raise ValueError("workloads contains an unsupported workload category")
         if not self.coupling_modes.issubset({"monolithic", "partitioned", "co_simulation"}):
             raise ValueError("coupling_modes contains an unsupported coupling mode")
+        if not isinstance(self.available, bool):
+            raise TypeError("available must be bool")
         if not isinstance(self.deterministic, bool):
             raise TypeError("deterministic must be bool")
         if not isinstance(self.supports_checkpoint, bool) or not isinstance(self.supports_rollback, bool):
@@ -152,6 +155,7 @@ class SolverProviderRegistry:
         candidates = [
             provider for provider in self._providers.values()
             if provider.descriptor.plugin_id == request.plugin_id
+            and provider.descriptor.available
             and request.workload in provider.descriptor.workloads
             and request.precision in provider.descriptor.precisions
             and request.coupling_mode in provider.descriptor.coupling_modes
