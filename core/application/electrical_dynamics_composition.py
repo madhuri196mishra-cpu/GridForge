@@ -1,0 +1,316 @@
+"""Application-owned orchestration for independently implemented electrical dynamics plugins.
+
+The service coordinates lifecycle, a common simulation clock, immutable electrical
+exchanges, and transactional multi-solver steps. It deliberately knows nothing
+about generator, motor, or load equations and does not select a shared integrator.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from types import MappingProxyType
+from typing import Any, Mapping
+
+from plugins.dynamics.solver_provider import (
+    SolverProviderRegistry,
+    SolverRequest,
+    SolverResolution,
+)
+
+
+class DynamicsCompositionError(RuntimeError):
+    """Base error for Application electrical-dynamics composition."""
+
+
+class StaleTopologyError(DynamicsCompositionError):
+    """Raised when a solver session is used after its topology binding changes."""
+
+
+def _immutable_mapping(value: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{name} must be a mapping")
+    prepared = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError(f"{name} keys must be non-empty strings")
+        prepared[key] = item
+    return MappingProxyType(prepared)
+
+
+@dataclass(frozen=True, slots=True)
+class ElectricalExchange:
+    """Neutral, immutable electrical boundary shared by dynamic plugins.
+
+    Bus voltages and current injections use complex per-unit values. Sign and
+    base conventions are declared by the study adapter; this object does not
+    infer or convert plugin-specific dq/phase conventions.
+    """
+    time_s: float
+    bus_voltages_pu: Mapping[str, complex]
+    current_injections_pu: Mapping[str, complex]
+    channels: Mapping[str, Any]
+    plugin_outputs: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        time_s = float(self.time_s)
+        if not math.isfinite(time_s):
+            raise ValueError("exchange time_s must be finite")
+        object.__setattr__(self, "time_s", time_s)
+        for field_name in ("bus_voltages_pu", "current_injections_pu"):
+            source = getattr(self, field_name)
+            if not isinstance(source, Mapping):
+                raise TypeError(f"{field_name} must be a mapping")
+            values = {str(key): complex(value) for key, value in source.items()}
+            if any(not (math.isfinite(value.real) and math.isfinite(value.imag)) for value in values.values()):
+                raise ValueError(f"{field_name} values must be finite complex numbers")
+            object.__setattr__(self, field_name, MappingProxyType(values))
+        object.__setattr__(self, "channels", _immutable_mapping(self.channels, "channels"))
+        object.__setattr__(self, "plugin_outputs", _immutable_mapping(self.plugin_outputs, "plugin_outputs"))
+
+    def with_plugin_outputs(self, outputs: Mapping[str, Any]) -> "ElectricalExchange":
+        return ElectricalExchange(
+            time_s=self.time_s,
+            bus_voltages_pu=self.bus_voltages_pu,
+            current_injections_pu=self.current_injections_pu,
+            channels=self.channels,
+            plugin_outputs=outputs,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PluginStepOutput:
+    plugin_id: str
+    solver_id: str
+    backend: str
+    values: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "values", _immutable_mapping(self.values, "solver output"))
+
+
+@dataclass(frozen=True, slots=True)
+class CompositionStepResult:
+    start_time_s: float
+    end_time_s: float
+    topology_revision: int
+    outputs: Mapping[str, PluginStepOutput]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "outputs", MappingProxyType(dict(self.outputs)))
+
+
+@dataclass(slots=True)
+class _SolverEntry:
+    resolution: SolverResolution
+    solver: Any
+    configuration: Any
+
+
+class ElectricalDynamicsComposition:
+    """Application-owned multi-plugin solver lifecycle and step coordinator.
+
+    Every plugin gets its own provider-created solver instance. Evaluation is a
+    read-only stage; advancement is a mutating stage protected by checkpoints.
+    A step is committed to the shared clock only after every plugin succeeds.
+    """
+
+    def __init__(self, registry: SolverProviderRegistry | None = None) -> None:
+        self.registry = registry or SolverProviderRegistry()
+        self._entries: dict[str, _SolverEntry] = {}
+        self._clock_s: float | None = None
+        self._topology_revision: int | None = None
+        self._started = False
+        self._invalidated = False
+
+    @property
+    def clock_s(self) -> float | None:
+        return self._clock_s
+
+    @property
+    def topology_revision(self) -> int | None:
+        return self._topology_revision
+
+    @property
+    def plugin_ids(self) -> tuple[str, ...]:
+        return tuple(sorted(self._entries))
+
+    def configure(
+        self,
+        requests: Mapping[str, tuple[SolverRequest, Any]],
+        *,
+        start_time_s: float,
+        topology_revision: int,
+    ) -> Mapping[str, SolverResolution]:
+        """Resolve and instantiate one independent solver for each plugin."""
+        if self._started or self._entries:
+            raise DynamicsCompositionError("composition is already configured; close it before reconfiguration")
+        start = float(start_time_s)
+        if not math.isfinite(start) or start < 0.0:
+            raise ValueError("start_time_s must be finite and non-negative")
+        if not isinstance(topology_revision, int) or topology_revision < 0:
+            raise ValueError("topology_revision must be a non-negative integer")
+        if not isinstance(requests, Mapping) or not requests:
+            raise ValueError("requests must be a non-empty mapping")
+        staged: dict[str, _SolverEntry] = {}
+        try:
+            for plugin_id in sorted(requests):
+                item = requests[plugin_id]
+                if not isinstance(plugin_id, str) or not plugin_id.strip():
+                    raise ValueError("plugin identifiers must be non-empty strings")
+                if not isinstance(item, tuple) or len(item) != 2 or not isinstance(item[0], SolverRequest):
+                    raise TypeError("each request entry must be (SolverRequest, configuration)")
+                request, configuration = item
+                if request.plugin_id != plugin_id:
+                    raise ValueError("request plugin_id must match its composition mapping key")
+                resolution = self.registry.resolve(request)
+                solver = resolution.provider.create_solver(configuration)
+                if solver is None:
+                    raise DynamicsCompositionError(f"provider for {plugin_id!r} returned no solver")
+                if not callable(getattr(solver, "initialize", None)) or not callable(getattr(solver, "evaluate", None)) or not callable(getattr(solver, "advance", None)):
+                    raise TypeError(f"solver for {plugin_id!r} does not implement initialize/evaluate/advance")
+                staged[plugin_id] = _SolverEntry(resolution, solver, configuration)
+            initialized: list[_SolverEntry] = []
+            for plugin_id in sorted(staged):
+                entry = staged[plugin_id]
+                entry.solver.initialize(entry.configuration)
+                initialized.append(entry)
+        except Exception:
+            for entry in reversed(list(staged.values())):
+                close = getattr(entry.solver, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
+            raise
+        self._entries = staged
+        self._clock_s = start
+        self._topology_revision = topology_revision
+        self._started = True
+        self._invalidated = False
+        return MappingProxyType({key: value.resolution for key, value in staged.items()})
+
+    def advance_step(
+        self,
+        exchange: ElectricalExchange,
+        *,
+        step_s: float,
+        topology_revision: int,
+    ) -> CompositionStepResult:
+        """Advance all plugin solvers atomically at one common clock interval."""
+        if not self._started or self._clock_s is None:
+            raise DynamicsCompositionError("composition has not been configured")
+        if self._invalidated or topology_revision != self._topology_revision:
+            self.invalidate_topology(topology_revision)
+            raise StaleTopologyError("electrical topology changed; rebuild plugin terminal bindings and configure a new session")
+        if not isinstance(exchange, ElectricalExchange):
+            raise TypeError("exchange must be ElectricalExchange")
+        step = float(step_s)
+        if not math.isfinite(step) or step <= 0.0:
+            raise ValueError("step_s must be finite and positive")
+        if not math.isclose(exchange.time_s, self._clock_s, rel_tol=0.0, abs_tol=1e-12):
+            raise DynamicsCompositionError("exchange time must equal the composition clock")
+        end_time = self._clock_s + step
+
+        # Evaluation may run different algorithms per plugin, but it is always
+        # performed against the same immutable input snapshot and start time.
+        evaluated: dict[str, Mapping[str, Any]] = {}
+        for plugin_id in sorted(self._entries):
+            entry = self._entries[plugin_id]
+            result = entry.solver.evaluate(exchange, self._clock_s)
+            if not isinstance(result, Mapping):
+                raise TypeError(f"evaluate() for {plugin_id!r} must return a mapping")
+            evaluated[plugin_id] = _immutable_mapping(result, f"{plugin_id} evaluation")
+
+        # Publish namespaced peer outputs into a new immutable exchange. No
+        # plugin can overwrite another plugin's namespace.
+        peer_outputs = {plugin_id: evaluated[plugin_id] for plugin_id in sorted(evaluated)}
+        staged_exchange = exchange.with_plugin_outputs(peer_outputs)
+
+        checkpoints: dict[str, Any] = {}
+        for plugin_id, entry in self._entries.items():
+            descriptor = entry.resolution.descriptor
+            if not (descriptor.supports_checkpoint and descriptor.supports_rollback):
+                raise DynamicsCompositionError(
+                    f"solver {plugin_id!r} must declare checkpoint and rollback support for transactional stepping"
+                )
+            checkpoint = getattr(entry.solver, "checkpoint", None)
+            restore = getattr(entry.solver, "restore", None)
+            if not callable(checkpoint) or not callable(restore):
+                raise DynamicsCompositionError(
+                    f"solver {plugin_id!r} declares rollback but does not implement checkpoint()/restore()"
+                )
+            checkpoints[plugin_id] = checkpoint()
+
+        advanced: dict[str, PluginStepOutput] = {}
+        try:
+            for plugin_id in sorted(self._entries):
+                entry = self._entries[plugin_id]
+                values = entry.solver.advance(staged_exchange, self._clock_s, step)
+                if not isinstance(values, Mapping):
+                    raise TypeError(f"advance() for {plugin_id!r} must return a mapping")
+                advanced[plugin_id] = PluginStepOutput(
+                    plugin_id=plugin_id,
+                    solver_id=entry.resolution.descriptor.solver_id,
+                    backend=entry.resolution.descriptor.backend,
+                    values=values,
+                )
+        except Exception as error:
+            rollback_errors = []
+            for plugin_id in reversed(sorted(checkpoints)):
+                try:
+                    self._entries[plugin_id].solver.restore(checkpoints[plugin_id])
+                except Exception as rollback_error:
+                    rollback_errors.append((plugin_id, rollback_error))
+            if rollback_errors:
+                details = ", ".join(plugin_id for plugin_id, _ in rollback_errors)
+                raise DynamicsCompositionError(
+                    f"plugin step failed ({error!r}) and rollback failed for: {details}"
+                ) from error
+            raise
+
+        result = CompositionStepResult(
+            start_time_s=self._clock_s,
+            end_time_s=end_time,
+            topology_revision=self._topology_revision,
+            outputs=advanced,
+        )
+        self._clock_s = end_time
+        return result
+
+    def invalidate_topology(self, new_revision: int) -> None:
+        """Fail closed when topology changes; old terminal bindings cannot be reused."""
+        if not isinstance(new_revision, int) or new_revision < 0:
+            raise ValueError("new_revision must be a non-negative integer")
+        if self._topology_revision is not None and new_revision != self._topology_revision:
+            self._invalidated = True
+
+    def close(self) -> None:
+        """Close every independent solver and clear this study's runtime state."""
+        errors = []
+        for plugin_id in reversed(sorted(self._entries)):
+            close = getattr(self._entries[plugin_id].solver, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception as error:
+                    errors.append((plugin_id, error))
+        self._entries.clear()
+        self._clock_s = None
+        self._topology_revision = None
+        self._started = False
+        self._invalidated = False
+        if errors:
+            raise DynamicsCompositionError(
+                "solver close failed for: " + ", ".join(plugin_id for plugin_id, _ in errors)
+            ) from errors[0][1]
+
+
+__all__ = [
+    "DynamicsCompositionError",
+    "StaleTopologyError",
+    "ElectricalExchange",
+    "PluginStepOutput",
+    "CompositionStepResult",
+    "ElectricalDynamicsComposition",
+]
