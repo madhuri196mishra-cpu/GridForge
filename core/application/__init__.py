@@ -9,6 +9,23 @@
 from __future__ import annotations
 
 from .application import Application
+from .solver_provider import (
+    SOLVER_PROVIDER_CONTRACT_VERSION,
+    ElectricalExchange,
+    ElectricalExchangeFrame,
+    MultiPluginSolverOrchestrator,
+    SolverAdvanceResult,
+    SolverBackend,
+    SolverCheckpoint,
+    SolverCompositionCheckpoint,
+    SolverPlugin,
+    SolverProviderDescriptor,
+    SolverProviderError,
+    SolverProviderRegistrationError,
+    SolverProviderRegistry,
+    SolverRollbackError,
+    SolverSynchronizationError,
+)
 from .configuration_review import ConfigurationReviewRecord
 from .bootstrap import create_application, recover_application
 from .dynamic_control_cycle import DynamicControlCycleResult, DynamicControlCycleService
@@ -117,6 +134,21 @@ from .services.voltage_instrument_measurement_association_service import (
 
 __all__ = [
     "Application",
+    "SOLVER_PROVIDER_CONTRACT_VERSION",
+    "ElectricalExchange",
+    "ElectricalExchangeFrame",
+    "MultiPluginSolverOrchestrator",
+    "SolverAdvanceResult",
+    "SolverBackend",
+    "SolverCheckpoint",
+    "SolverCompositionCheckpoint",
+    "SolverPlugin",
+    "SolverProviderDescriptor",
+    "SolverProviderError",
+    "SolverProviderRegistrationError",
+    "SolverProviderRegistry",
+    "SolverRollbackError",
+    "SolverSynchronizationError",
     "InstrumentationWiringReadModel",
     "InstrumentationWiringService",
     "InstrumentationWiringServiceState",
