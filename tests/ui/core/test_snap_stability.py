@@ -23,7 +23,7 @@ def _system(monkeypatch, current, previous_live):
     monkeypatch.setattr(
         system,
         "_find_object_snap",
-        lambda _position, *, allow_item_hit=False: current,
+        lambda _position, *, allow_item_hit=False, tolerance=None: current,
     )
     monkeypatch.setattr(
         system,

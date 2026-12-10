@@ -208,8 +208,11 @@ class SLDCanvasProjection:
             if phase_domain_graph is not None else None
         )
         layer_by_id = {layer.layer_id: layer for layer in layers}
-        if not layer_by_id:
-            layer_by_id = {"default": SLDPresentationLayer("default", "Default")}
+        # The SLD document contract always includes a default presentation
+        # layer. Standalone projections may receive only the explicitly
+        # supplied custom layers, so retain those and synthesize the implicit
+        # default instead of treating a non-empty custom registry as complete.
+        layer_by_id.setdefault("default", SLDPresentationLayer("default", "Default"))
         nodes = tuple(self._project_node(node, self._require_layer(layer_by_id, node.layer_id)) for node in model.nodes)
         connections = tuple(self._project_connection(connection, self._require_layer(layer_by_id, connection.layer_id)) for connection in model.connections)
         physical_diagnostics: tuple[str, ...] = ()

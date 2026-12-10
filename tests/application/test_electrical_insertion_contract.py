@@ -173,8 +173,8 @@ def test_pt_cvt_primary_mapping_uses_exact_core_bus_attachment_and_phase_role():
     )
     from core.network.topology_endpoint_reference import TopologyEndpointReference
 
-    endpoint_a = EndpointReference.bus("BUS-1", "slot-A")
-    endpoint_b = EndpointReference.bus("BUS-2", "slot-B")
+    endpoint_a = EndpointReference.bus("BUS-1", "attachment-0")
+    endpoint_b = EndpointReference.bus("BUS-2", "attachment-1")
     graph = PhaseDomainConductorNetwork(
         project_id="PROJECT-1",
         activation_generation=1,
@@ -218,9 +218,9 @@ def test_pt_cvt_primary_mapping_rejects_wrong_bus_attachment_even_when_bus_has_p
     )
     from core.network.topology_endpoint_reference import TopologyEndpointReference
 
-    endpoint_a = EndpointReference.bus("BUS-1", "slot-A")
-    endpoint_b = EndpointReference.bus("BUS-2", "slot-B")
-    wrong_endpoint_b = EndpointReference.bus("BUS-2", "different-slot")
+    endpoint_a = EndpointReference.bus("BUS-1", "attachment-0")
+    endpoint_b = EndpointReference.bus("BUS-2", "attachment-1")
+    wrong_endpoint_b = EndpointReference.bus("BUS-2", "attachment-2")
     graph = PhaseDomainConductorNetwork(
         project_id="PROJECT-1",
         activation_generation=1,
@@ -549,7 +549,8 @@ def test_pt_cvt_shunt_service_preserves_original_wire_and_adds_two_primary_leads
             return _PhaseGraph()
 
         def get_by_identity(self, equipment_id):
-            assert self.equipment is not None
+            if self.equipment is None:
+                raise KeyError(equipment_id)
             assert self.equipment.id == equipment_id
             return self.equipment
 

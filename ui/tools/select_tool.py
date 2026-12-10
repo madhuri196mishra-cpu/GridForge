@@ -108,7 +108,7 @@ class SelectTool(ToolBase):
 
     def on_mouse_press(self, event: Any) -> bool:
         self._ensure_active()
-        if self._reconnect_end is not None:
+        if getattr(self, "_reconnect_end", None) is not None:
             return self._commit_draft_wire_reconnect(event)
         self._pressed_hit = self._event_presentation_hit(event)
         self._pressed_mutation_blocked = self._locked_layer_for_hit(self._pressed_hit)
@@ -214,7 +214,7 @@ class SelectTool(ToolBase):
 
     def on_mouse_move(self, event: Any) -> bool:
         self._ensure_active()
-        if self._reconnect_end is not None:
+        if getattr(self, "_reconnect_end", None) is not None:
             return self._update_draft_wire_reconnect_preview(event)
         if self._pressed_scene_position is None:
             return False
@@ -390,7 +390,7 @@ class SelectTool(ToolBase):
         key = self._event_key(event)
         if key == 16777216 or key in ("Escape", "escape"):  # Qt.Key_Escape
             return self.on_cancel()
-        if key in (82, "R", "r") and self._selected_draft_wire_hit is not None:
+        if key in (82, "R", "r") and getattr(self, "_selected_draft_wire_hit", None) is not None:
             locked = self._locked_layer_for_hit(self._selected_draft_wire_hit)
             if locked is not None:
                 self._report_locked_mutation(*locked)
@@ -399,11 +399,11 @@ class SelectTool(ToolBase):
             self._reconnect_end = None
             self._report_reconnect_status("Reconnect mode: press S to replace the source end or T to replace the target end; Escape cancels.")
             return True
-        if self._reconnect_armed and key in (83, "S", "s"):
+        if getattr(self, "_reconnect_armed", False) and key in (83, "S", "s"):
             self._reconnect_end = "source"
             self._report_reconnect_status("Reconnect source end: move to a valid electrical endpoint and click to commit.")
             return True
-        if self._reconnect_armed and key in (84, "T", "t"):
+        if getattr(self, "_reconnect_armed", False) and key in (84, "T", "t"):
             self._reconnect_end = "target"
             self._report_reconnect_status("Reconnect target end: move to a valid electrical endpoint and click to commit.")
             return True
@@ -416,10 +416,10 @@ class SelectTool(ToolBase):
             self._grab_axis = None
             self._clear_pointer_state()
             return True
-        if self._grab_mode and key in (88, "X", "x"):
+        if getattr(self, "_grab_mode", False) and key in (88, "X", "x"):
             self._grab_axis = "x"
             return True
-        if self._grab_mode and key in (89, "Y", "y"):
+        if getattr(self, "_grab_mode", False) and key in (89, "Y", "y"):
             self._grab_axis = "y"
             return True
         if key in (80, "P", "p"):  # Pick a transient shared pivot with the next canvas click.
@@ -525,7 +525,7 @@ class SelectTool(ToolBase):
 
     def _update_draft_wire_reconnect_preview(self, event: Any) -> bool:
         hit = self._selected_draft_wire_hit
-        if hit is None or self._reconnect_end is None:
+        if hit is None or getattr(self, "_reconnect_end", None) is None:
             return False
         snap_result = self._reconnect_snap(event)
         if snap_result is None:
@@ -1322,6 +1322,8 @@ class SelectTool(ToolBase):
         return None
 
     def _locked_layer_for_hit(self, hit: CanvasHitTarget) -> tuple[str, str] | None:
+        if not isinstance(hit, CanvasHitTarget):
+            return None
         if hit.kind == CanvasHitKind.TERMINAL and hit.terminal_kind == "terminal_block":
             item = self._terminal_block_annotation_item(hit.object_id)
             if item is not None and bool(getattr(item, "gridforge_layer_locked", False)):

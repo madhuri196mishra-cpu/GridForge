@@ -129,7 +129,16 @@ class BusItem(BaseItem):
         ):
             self._validate_point(value, "position")
             self.position_changed.emit(QPointF(value.x(), value.y()))
-        elif change == QGraphicsItem.GraphicsItemChange.ItemTransformHasChanged:
+        elif change in {
+            QGraphicsItem.GraphicsItemChange.ItemTransformHasChanged,
+            QGraphicsItem.GraphicsItemChange.ItemRotationHasChanged,
+            QGraphicsItem.GraphicsItemChange.ItemScaleHasChanged,
+            QGraphicsItem.GraphicsItemChange.ItemTransformOriginPointHasChanged,
+        }:
+            # Qt reports rotation, scale and transform-origin mutations with
+            # dedicated change enums; they do not necessarily emit the generic
+            # ItemTransformHasChanged notification. SnapSystem relies on this
+            # signal to rebuild scene-space Bus bounds and attachment anchors.
             self.geometry_changed.emit()
         return result
 

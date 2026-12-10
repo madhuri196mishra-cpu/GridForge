@@ -762,7 +762,7 @@ class WireTool(ToolBase):
             return ()
         start = self._start_position
         end = self._current_position
-        if self._failure_reason.startswith("No collision-free Simple Wire route:"):
+        if str(getattr(self, "_failure_reason", "")).startswith("No collision-free Simple Wire route:"):
             return ()
         points = self._route_points if self._route_valid and len(self._route_points) >= 2 else (start, end)
         # Keep both endpoint entries even when they coincide at wire start;
@@ -781,10 +781,11 @@ class WireTool(ToolBase):
         if layer is None or self._start_position is None or self._current_position is None:
             return
         points = self._preview_polyline()
-        reason = self._failure_reason or self._preview.validation_reason
+        failure_reason = str(getattr(self, "_failure_reason", ""))
+        reason = failure_reason or self._preview.validation_reason
         show_connection_preview = getattr(layer, "show_connection_preview", None)
         if callable(show_connection_preview):
-            failure_text = self._failure_reason.lower()
+            failure_text = failure_reason.lower()
             if "ambiguous" in failure_text or "multiple terminals" in failure_text:
                 state = "ambiguous"
             elif self._preview.target_endpoint is None:

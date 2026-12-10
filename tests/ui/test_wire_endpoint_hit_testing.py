@@ -148,7 +148,7 @@ def test_nearest_bus_attachment_wins_over_overlapping_breaker_shape(monkeypatch)
     assert result.attachment_id == "attachment-0"
 
 
-def test_bus_attachment_midpoint_uses_stable_declared_order(monkeypatch):
+def test_bus_attachment_midpoint_rejects_ambiguous_endpoint_identity(monkeypatch):
     scene = _Scene()
     bus = _BusCandidate(
         "BUS-001",
@@ -163,5 +163,4 @@ def test_bus_attachment_midpoint_uses_stable_declared_order(monkeypatch):
 
     result = system.snap(QPointF(50, 0), allow_grid=False, allow_object=True, intent=SnapIntent.WIRE_START)
 
-    assert result.snap_type is SnapType.OBJECT
-    assert result.attachment_id == "attachment-0"
+    assert result.snap_type is SnapType.NONE

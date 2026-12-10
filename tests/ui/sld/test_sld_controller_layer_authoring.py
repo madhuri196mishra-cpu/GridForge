@@ -247,7 +247,7 @@ def test_delete_selection_fails_closed_for_unsupported_core_equipment_type():
         SLDNode("unsupported-node", equipment_id="line-1")
     )
     controller._application.read_network = lambda: SimpleNamespace(
-        elements=(SimpleNamespace(object_id="line-1", element_type="LINE"),),
+        elements=(SimpleNamespace(object_id="line-1", element_type="UNSUPPORTED_EQUIPMENT"),),
         simple_wires=(),
     )
 

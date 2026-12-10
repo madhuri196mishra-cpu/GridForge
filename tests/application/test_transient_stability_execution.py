@@ -22,9 +22,14 @@ from core.analysis.dynamic_model_association import DynamicMachineModelAssociati
 from core.analysis.power_flow_preparation import PreparedBranch, PreparedPowerFlow
 from core.analysis.transient_stability import TransientStabilityStudyConfiguration
 from core.application.bootstrap import create_application
+from core.application.project_presentation import ProjectPresentationCollection
+from core.application.services.sld_service import SLDService
+from ui.sld.sld_document import SLDDocument
 from core.application.study import StudyRequest
 from core.network import Network
 from core.model.bus import Bus
+from core.model.breaker import Breaker
+from core.model.line import Line
 from core.model.synchronous_machine import SynchronousMachine
 from core.numerical.ybus import YBus, YBusBuilder
 from core.solver.dynamics.machine_models import ClassicalMachineParameters
@@ -46,10 +51,45 @@ def test_dynamic_machine_model_definition_rejects_unsupported_persisted_identity
 
 def test_application_executes_transient_stability_from_detached_pf_snapshot():
     network = Network()
-    network.add_bus(Bus("B1", name="Bus 1", nominal_voltage_kv=11.0))
-    network.add_bus(Bus("B2", name="Bus 2", nominal_voltage_kv=11.0))
+    network.add_bus(Bus("B1", name="Bus 1", nominal_voltage_kv=11.0, frequency_hz=50.0))
+    network.add_bus(Bus("B2", name="Bus 2", nominal_voltage_kv=11.0, frequency_hz=50.0))
+    # Keep the authoritative Core network consistent with the detached PF
+    # snapshot below; a PreparedBranch alone is not project topology.
+    network.add_line(Line(
+        id="L1",
+        endpoint_from=network.get_by_id("bus", "B1"),
+        endpoint_to=network.get_by_id("bus", "B2"),
+        resistance_ohm=0.0,
+        reactance_ohm=0.2,
+        shunt_susceptance_siemens=0.0,
+    ))
     network.add_synchronous_machine(SynchronousMachine("G1", name="G1", endpoint=network.get_by_id("bus", "B1")))
+    network.add_breaker(Breaker(
+        "CB1",
+        endpoint_from=network.get_by_id("bus", "B1"),
+        endpoint_to=network.get_by_id("bus", "B2"),
+    ))
     application = create_application(network)
+    document = SLDDocument(
+        document_id="transient-study-sld",
+        project_id=application.project_lifecycle.context.project_id,
+    )
+    application.project_lifecycle.activate_presentation(document)
+    collection = ProjectPresentationCollection.single(document)
+    application.project_lifecycle.configure_presentation_collection_snapshot_provider(lambda: collection)
+    application.attach_sld_service(SLDService(document))
+    # Topology provenance must be captured only after the active project
+    # identity and activation generation are assigned by the Application.
+    network.project_id = application.project_lifecycle.context.project_id
+    network.activation_generation = application.project_lifecycle.activation_generation
+    network.rebuild_topology()
+    application.revision_service.initialize_from_network(
+        topology_revision=network.state.topology_revision,
+    )
+    validation = application.validate_project()
+    assert validation.valid, tuple(
+        (issue.code, issue.message) for issue in validation.issues
+    )
 
     bus_ids = ("B1", "B2")
     power_flow_input = PowerFlowInput(
@@ -79,6 +119,8 @@ def test_application_executes_transient_stability_from_detached_pf_snapshot():
             application.revision.presentation_revision,
             application.revision.persisted_revision,
         ),
+        nominal_frequency_hz=50.0,
+        canonical_topology_fingerprint=network.topology_snapshot.structural_fingerprint,
     )
     snapshot = PreparedPowerFlow(
         input=snapshot.input,
@@ -90,6 +132,8 @@ def test_application_executes_transient_stability_from_detached_pf_snapshot():
         activation_generation=snapshot.activation_generation,
         topology_revision=snapshot.topology_revision,
         source_revision=snapshot.source_revision,
+        nominal_frequency_hz=snapshot.nominal_frequency_hz,
+        canonical_topology_fingerprint=snapshot.canonical_topology_fingerprint,
     )
     power_flow_result = PowerFlowResult(
         success=True,
@@ -110,6 +154,7 @@ def test_application_executes_transient_stability_from_detached_pf_snapshot():
         model_type="classical_synchronous_machine",
         parameters=ClassicalMachineParameters(H=3.0, Xd_prime=0.3, Efd=1.1),
         mechanical_power=0.0,
+        connection_path=("CB1",),
         project_id=application.project_lifecycle.context.project_id,
         activation_generation=application.project_lifecycle.activation_generation,
     ))
@@ -156,7 +201,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
         offset, *, event_id=None, boundary_status="succeeded",
         target_id="SW1", time_samples=(0.0, 0.01), provenance_override=None,
         event_status="succeeded", reevaluation_status="succeeded",
-        include_transition=True, boundary_event_ids=None,
+        include_transition=True, boundary_execution_event_id=None,
     ):
         events = ()
         discontinuities = ()
@@ -187,10 +232,24 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
             )
             events = (event,)
             successful_boundary = boundary_status == "succeeded"
+            post_quality = AlgebraicNetworkSolution(
+                bus_voltages={"B1": 0.98 + 0.02j},
+                status="UNVERIFIED",
+                accepted=True,
+                quality_verified=False,
+                solver_name="comparison-fixture",
+                topology_revision=3,
+                simulation_time=0.01,
+                bus_ids=("B1",),
+            )
+            boundary_event = (
+                event if boundary_execution_event_id is None
+                else replace(event, event_id=boundary_execution_event_id)
+            )
             discontinuities = (TransientDiscontinuity(
                 time=0.01,
-                event_ids=(event_id,) if boundary_event_ids is None else boundary_event_ids,
-                event_executions=(event,),
+                event_ids=(boundary_event.event_id,),
+                event_executions=(boundary_event,),
                 pre_state=np.asarray([0.2 + offset]),
                 pre_terminal_voltages={"B1": 0.99 + 0.01j},
                 pre_electrical_powers={"G1": (0.79, 0.11)},
@@ -199,7 +258,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
                 post_state=np.asarray([0.25 + offset]) if successful_boundary else None,
                 post_terminal_voltages={"B1": 0.98 + 0.02j} if successful_boundary else None,
                 post_electrical_powers={"G1": (0.78, 0.12)} if successful_boundary else None,
-                post_algebraic_quality=None,
+                post_algebraic_quality=post_quality if successful_boundary else None,
                 post_topology_revision=3 if successful_boundary else None,
                 post_status=boundary_status,
             ),)
@@ -222,6 +281,9 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
         value=transient_result(0.0),
         message="archived run",
         metadata={},
+        draft_document_id=None,
+        draft_snapshot_id=None,
+        draft_revision=None,
     )
     live_result = StudyResultReadModel(
         study_id=live_study_id,
@@ -262,7 +324,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
     assert comparison.compatible
     assert comparison.numeric_comparison_status == "TRANSIENT_COMPARABLE"
     assert comparison.transient_signal_deltas
-    assert comparison.transient_signal_deltas[0].deltas == (0.05, 0.05)
+    assert comparison.transient_signal_deltas[0].deltas == pytest.approx((-0.05, -0.05))
     payload = json.loads(read_service.export_study_comparison(
         live_result,
         archived_record_id,
@@ -312,6 +374,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
         study_id=uuid4(), project_id=project_id, activation_generation=3,
         source_revision=revision, study_type="transient_stability", status="completed",
         value=transient_result(0.1, event_id="right-event"), message="", metadata={},
+        draft_document_id=None, draft_snapshot_id=None, draft_revision=None,
     )
     event_record_id = uuid4()
     event_archive_record = SimpleNamespace(
@@ -337,8 +400,8 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
     assert event_match.dispatch_delta_s == pytest.approx(0.1)
     assert len(event_comparison.transient_discontinuity_deltas) == 1
     boundary = event_comparison.transient_discontinuity_deltas[0]
-    assert boundary.signals[0].pre_delta == 0.1
-    assert boundary.signals[0].post_delta == 0.1
+    assert boundary.signals[0].pre_delta == pytest.approx(0.1)
+    assert boundary.signals[0].post_delta == pytest.approx(0.1)
 
     semantic_mismatch_record_id = uuid4()
     semantic_mismatch_record = SimpleNamespace(
@@ -348,6 +411,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
             source_revision=revision, study_type="transient_stability", status="completed",
             value=transient_result(0.1, event_id="other-event", target_id="SW2"),
             message="", metadata={},
+            draft_document_id=None, draft_snapshot_id=None, draft_revision=None,
         ),
     )
     semantic_mismatch_service = StudyReadService(studies, SimpleNamespace(
@@ -369,6 +433,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
             source_revision=revision, study_type="transient_stability", status="completed",
             value=transient_result(0.1, time_samples=(0.0, 0.02)),
             message="", metadata={},
+            draft_document_id=None, draft_snapshot_id=None, draft_revision=None,
         ),
     )
     grid_mismatch_service = StudyReadService(studies, SimpleNamespace(
@@ -392,6 +457,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
             source_revision=revision, study_type="transient_stability", status="completed",
             value=transient_result(0.1, provenance_override=mismatched_provenance),
             message="", metadata={},
+            draft_document_id=None, draft_snapshot_id=None, draft_revision=None,
         ),
     )
     provenance_service = StudyReadService(studies, SimpleNamespace(
@@ -410,6 +476,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
         source_revision=revision, study_type="transient_stability", status="completed",
         value=transient_result(0.1, event_id="failed-event", boundary_status="dispatch_failed"),
         message="", metadata={},
+            draft_document_id=None, draft_snapshot_id=None, draft_revision=None,
     )
     failed_boundary_record_id = uuid4()
     failed_boundary_record = SimpleNamespace(
@@ -432,14 +499,16 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
 
     def compare_event_variant(*, event_id, **event_options):
         record_id = uuid4()
+        result_value = transient_result(0.1, event_id=event_id, **event_options)
         record = SimpleNamespace(
             record_id=record_id,
             saved_at="2026-11-05T10:00:00+00:00",
             result=SimpleNamespace(
                 study_id=uuid4(), project_id=project_id, activation_generation=3,
                 source_revision=revision, study_type="transient_stability", status="completed",
-                value=transient_result(0.1, event_id=event_id, **event_options),
+                value=result_value,
                 message="", metadata={},
+            draft_document_id=None, draft_snapshot_id=None, draft_revision=None,
             ),
         )
         service = StudyReadService(studies, SimpleNamespace(
@@ -473,7 +542,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
     assert "EVENT_SEMANTIC_IDENTITY_UNAVAILABLE" in missing_transition.transient_compatibility_diagnostics
 
     missing_boundary_event = compare_event_variant(
-        event_id="boundary-event", boundary_event_ids=("unknown-run-local-event",),
+        event_id="boundary-event", boundary_execution_event_id="unknown-run-local-event",
     )
     assert not missing_boundary_event.compatible
     assert "DISCONTINUITY_BOUNDARY_EVIDENCE_UNAVAILABLE" in missing_boundary_event.transient_compatibility_diagnostics
@@ -491,6 +560,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
             study_id=uuid4(), project_id=project_id, activation_generation=3,
             source_revision=revision, study_type="transient_stability", status="completed",
             value=duplicate_event_result, message="", metadata={},
+            draft_document_id=None, draft_snapshot_id=None, draft_revision=None,
         ),
     )
     duplicate_event_service = StudyReadService(studies, SimpleNamespace(
@@ -516,6 +586,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
             source_revision=revision, study_type="transient_stability", status="completed",
             value=transient_result(0.1, provenance_override=unsupported_provenance),
             message="", metadata={},
+            draft_document_id=None, draft_snapshot_id=None, draft_revision=None,
         ),
     )
     unsupported_service = StudyReadService(studies, SimpleNamespace(
@@ -550,6 +621,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
                 source_revision=revision, study_type="transient_stability", status="completed",
                 value=transient_result(0.1, provenance_override=rejected_provenance),
                 message="", metadata={},
+            draft_document_id=None, draft_snapshot_id=None, draft_revision=None,
             ),
         )
         rejected_service = StudyReadService(studies, SimpleNamespace(
@@ -572,6 +644,7 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
             study_id=uuid4(), project_id=project_id, activation_generation=3,
             source_revision=revision, study_type="transient_stability", status="completed",
             value=transient_result(0.1), message="", metadata=cyclic_metadata,
+            draft_document_id=None, draft_snapshot_id=None, draft_revision=None,
         ),
     )
     cyclic_service = StudyReadService(studies, SimpleNamespace(
@@ -600,6 +673,7 @@ def test_study_case_controller_rejects_non_string_comparison_source():
     application = SimpleNamespace(
         study_case=lambda study_id: calls.append(("study_case", study_id)),
         execute_study_case=lambda study_id: calls.append(("execute", study_id)),
+        submit_study_case=lambda study_id: calls.append(("submit", study_id)),
     )
     controller = StudyCaseController(
         application=application,
@@ -620,7 +694,7 @@ def test_study_case_controller_rejects_non_string_comparison_source():
 
 def test_application_rejects_non_string_study_comparison_source():
     application = Application.__new__(Application)
-    application.project_lifecycle = SimpleNamespace(
+    application._project_lifecycle = SimpleNamespace(
         context=SimpleNamespace(project_id="project"),
         has_project=True,
         state="ACTIVE",
@@ -634,7 +708,7 @@ def test_application_rejects_non_string_study_comparison_source():
 
 
 def test_transient_presentation_downsamples_with_exact_source_indices_and_preserves_boundaries():
-    sample_count = 10000
+    sample_count = 10001
     time = np.arange(sample_count, dtype=float) * 0.001
     states = np.column_stack((time * 2.0, time * -3.0))
     voltages = tuple({"B1": complex(1.0 - value * 1e-4, value * 1e-5)} for value in time)

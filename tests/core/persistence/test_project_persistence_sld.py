@@ -461,3 +461,38 @@ def test_project_package_round_trip_preserves_phase_domain_graph_and_provenance(
     restored_segment = loaded.network.phase_domain_connections[0]
     assert restored_segment.source_reference == segment.source_reference
     assert restored_segment.impedance_ohm == segment.impedance_ohm
+
+
+def test_draft_equipment_rotation_survives_project_package_save_and_reopen(tmp_path):
+    from core.application.draft.network import DraftEquipment, DraftNetwork
+
+    service = ProjectPersistenceService()
+    context = ProjectContext("PROJECT-001", "Draft Rotation Persistence", None)
+    draft_network = DraftNetwork.empty("PROJECT-001", 1)
+    draft_network.add_equipment(DraftEquipment(
+        draft_id="draft-breaker-rotation-1",
+        equipment_type="breaker",
+        display_name="Draft Breaker",
+        terminal_contract=("line", "load"),
+        engineering_data={"rated_current_a": 1000.0},
+        placement=(120.0, 80.0),
+        presentation={"rotation": 270.0, "symbol_id": "breaker"},
+        command_type="model.create_breaker",
+        id_field="breaker_id",
+    ))
+    path = tmp_path / "draft-rotation.gridforge"
+
+    service.save(
+        context,
+        _network(),
+        _sld().to_dict(),
+        path,
+        draft_network=draft_network,
+    )
+    loaded = service.load(path)
+
+    assert loaded.draft_network is not None
+    restored = loaded.draft_network.require_equipment("draft-breaker-rotation-1")
+    assert restored.presentation["rotation"] == 270.0
+    assert restored.presentation["symbol_id"] == "breaker"
+    assert restored.placement == (120.0, 80.0)

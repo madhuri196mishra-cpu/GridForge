@@ -149,7 +149,11 @@ class Terminal:
         "battery": (SINGLE_ROLE,),
         "grid": (SINGLE_ROLE,),
         "current_transformer": (CT_PRIMARY_1_ROLE, CT_PRIMARY_2_ROLE, CT_SECONDARY_1_ROLE, CT_SECONDARY_2_ROLE),
+        # EquipmentType uses the concrete Core TYPE values "ct" and "pt".
+        # Retain the long-form aliases while accepting those canonical keys.
+        "ct": (CT_PRIMARY_1_ROLE, CT_PRIMARY_2_ROLE, CT_SECONDARY_1_ROLE, CT_SECONDARY_2_ROLE),
         "potential_transformer": (PT_PRIMARY_A_ROLE, PT_PRIMARY_B_ROLE, PT_SECONDARY_A_ROLE, PT_SECONDARY_B_ROLE),
+        "pt": (PT_PRIMARY_A_ROLE, PT_PRIMARY_B_ROLE, PT_SECONDARY_A_ROLE, PT_SECONDARY_B_ROLE),
         "cvt": (CVT_PRIMARY_1_ROLE, CVT_PRIMARY_2_ROLE, CVT_SECONDARY_1_ROLE, CVT_SECONDARY_2_ROLE),
         "rtd": ("A", "B", "B1", "B2", "A1", "A2"),
         "thermocouple": ("POSITIVE", "NEGATIVE"),

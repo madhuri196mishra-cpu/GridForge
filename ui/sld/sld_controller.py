@@ -399,6 +399,20 @@ class SLDController:
         existing = {block.block_id: block for block in document.annotation_blocks}
         proposed: list[dict[str, Any]] = []
         proposed_ids: set[str] = set()
+        # Do not silently redirect authoring when the engineer's selected
+        # layer has become locked/hidden. Recovery is appropriate for stale
+        # or deleted layer IDs, not for an explicitly selected non-authorable
+        # layer whose contents must remain protected.
+        selected_layer_id = self._active_layer_by_document.get(document.document_id)
+        selected_layer = next(
+            (layer for layer in document.layers if layer.layer_id == selected_layer_id),
+            None,
+        )
+        if selected_layer is not None and (selected_layer.locked or not selected_layer.visible):
+            raise ValueError(
+                f"Cannot author annotation content on SLD layer {selected_layer.layer_id!r}: "
+                "the selected layer is locked or hidden."
+            )
         active_layer_id = self.active_layer_id
         layers = {layer.layer_id: layer for layer in document.layers}
         for value in annotation_blocks:
@@ -408,6 +422,14 @@ class SLDController:
                 payload = dict(value)
             else:
                 raise TypeError("Each annotation block must be a mapping or SLDAnnotationBlock.")
+            # Accept the compact authoring payload emitted by the annotation
+            # editor. SLDAnnotationBlock.from_dict validates the canonical
+            # persisted shape, so materialize its documented presentation
+            # defaults here rather than rejecting otherwise valid new blocks.
+            payload.setdefault("visible", True)
+            payload.setdefault("offset_x", 70.0)
+            payload.setdefault("offset_y", -20.0)
+            payload.setdefault("quadrant", "custom")
             block_id = payload.get("block_id")
             if not isinstance(block_id, str) or not block_id.strip():
                 raise ValueError("Annotation block requires a non-empty block_id.")

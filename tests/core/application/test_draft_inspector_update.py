@@ -125,3 +125,29 @@ def test_draft_engineering_update_rejects_wrong_identity_scope():
         assert "draft projection identity" in str(exc)
     else:
         raise AssertionError("Expected draft identity scope validation to fail")
+
+
+def test_draft_presentation_rotation_update_is_undoable_and_redoable():
+    application = _application_with_transformer_draft()
+    document_id = application.presentation.document_id
+
+    result = application.execute(UpdateDraftEquipmentCommand(
+        draft_id="transformer-draft-1",
+        changes={"presentation": {"rotation": 90.0, "symbol_id": "transformer"}},
+        document_id=document_id,
+    ))
+    assert result.success
+    assert application.draft_network.require_equipment(
+        "transformer-draft-1"
+    ).presentation["rotation"] == 90.0
+
+    undone = application.undo()
+    assert undone is not None and undone.success
+    restored = application.draft_network.require_equipment("transformer-draft-1")
+    assert "rotation" not in restored.presentation
+
+    redone = application.redo()
+    assert redone is not None and redone.success
+    assert application.draft_network.require_equipment(
+        "transformer-draft-1"
+    ).presentation["rotation"] == 90.0

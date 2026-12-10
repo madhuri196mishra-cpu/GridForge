@@ -106,7 +106,7 @@ def test_snap_bus_attachment_resolves_only_the_explicit_bus(qapp):
         attachment_count=3,
     )
     nearby = BusItem(
-        "BUS-002", position=QPointF(0.0, 8.0),
+        "BUS-002", position=QPointF(0.0, 80.0),
         start=QPointF(-50.0, 0.0), end=QPointF(50.0, 0.0),
         attachment_count=3,
     )

@@ -1,3 +1,36 @@
+GridForge V2 — SLD locked-layer annotation authoring guard
+Date: 2026-12-10
+Correction:
+- Reject annotation authoring when the document's explicitly selected
+  layer is now locked or hidden; do not silently redirect the engineer's
+  edit to another unlocked layer.
+- Retain fallback recovery for stale/deleted transient layer selections.
+- Corrected the unsupported-equipment deletion regression fixture:
+  LINE already has a canonical typed deletion command, so the test now
+  uses an actually unsupported equipment type.
+Verification:
+- Controller and regression updates committed to authoritative main.
+- Targeted SLD layer-authoring workflow pending.
+- No issue closed.
+
+======================================================================
+
+GridForge V2 — SLD annotation authoring payload defaults
+Date: 2026-12-10
+Correction:
+- Normalize compact annotation-editor mappings with the documented
+  visibility and offset defaults before canonical SLDAnnotationBlock
+  validation.
+- Preserve explicit caller-supplied values and existing-block layer
+  inheritance; locked-layer edits remain rejected.
+- Keeps canonical annotation serialization strict while allowing the
+  Application authoring boundary to accept the editor's partial payload.
+Verification:
+- Source correction committed to authoritative main.
+- Targeted SLD layer-authoring regression workflow pending; no issue closed.
+
+======================================================================
+
 GridForge V2 — PT/CVT explicit Bus attachment snapping
 Date: 2026-12-08
 Issue: #1384
@@ -14998,3 +15031,294 @@ Verification boundary:
   former generic ValueError expectation to the precise structured exception;
   the rejection and draft-retention behavior remain asserted.
 - Follow-up test commit: 8bb6120d068d1296de0b296bf3020ae7a25798b8.
+
+
+======================================================================
+GridForge V2 — Post-placement DraftNetwork rotation acceptance coverage
+Date: 2026-12-10
+Issue: #1484
+
+- Added Application update-command undo/redo regression for DraftEquipment
+  presentation rotation; no direct QGraphicsItem mutation is used.
+- Added full .gridforge package save/reopen coverage preserving the draft
+  equipment's rotation, symbol presentation metadata and placement.
+- Added DraftSLDProjection + DraftPresentationFactory coverage proving the
+  persisted rotation drives the realized symbol and the same transformed
+  terminal anchor positions used by snap_points().
+- Existing GraphicsView implementation provides single-draft clockwise/
+  counter-clockwise actions, contextual strip and context-menu affordances,
+  status feedback, mixed-selection rejection and 0/90/180/270° tests.
+
+Verification:
+- Test source added only; tests, Qt runtime, GUI, connection edit after rotate
+  and CI were not run. Issue #1484 remains open until runtime acceptance.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Detached transient-study regression fixture reconciliation
+Date: 2026-12-10
+Source: selectively reconciled test changes from PR #1682; no branch merge
+
+- Updated transient network-coupling fixtures to provide the required explicit
+  switch registry, switch availability, machine connection path and rotor
+  disconnection policy. Assertions now inspect the accepted algebraic solution
+  contract rather than treating the solver return as a raw voltage mapping.
+- Updated transient event fixtures with canonical switch identities and
+  machine paths. Assertions preserve monotonic topology revision after
+  fault-clear and verify the pre-event switch state in transition records.
+- Updated Application transient-study fixture to construct matching canonical
+  Core Line/Breaker topology, active SLD project identity and validated
+  provenance before submitting the detached Power Flow snapshot.
+- Updated study comparison fixtures for current result/read-model fields,
+  discontinuity boundary evidence, numeric tolerance, controller submission
+  contract and private lifecycle ownership.
+- Updated transient presentation bounds fixture so invalid trajectory indices
+  are not misreported as display-sample-limit failures.
+
+Verification boundary:
+- Three test files were reconciled hunk-by-hunk against current main; no
+  production transient solver or event validation was weakened.
+- Commits: fd7e3045a362079d3833549b3e358624f7797dd3,
+  93bd5c863caec690ffb7987e7eecce19fddbf36a,
+  cca1284b3d3a548a34a709f55df96965df33e0ad.
+- Targeted workflow verification is pending. No issue is closed by this entry.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Canonical CVT EquipmentType identity alias
+Date: 2026-12-10
+
+Defect:
+- The endpoint EquipmentType enum generated its member name from the concrete
+  Python class name. CVT is publicly exported as an alias of
+  CapacitiveVoltageTransformer, so the enum exposed only
+  CAPACITIVEVOLTAGETRANSFORMER even though Application/Core consumers and
+  voltage-secondary pairing tests use EquipmentType.CVT.
+- This caused collection-time failure in
+  tests/core/measurement/test_voltage_secondary_pair_provisioning.py and
+  would break canonical PT/CVT secondary endpoint identity paths.
+
+Correction:
+- Added CVT as an enum alias of the concrete class-name member, preserving the
+  same canonical value ('cvt') and Terminal role contract. No second equipment
+  type value or alternate identity registry is introduced.
+- Added regression coverage asserting both the canonical value and enum alias
+  identity.
+
+Commits:
+- dfea7651f64a911f6dd55a56829ba4913719165c
+- 6042d6c79deeda42b787c83fbfb0372c2211db9d
+
+Verification: targeted and full-suite workflow verification pending. No issue
+is closed by this entry.
+======================================================================
+
+
+======================================================================
+GridForge V2 — SLD route geometry validation and canonicalization
+Date: 2026-12-10
+Source: selective compatible correction identified during PR #1528 audit
+
+Defect:
+- SLDRoute validated routing mode and coordinate finiteness, but an
+  orthogonal route could still persist diagonal intermediate segments.
+- Redundant forward-collinear bends were retained, producing unnecessary
+  route vertices and unstable route-edit geometry.
+
+Correction:
+- Orthogonal routes now reject diagonal intermediate segments at the
+  renderer-neutral SLD model boundary.
+- Forward-collinear intermediate bends are canonicalized away using a
+  scale-aware cross-product tolerance. Collinear reversals are retained so
+  engineer-authored detours are not silently changed.
+- Added tests for orthogonal validation, valid axis-aligned routes, redundant
+  bend removal across all routing modes, and reversal preservation.
+- Scope remains UI presentation geometry; no electrical endpoint or Core
+  connectivity semantics were changed.
+
+Commits:
+- 874f17079e2cccc3a7b701a6e5b55d2df2d1ac35
+- c04feabb45569e0287f3d8790acb87e335340bac
+- Register update follows.
+
+Verification: targeted route geometry tests and application workflow pending.
+No issue is closed by this entry.
+======================================================================
+
+
+======================================================================
+GridForge V2 — SLD wire preview and reconnect guard corrections
+Date: 2026-12-10
+
+Verification findings:
+- The latest startup workflow collected the full test suite but reported
+  161 failures, 1,861 passed and 32 skipped. The failures span multiple
+  pre-existing/integration areas; both CVT workflow attempts have the same
+  broad failure set. DraftNetwork commit-boundary jobs passed.
+- One SLD wire-preview regression was isolated: a partially initialized
+  WireTool preview path directly dereferenced _failure_reason even though
+  preview geometry itself was otherwise populated. Preview rendering now
+  treats this diagnostic field as optional at that boundary.
+- Draft-wire reconnect shortcut handling could call layer-lock lookup on an
+  invalid selection sentinel. The lookup now fails closed for non-canonical
+  CanvasHitTarget values. Group-axis shortcut checks tolerate absent transient
+  state in isolated tool invocations.
+
+Commits:
+- c68963d27cb18fd786e1ec432b3a9fd3bed7ea29
+- 90ad6422f06978f117bf67e104d908a4beb12c8c
+- eca17104876165a0594096576d03826f4489c721
+
+Verification: targeted and full-suite reruns pending. No issue is closed.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Route persistence compatibility correction
+Date: 2026-12-10
+
+Correction to the earlier route geometry entry:
+- Full startup workflow exposed that validating all persisted orthogonal
+  SLDRoute points rejects an existing engineer-owned route during
+  DraftNetwork commit. Existing persisted routes may contain legacy or
+  manually authored geometry and must remain loadable/committable.
+- Removed the strict diagonal-segment rejection and route-point
+  canonicalization from the persistence model. Removed the regression test
+  that asserted those incompatible persistence constraints.
+- The earlier claim that route geometry validation was complete is withdrawn.
+  New route geometry must be validated at the interactive authoring boundary,
+  without invalidating existing persisted engineer-owned geometry.
+
+Commits:
+- 26708d5674edae37f9127dbacf8be2b964bd88ad (restore persisted route compatibility)
+- 819a0797cc820b3cb4fce20f528e21eb64c093b6 (remove incompatible model test)
+
+Verification: commit-boundary rerun pending. No issue is closed.
+======================================================================
+
+
+2026-12-10 — SLD SelectTool reconnect partial-state guard
+- Corrected `on_mouse_press` and `on_mouse_move` to treat an absent `_reconnect_end` as inactive reconnect state. This preserves normal multi-selection dragging for partially initialized SelectTool instances and avoids an AttributeError.
+- Targeted verification: pending; full startup workflow 48483541222 reported 156 failed, 1,866 passed, 32 skipped across the broad suite. DraftNetwork commit-boundary job passed (26 tests).
+- Commit: 023240e42b41d6306165c0555e67ffecf7bff3e1.
+
+======================================================================
+GridForge V2 — SLD reconnect and branch-replacement contract test corrections
+Date: 2026-12-10
+
+Verification findings from startup workflow 48483541222:
+- SelectTool's reconnect shortcut path still read optional reconnect state
+  directly in isolated/partially initialized instances. The handler now
+  treats an absent reconnect-armed flag or selected endpoint as inactive.
+- BranchReplacementTool compares the renderer's endpoint descriptor schema
+  (kind + equipment/bus identity + terminal/attachment identity) against the
+  canonical DraftEndpointReference. Its regression fixtures incorrectly
+  supplied DraftEndpointReference.to_dict() directly as if it were the SLD
+  renderer schema. Updated tests to model the actual rendered contract,
+  including stale, reversed, and exact endpoint cases.
+
+Commits:
+- 82ef473d3cac22065f814d9ebea0cabb5cc65891
+- 1725a50b56d7e2c98dfa597c7cf87971d35eaa9e
+
+Verification: targeted workflow rerun pending. Full startup workflow 48483541222
+reported 156 failed, 1,866 passed and 32 skipped; failures span multiple
+independent subsystems. No issue is closed by this entry.
+======================================================================
+
+======================================================================
+GridForge V2 — Branch replacement hit-test lifecycle fixture
+Date: 2026-12-10
+
+Verification finding:
+- Startup run 48484297090 passed the DraftNetwork commit-boundary job
+  (26 tests) but failed startup (153 failed, 1,869 passed, 32 skipped).
+- The SLD branch-replacement hit-test unit test called the geometric
+  resolver before BranchReplacementTool.begin() captured the active document,
+  DraftNetwork snapshot/revision, and selected connection identity.
+- The production resolver correctly fails closed unless the hit belongs to
+  the connection captured for the active replacement session. The test now
+  starts that session with a complete Line engineering configuration before
+  asserting draft identity resolution. No production guard was weakened.
+
+Commit:
+- 87e429b71da74f7074fa57e53571de621dc0ee6b
+
+Verification: targeted rerun pending. No issue is closed by this entry.
+======================================================================
+
+
+[2026-12-10] CT/PT canonical endpoint role-contract correction
+- File: core/model/terminal.py
+- Defect: EndpointReference validates terminal roles using EquipmentType.value, which is derived from concrete Core TYPE values. CurrentTransformer and PT resolve to "ct" and "pt", while ROLE_CONTRACT_BY_TYPE only exposed the long-form keys "current_transformer" and "potential_transformer". Valid canonical CT (P1/P2/S1/S2) and PT (primary_a/primary_b/secondary_a/secondary_b) references were therefore rejected before endpoint resolution, causing widespread measurement, protection, and instrumentation failures.
+- Correction: Added "ct" and "pt" entries to the immutable terminal-role contract while retaining the long-form aliases. No terminal vocabulary was renamed and no validation was weakened.
+- Commit: 6c592f3b8e671d233ad0b810b17f52489087b970
+- Verification: Pending targeted CT/PT endpoint, measurement-association, and startup regression rerun. Do not mark associated issues closed until verification is complete.
+
+
+[2026-12-10] PT/CVT insertion regression fixtures aligned with canonical Bus attachment identity
+- File: tests/application/test_electrical_insertion_contract.py
+- Defect in regression fixtures: two PT/CVT primary-mapping tests used legacy presentation-like values ("slot-A", "slot-B", "different-slot") as Core Bus attachment identities. Core EndpointReference and TopologyEndpointReference require canonical non-negative "attachment-N" identities; the test data never represented a valid Core endpoint and failed before exercising the intended exact-attachment behavior.
+- Correction: Replaced the fixture values with distinct canonical attachment identities while preserving the wrong-attachment rejection case. Corrected the shunt-service test Network stub to raise KeyError for an absent equipment identity during the pre-creation lookup, then return the created equipment after the creation command. This matches the production Network lookup contract; no production validation was relaxed.
+- Commit: 0867a63115d978f3693b6e27168d1d6f194b4250
+- Verification: Pending targeted rerun of tests/application/test_electrical_insertion_contract.py. No issue closure claimed.
+
+======================================================================
+
+GridForge V2 — Bus snap-index refresh for Qt transform changes
+Date: 2026-12-10
+
+Correction:
+- BusItem now emits geometry_changed for Qt rotation, scale and transform-
+  origin changes in addition to generic transform changes.
+- SnapSystem already subscribes to geometry_changed and rebuilds the Bus
+  spatial-index bounds and scene-space attachment anchors. This closes the
+  stale-index path where set_orientation() changed rendered attachment
+  positions without notifying the snap index.
+- No electrical endpoint identity, attachment ordering, tolerance or Core
+  topology rules were changed.
+
+Verification:
+- Existing regression test
+  tests/ui/core/test_spatial_index_2d.py::test_snap_system_refreshes_bus_index_after_rotation
+  covers rotation and stale-anchor rejection. Targeted workflow verification
+  is pending; no full-suite or GUI acceptance is claimed.
+
+======================================================================
+
+GridForge V2 — SLD snapping regression contract reconciliation
+Date: 2026-12-10
+
+- Updated the snap-stability test double to accept the current optional
+  object-candidate tolerance keyword; production tolerance enforcement is
+  unchanged.
+- Moved the second Bus in the explicit-Bus isolation test outside the
+  endpoint tolerance, so the assertion tests cross-Bus isolation rather
+  than expecting a valid nearby attachment to be rejected.
+- Updated the wire endpoint midpoint test to require fail-closed behavior
+  when two distinct Bus attachments are equidistant. Stable registration
+  order is not electrical endpoint identity and must not resolve ambiguity.
+- These are test-contract corrections; they do not weaken snapping,
+  topology or endpoint validation.
+- Targeted verification pending.
+
+
+======================================================================
+
+GridForge V2 — RK4 intermediate-stage algebraic network regression
+Date: 2026-12-10
+
+- Added focused DAE regressions proving that the network callback receives
+  each RK4 stage's own state and evaluation time (k1 through k4), followed
+  by the accepted end-state algebraic evaluation.
+- Added a fail-closed regression proving that a rejected intermediate-stage
+  algebraic solution aborts the integration step and leaves the caller's
+  input state unchanged.
+- Scope is regression coverage only. No machine equations, integrator
+  behavior, network formulation or production dispatch was modified.
+- Targeted CI verification pending; no test pass or issue closure claimed.
+
+
+2026-12-10 | SLD canvas projection | Preserve explicitly supplied custom presentation layers while ensuring the implicit `default` layer is always present for physical instrumentation wiring projection. This aligns standalone projection with the SLD document invariant; does not weaken the wiring guard or mutate Core. Verification: targeted instrumentation wiring projection workflow pending.

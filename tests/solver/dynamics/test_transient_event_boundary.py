@@ -116,3 +116,79 @@ def test_event_due_at_initial_time_preserves_both_sides():
     assert boundary.post_terminal_voltages["B1"] == 0.5 + 0.0j
     assert result.terminal_voltages[0]["B1"] == 0.5 + 0.0j
     assert np.all(np.diff(result.time) > 0.0)
+
+
+def test_rk4_resolves_network_at_each_intermediate_stage_state_and_time():
+    from core.solver.dynamics.dae_solver import DAENumericalError
+
+    machine = ClassicalSynchronousMachine("G1", "B1", H=3.0, Xd_prime=0.3, Efd=1.1)
+    system = MultiMachineSystem((machine,))
+    observed = []
+
+    def network_solver(state, time):
+        observed.append((np.asarray(state, dtype=float).copy(), float(time)))
+        return {"B1": 1.0 + 0.0j}
+
+    dae = DAESolver(
+        system,
+        network_solver,
+        {"G1": 0.8},
+        integrator=Integrator("RK4"),
+    )
+    initial_state = np.array([0.0, 0.0])
+
+    solution = dae.step(initial_state, time=0.0, dt=0.1)
+
+    assert solution.time == pytest.approx(0.1)
+    assert len(observed) == 5  # k1, k2, k3, k4, then accepted end-state evaluation
+    np.testing.assert_allclose(
+        [sample_time for _, sample_time in observed],
+        [0.0, 0.05, 0.05, 0.1, 0.1],
+        rtol=0.0,
+        atol=1e-12,
+    )
+    assert not np.array_equal(observed[0][0], observed[1][0])
+    assert not np.array_equal(observed[1][0], observed[2][0])
+    assert not np.array_equal(observed[2][0], observed[3][0])
+    np.testing.assert_array_equal(initial_state, np.array([0.0, 0.0]))
+
+
+def test_rk4_rejects_step_when_intermediate_stage_network_solution_is_rejected():
+    from core.solver.dynamics.dae_solver import (
+        AlgebraicNetworkSolution,
+        DAENumericalError,
+    )
+
+    machine = ClassicalSynchronousMachine("G1", "B1", H=3.0, Xd_prime=0.3, Efd=1.1)
+    system = MultiMachineSystem((machine,))
+    observed_times = []
+
+    def network_solver(state, time):
+        del state
+        observed_times.append(float(time))
+        if np.isclose(time, 0.05):
+            return AlgebraicNetworkSolution(
+                bus_voltages={},
+                status="RESIDUAL_REJECTED",
+                accepted=False,
+                quality_verified=False,
+                solver_name="rk4-stage-regression",
+                simulation_time=float(time),
+                diagnostics=("Injected intermediate-stage rejection for regression coverage.",),
+            )
+        return {"B1": 1.0 + 0.0j}
+
+    dae = DAESolver(
+        system,
+        network_solver,
+        {"G1": 0.8},
+        integrator=Integrator("RK4"),
+    )
+    initial_state = np.array([0.0, 0.0])
+    preserved_input = initial_state.copy()
+
+    with pytest.raises(DAENumericalError, match="DAE integration failed"):
+        dae.step(initial_state, time=0.0, dt=0.1)
+
+    assert observed_times == pytest.approx([0.0, 0.05])
+    np.testing.assert_array_equal(initial_state, preserved_input)

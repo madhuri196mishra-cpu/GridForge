@@ -114,3 +114,8 @@ def test_voltage_channel_definition_serializes_both_physical_secondary_terminals
 
     assert definition["source_terminal"] == positive.to_mapping()
     assert definition["secondary_terminal"] == return_terminal.to_mapping()
+
+
+def test_cvt_has_canonical_equipment_type_alias():
+    assert EquipmentType.CVT.value == "cvt"
+    assert EquipmentType.CVT is EquipmentType.CAPACITIVEVOLTAGETRANSFORMER
