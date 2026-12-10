@@ -113,18 +113,22 @@ _TERMINAL_OWNER_CLASSES = tuple(
     if cls not in (Bus, Branch, Injection)
 )
 
-EquipmentType = Enum(
-    "EquipmentType",
-    {
-        cls.__name__.upper(): (
-            str(getattr(cls, "TYPE", "")).strip().lower()
-            if str(getattr(cls, "TYPE", "")).strip().lower() != "electrical_object"
-            else cls.__name__.lower()
-        )
-        for cls in _TERMINAL_OWNER_CLASSES
-    },
-    type=str,
-)
+_EQUIPMENT_TYPE_MEMBERS = {
+    cls.__name__.upper(): (
+        str(getattr(cls, "TYPE", "")).strip().lower()
+        if str(getattr(cls, "TYPE", "")).strip().lower() != "electrical_object"
+        else cls.__name__.lower()
+    )
+    for cls in _TERMINAL_OWNER_CLASSES
+}
+# CVT is the established public equipment identity; the implementation class
+# is named CapacitiveVoltageTransformer. Retain that class-name alias while
+# exposing the canonical short member expected by endpoint and provisioning
+# contracts.
+if "CAPACITIVEVOLTAGETRANSFORMER" in _EQUIPMENT_TYPE_MEMBERS:
+    _EQUIPMENT_TYPE_MEMBERS["CVT"] = _EQUIPMENT_TYPE_MEMBERS["CAPACITIVEVOLTAGETRANSFORMER"]
+
+EquipmentType = Enum("EquipmentType", _EQUIPMENT_TYPE_MEMBERS, type=str)
 
 
 def is_canonical_bus_attachment_id(value: Any) -> bool:

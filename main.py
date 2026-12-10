@@ -2203,7 +2203,7 @@ def _build_application_impl(
         )
 
     transient_sld_playback_overlay = TransientSLDPlaybackOverlay(
-        scene=canvas_composition.view.graphics_scene(),
+        scene=canvas_composition.view.graphics_scene,
         selection_manager=canvas_composition.selection_manager,
         frame_is_current=_playback_frame_is_current,
     )

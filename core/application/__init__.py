@@ -9,6 +9,19 @@
 from __future__ import annotations
 
 from .application import Application
+from .network_exchange import (
+    TERMINAL_CURRENT_INJECTION_CHANNEL,
+    NetworkExchangeResolutionError,
+    NetworkExchangeResolver,
+    ResolvedNetworkExchange,
+    ResolvedTerminalCurrentInjection,
+    TerminalCurrentInjection,
+    TerminalCurrentInjectionBatch,
+)
+from .power_flow_exchange import (
+    PowerFlowExchangeCompositionError,
+    build_initial_electrical_exchange_frame,
+)
 from .solver_provider import (
     SOLVER_PROVIDER_CONTRACT_VERSION,
     ElectricalExchange,
@@ -137,6 +150,15 @@ from .services.voltage_instrument_measurement_association_service import (
 
 __all__ = [
     "Application",
+    "TERMINAL_CURRENT_INJECTION_CHANNEL",
+    "NetworkExchangeResolutionError",
+    "NetworkExchangeResolver",
+    "ResolvedNetworkExchange",
+    "ResolvedTerminalCurrentInjection",
+    "TerminalCurrentInjection",
+    "TerminalCurrentInjectionBatch",
+    "PowerFlowExchangeCompositionError",
+    "build_initial_electrical_exchange_frame",
     "SOLVER_PROVIDER_CONTRACT_VERSION",
     "ElectricalExchange",
     "ElectricalExchangeFrame",

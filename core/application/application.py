@@ -3763,6 +3763,7 @@ class Application:
         self._study_service.ensure_no_active_studies()
         if not self._prepare_project_transition(decision, discard_before_transition=False):
             return self.project_lifecycle.context
+        previous_generation = self.project_lifecycle.activation_generation
         context = self._run_project_transition(self.project_lifecycle.close_project)
         if context is not None:
             self._event_bus.publish(ProjectClosed(metadata={
@@ -4470,7 +4471,9 @@ class Application:
         # removed entries, the original order, or the previous pre-commit hook.
         original_registry = command_manager.handler_registry_snapshot()
         original_pre_commit_hook = command_manager.pre_commit_hook
+        original_history_scope_provider = command_manager.history_scope_provider
         try:
+            command_manager.set_history_scope_provider(self._command_history_scope)
             if self._sld_service is not None:
                 for command_type, handler in SLDCommandHandlers(self._sld_service).handlers().items():
                     command_manager.register_handler(command_type, handler)
@@ -4511,6 +4514,10 @@ class Application:
                 command_manager.set_pre_commit_hook(original_pre_commit_hook)
             except BaseException as exc:
                 rollback_errors.append(("pre-commit hook", exc))
+            try:
+                command_manager.set_history_scope_provider(original_history_scope_provider)
+            except BaseException as exc:
+                rollback_errors.append(("history scope provider", exc))
             if rollback_errors:
                 failed_parts = ", ".join(part for part, _ in rollback_errors)
                 details = "; ".join(
@@ -5969,6 +5976,12 @@ class Application:
         generation = int(lifecycle.activation_generation) if lifecycle is not None else 0
         presentation = lifecycle.presentation if lifecycle is not None else None
         active_document_id = getattr(presentation, "document_id", None) if presentation is not None else None
+        # Headless Application compositions may attach an SLDService directly
+        # without a ProjectLifecycle presentation. The service is still the
+        # Application-owned document boundary; use its bound document identity
+        # rather than allowing UI-local SLDState to supply history ownership.
+        if active_document_id is None and self._sld_service is not None and self._sld_service.is_bound:
+            active_document_id = getattr(self._sld_service.document, "document_id", None)
         payload = getattr(command, "payload", {}) if command is not None else {}
         command_document_id = payload.get("document_id") if isinstance(payload, Mapping) else None
         if isinstance(command_document_id, str):

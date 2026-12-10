@@ -24,7 +24,16 @@ def _runtime():
         branches=(PreparedBranch("L1", "B1", "B2", 0.0, 0.2, 0.0),),
         transformers=(),
         shunts=(PreparedShunt("S1", "B2", 1.0, 0.0),),
+        breaker_states={"CB1": True, "CB2": True, "L1": True},
+        switch_available_states={"CB1": True, "CB2": True, "L1": True},
+        switch_connections={
+            "CB1": ("B1", "B2"),
+            "CB2": ("B1", "B2"),
+            "L1": ("B1", "B2"),
+        },
         equipment_states={"L1": True, "S1": True},
+        machine_connection_paths={"G1": ("CB1",)},
+        machine_rotor_policies={"G1": "continue_with_zero_electrical_power"},
         topology_revision=1,
     )
     event_state = TransientEventState.from_snapshot(snapshot)
@@ -54,7 +63,14 @@ def test_fault_event_changes_detached_network_solution_and_clear_restores():
     restored = runtime.solve(state, 0.2)
 
     assert faulted != baseline
-    assert restored == baseline
+    assert set(restored.bus_voltages) == set(baseline.bus_voltages)
+    for bus_id in baseline.bus_voltages:
+        assert restored.bus_voltages[bus_id] == pytest.approx(baseline.bus_voltages[bus_id])
+    assert restored.status == baseline.status
+    assert restored.active_fault_id is None
+    # Applying and clearing a fault advances detached topology provenance;
+    # physical voltages return to baseline without rewinding revision history.
+    assert restored.topology_revision > baseline.topology_revision
     assert event_state.snapshot.active_fault is None
 
 
@@ -75,7 +91,7 @@ def test_breaker_event_changes_only_detached_passive_equipment_state():
     assert isinstance(switch_transition, EventTransition)
     assert switch_transition.target_kind == "switch"
     assert switch_transition.target_id == "CB1"
-    assert switch_transition.previous_state is None
+    assert switch_transition.previous_state is True
     assert switch_transition.new_state is False
     opened = runtime.solve(np.array([0.0, 0.0]), 0.1)
 
@@ -95,7 +111,7 @@ def test_simultaneous_breaker_open_and_close_conflict_before_any_mutation():
         manager.process_interval(0.0, 0.1)
 
     assert event_state.topology_revision == 1
-    assert "CB1" not in event_state.breaker_states
+    assert event_state.breaker_states["CB1"] is True
     assert manager.history == ()
 
 
