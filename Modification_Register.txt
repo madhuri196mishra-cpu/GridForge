@@ -14571,3 +14571,33 @@ Verification:
 - Source fetch-back and diff review only. No tests, imports, Qt runtime,
   application startup, GUI interaction, persistence round-trip or CI were run.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Application network and Power Flow exchange composition
+Date: 2026-12-10
+Source branches:
+- feature/application-network-exchange-resolver-v6-2026-12-09
+- feature/power-flow-exchange-frame-v7-2026-12-09
+
+Integrated onto current Madhuri main as one focused Application boundary:
+- NetworkExchangeResolver validates typed terminal-current contributions
+  against the activated project's phase-domain conductor graph and preserves
+  topology/provenance identity. It does not perform plugin machine physics or
+  infer conductor phases.
+- build_initial_electrical_exchange_frame seeds independent solver plugins
+  only from a successful, validated Power Flow result and explicit phase
+  identities. It does not synthesize terminal-current injections.
+- Generator incremental solver publishes the typed terminal-current batch
+  through the Application exchange contract and restores its state on rejected
+  or failed exchange publication.
+- Public Application exports and focused Network Exchange / Power Flow
+  composition tests are included. Solver-provider contract remains the
+  Application-owned registry/orchestrator already present on main.
+
+Verification boundary:
+- Source files and focused tests are integrated in this PR branch.
+- Source-branch focused solver-provider workflows passed independently.
+- Combined integration CI is required; no combined test pass or runtime
+  acceptance is claimed here.
+======================================================================
