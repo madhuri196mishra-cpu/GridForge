@@ -14835,3 +14835,85 @@ Verification boundary:
   startup and DraftNetwork regression suites must be rerun before claiming
   runtime acceptance. No issue is closed by this correction entry alone.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Explicit Simple Wire preview state and target glyphs
+Date: 2026-12-10
+Source: selected visual-preview tranche reconciled from PR #1528 onto current main
+
+- Added owner-scoped transient preview rendering for pending source, valid
+  target, invalid target, ambiguous endpoint and no-target states.
+- Rendered distinct endpoint glyphs and accessible tooltips; preview remains
+  transient, non-Core and non-persistent.
+- Integrated WireTool's computed obstacle-aware route and validation state.
+  When no collision-free path exists, the invalid target glyph is shown without
+  drawing a misleading direct chord.
+- Used QPointF coordinate accessors consistently in QGraphics geometry.
+- Added Qt scene regression source for valid, invalid and ambiguous preview
+  states and owner cleanup visibility.
+
+Verification:
+- Rebased by reapplying the changes to current main; tests, Qt runtime, GUI
+  and CI were not run. PR #1528 remains open for other interaction scope.
+======================================================================
+
+
+======================================================================
+GridForge V2 — DraftNetwork regression corrections
+Date: 2026-12-10
+Target: SubhenduMishra29/GridForge:main
+
+- SymbolBase serialization now emits absent optional standard_reference_id
+  as null and restores null/empty historical values as the empty optional
+  identity. This matches canonical SLD persistence validation.
+- DraftNetworkValidationError now derives from the Application ValidationError
+  contract and publishes stable DRAFT_NETWORK_VALIDATION_FAILED code plus
+  immutable structured diagnostic details. Expected preflight failures are
+  no longer collapsed into generic command execution errors.
+- Corrected the DraftConnection layer round-trip regression fixture to use
+  committed Core Bus endpoints (scope="core"), matching the stated purpose of
+  that test instead of referencing nonexistent draft equipment.
+- Startup corrections are recorded above.
+
+Commits:
+- 0ad2cb970acd99d3f683e49962e079540d092f59 — optional symbol reference codec.
+- 0fff441af1f589bb395937fe43a6e365196cdf81 — structured DraftNetwork validation.
+- 0fa55f201967a53f46b0665a7938803ba4ef7314 — correct committed-Bus test fixture.
+
+Verification:
+- Source changes committed to main; CI rerun pending at entry time.
+- Undo/redo history-scope failures remain under investigation. Do not claim
+  DraftNetwork lifecycle acceptance or close #937 until undo/redo, stale
+  snapshot, save/reload and end-to-end commit checks pass.
+======================================================================
+
+======================================================================
+GridForge V2 — Focused Madhuri preservation contribution
+Date: 2026-12-10
+Source: Madhuri integration/full-startup-phase-domain-exchange-2026-12-10d
+Root base: Subhendu main c7149c0de85f90b222a366497c9dd9b7297c2ff9
+
+- Reconciled the selected Application/runtime history-scope changes onto the
+  current root baseline without replacing root-owned lifecycle or history code.
+- Added cycle detection to immutable Application read-model freezing while
+  preserving repeated non-cyclic object references; added focused regression
+  coverage.
+- Kept optional transient branch-current, switch-state, switch-availability
+  and conductor-temperature channels empty when absent.
+- Exposed structured Application ValidationError diagnostics for
+  DraftNetwork commit-preflight failures.
+- Normalized absent optional symbol standard-reference identifiers during
+  serialization and deserialization.
+- Retained the ProjectWorkspaceAdapter compatibility export.
+- Did not duplicate phase-domain, Network Exchange, Power Flow exchange,
+  generator incremental solver, terminal-marker, queued-delete, canvas-hit,
+  or CVT equipment identity already present in the current root baseline.
+
+Verification boundary:
+- Source-level reconciliation only; no tests, imports, Qt runtime, application
+  startup, persistence round-trip or CI were executed in this contribution.
+- The earlier broad source PR #1682 remains open as a preservation record.
+- This focused contribution is not an issue-closure claim. Full regression
+  attribution and CI are deferred to the follow-up validation pass.
+======================================================================
