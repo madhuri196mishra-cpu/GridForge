@@ -1171,10 +1171,25 @@ class StudyReadService:
         time_s = tuple(float(time_source[index]) for index in source_indices)
         voltage_samples = tuple(dict(voltage_source[index]) for index in source_indices)
         power_samples = tuple(dict(power_source[index]) for index in source_indices)
-        branch_current_samples = tuple(dict(branch_current_source[index]) for index in source_indices)
-        switch_state_samples = tuple(dict(switch_state_source[index]) for index in source_indices)
-        switch_availability_samples = tuple(dict(switch_availability_source[index]) for index in source_indices)
-        conductor_temperature_samples = tuple(dict(conductor_temperature_source[index]) for index in source_indices)
+        # These telemetry channels are optional in older and partial transient
+        # results. Preserve an absent channel as an empty tuple; only index a
+        # source after its presence has been established.
+        branch_current_samples = (
+            tuple(dict(branch_current_source[index]) for index in source_indices)
+            if branch_current_source else ()
+        )
+        switch_state_samples = (
+            tuple(dict(switch_state_source[index]) for index in source_indices)
+            if switch_state_source else ()
+        )
+        switch_availability_samples = (
+            tuple(dict(switch_availability_source[index]) for index in source_indices)
+            if switch_availability_source else ()
+        )
+        conductor_temperature_samples = (
+            tuple(dict(conductor_temperature_source[index]) for index in source_indices)
+            if conductor_temperature_source else ()
+        )
         display_sample_count = len(source_indices)
         signals: list[TransientSignalReadModel] = []
 
