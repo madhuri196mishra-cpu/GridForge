@@ -25,6 +25,7 @@ from core.application.bootstrap import create_application
 from core.application.study import StudyRequest
 from core.network import Network
 from core.model.bus import Bus
+from core.model.line import Line
 from core.model.synchronous_machine import SynchronousMachine
 from core.numerical.ybus import YBus, YBusBuilder
 from core.solver.dynamics.machine_models import ClassicalMachineParameters
@@ -48,8 +49,22 @@ def test_application_executes_transient_stability_from_detached_pf_snapshot():
     network = Network()
     network.add_bus(Bus("B1", name="Bus 1", nominal_voltage_kv=11.0))
     network.add_bus(Bus("B2", name="Bus 2", nominal_voltage_kv=11.0))
+    # Keep the authoritative Core network consistent with the detached PF
+    # snapshot below; a PreparedBranch alone is not project topology.
+    network.add_line(Line(
+        id="L1",
+        endpoint_from=network.get_by_id("bus", "B1"),
+        endpoint_to=network.get_by_id("bus", "B2"),
+        resistance_ohm=0.0,
+        reactance_ohm=0.2,
+        shunt_susceptance_siemens=0.0,
+    ))
     network.add_synchronous_machine(SynchronousMachine("G1", name="G1", endpoint=network.get_by_id("bus", "B1")))
     application = create_application(network)
+    validation = application.validate_project()
+    assert validation.valid, tuple(
+        (issue.code, issue.message) for issue in validation.issues
+    )
 
     bus_ids = ("B1", "B2")
     power_flow_input = PowerFlowInput(
@@ -222,6 +237,9 @@ def test_study_comparison_read_contract_accepts_live_and_archived_results():
         value=transient_result(0.0),
         message="archived run",
         metadata={},
+        draft_document_id=None,
+        draft_snapshot_id=None,
+        draft_revision=None,
     )
     live_result = StudyResultReadModel(
         study_id=live_study_id,
@@ -600,6 +618,7 @@ def test_study_case_controller_rejects_non_string_comparison_source():
     application = SimpleNamespace(
         study_case=lambda study_id: calls.append(("study_case", study_id)),
         execute_study_case=lambda study_id: calls.append(("execute", study_id)),
+        submit_study_case=lambda study_id: calls.append(("submit", study_id)),
     )
     controller = StudyCaseController(
         application=application,
@@ -620,7 +639,7 @@ def test_study_case_controller_rejects_non_string_comparison_source():
 
 def test_application_rejects_non_string_study_comparison_source():
     application = Application.__new__(Application)
-    application.project_lifecycle = SimpleNamespace(
+    application._project_lifecycle = SimpleNamespace(
         context=SimpleNamespace(project_id="project"),
         has_project=True,
         state="ACTIVE",

@@ -5976,6 +5976,12 @@ class Application:
         generation = int(lifecycle.activation_generation) if lifecycle is not None else 0
         presentation = lifecycle.presentation if lifecycle is not None else None
         active_document_id = getattr(presentation, "document_id", None) if presentation is not None else None
+        # Headless Application compositions may attach an SLDService directly
+        # without a ProjectLifecycle presentation. The service is still the
+        # Application-owned document boundary; use its bound document identity
+        # rather than allowing UI-local SLDState to supply history ownership.
+        if active_document_id is None and self._sld_service is not None and self._sld_service.is_bound:
+            active_document_id = getattr(self._sld_service.document, "document_id", None)
         payload = getattr(command, "payload", {}) if command is not None else {}
         command_document_id = payload.get("document_id") if isinstance(payload, Mapping) else None
         if isinstance(command_document_id, str):

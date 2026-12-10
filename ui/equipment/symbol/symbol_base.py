@@ -371,7 +371,7 @@ class SymbolBase:
             "symbol_family_id": self.symbol_family_id,
             "standard_id": self.standard_id,
             "variant_id": self.variant_id,
-            "standard_reference_id": self.standard_reference_id,
+            "standard_reference_id": self.standard_reference_id or None,
             "representation_id": self.representation_id,
             "scale": self.scale,
             "rotation": self.rotation,
@@ -409,7 +409,7 @@ class SymbolBase:
             symbol_family_id=data.get("symbol_family_id", symbol_id),
             standard_id=data.get("standard_id", "unspecified"),
             variant_id=data.get("variant_id", "default"),
-            standard_reference_id=data.get("standard_reference_id", ""),
+            standard_reference_id=data.get("standard_reference_id") or "",
             scale=data.get(
                 "scale",
                 1.0,
