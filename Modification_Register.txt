@@ -14737,3 +14737,35 @@ Verification:
 - Tests, imports, Qt runtime, GUI, obstacle/crossing acceptance and CI were not
   run. PR #1528 and audit #79 remain open pending remaining SLD/workspace scope.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Focused preservation tranche reconciled onto current root main
+Date: 2026-12-10
+Source: Madhuri integration/full-startup-phase-domain-exchange-2026-12-10
+Root base: Subhendu main e827b2967cc3c62152b511a6f051a0120561fb18
+
+- Confirmed major phase-domain, Network Exchange, Power Flow exchange,
+  generator incremental exchange, terminal-marker cleanup, queued SLD delete
+  projection ordering, canvas hit behavior and their focused tests are already
+  byte-identical to current root main; no duplicate copies were introduced.
+- Carried forward the missing Application history-scope provider getter,
+  runtime-composition install/rollback, and headless SLDService document
+  ownership fallback.
+- Carried forward cycle-safe immutable read-model freezing and focused tests.
+- Preserved absent optional transient telemetry channels as empty read-model
+  collections rather than indexing missing sources.
+- Added canonical CVT EquipmentType alias and structured DraftNetwork
+  Application validation diagnostics.
+- Normalized absent optional symbol standard-reference persistence and retained
+  the ProjectWorkspaceAdapter compatibility export.
+
+Verification:
+- GitHub blob comparison against the root base and source branch; source-level
+  reconciliation only.
+- No tests, imports, Qt runtime, application startup, persistence round-trip or
+  CI run in this preservation pass. Full CI is intentionally deferred until
+  after the focused root contribution is reviewed and integrated.
+- The broad integration PR remains a preservation/reference draft; this
+  focused branch carries only selected deltas and does not claim issue closure.
+======================================================================
