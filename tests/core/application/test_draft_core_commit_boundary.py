@@ -960,18 +960,33 @@ def test_model_placement_requires_exact_draft_simple_wire_hit_for_line_cable():
     assert ModelPlacementTool._draft_wire_connection_id(
         {"presentation_hit": wire}
     ) == "draft-wire-9"
+    core_connection_hit = CanvasHitTarget.connection("core-connection")
+    assert core_connection_hit.kind is CanvasHitKind.CONNECTION
+    assert core_connection_hit.core_connection_id == "core-connection"
+    assert core_connection_hit.draft_connection_id is None
     assert ModelPlacementTool._draft_wire_connection_id(
-        SimpleNamespace(presentation_hit=CanvasHitTarget.connection(
-                object_id="core-connection",
-                presentation_id="core-connection",
-                core_connection_id="core-connection",
-            ))
+        SimpleNamespace(presentation_hit=core_connection_hit)
     ) is None
+    assert CanvasHitTarget.connection("") == CanvasHitTarget.none()
     assert ModelPlacementTool._draft_wire_connection_id(
         SimpleNamespace(presentation_hit=SimpleNamespace(
             kind=CanvasHitKind.SIMPLE_WIRE_SEGMENT,
             draft_connection_id=None,
         ))
+    ) is None
+    ambiguous = CanvasHitTarget.ambiguous_terminals((
+        CanvasHitTarget.terminal(
+            ("equipment-a", "FROM"), "equipment_terminal",
+            equipment_id="equipment-a", terminal_role="FROM",
+        ),
+        CanvasHitTarget.terminal(
+            ("equipment-b", "TO"), "equipment_terminal",
+            equipment_id="equipment-b", terminal_role="TO",
+        ),
+    ))
+    assert ambiguous.kind is CanvasHitKind.AMBIGUOUS_TERMINALS
+    assert ModelPlacementTool._draft_wire_connection_id(
+        SimpleNamespace(presentation_hit=ambiguous)
     ) is None
 
 

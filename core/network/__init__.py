@@ -289,6 +289,7 @@ __all__ = [
     "PhaseDomainConductorNetwork",
     "build_phase_domain_conductor_network",
     "build_phase_domain_conductor_network_from_sld",
+    "build_single_terminal_equipment_conductor_nodes",
 
     # Base-layer service
     "PerUnitSystem",
@@ -332,4 +333,5 @@ from .phase_domain_conductor_network import (
     PhaseDomainConductorNetwork,
     build_phase_domain_conductor_network,
     build_phase_domain_conductor_network_from_sld,
+    build_single_terminal_equipment_conductor_nodes,
 )
