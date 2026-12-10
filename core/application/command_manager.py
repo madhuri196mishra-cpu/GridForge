@@ -173,6 +173,11 @@ class CommandManager:
         return self._pre_commit_hook
 
     @property
+    def history_scope_provider(self) -> Callable[[Command | None], Mapping[str, Any]] | None:
+        """Return the Application-owned history scope resolver for composition rollback."""
+        return self._history_scope_provider
+
+    @property
     def integrity_state(self) -> str:
         """Return CLEAN or DEGRADED for the command/Core synchronization boundary."""
         return self._integrity_state
