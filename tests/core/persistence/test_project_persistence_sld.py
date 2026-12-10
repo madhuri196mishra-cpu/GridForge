@@ -391,3 +391,38 @@ def test_project_json_accepts_distinct_nested_object_members(tmp_path):
         "project": {"project_id": "PROJECT-001", "name": "Main"},
         "schema_version": 1,
     }
+
+
+
+def test_unverified_symbol_standard_reference_round_trips_as_absent(tmp_path):
+    service = ProjectPersistenceService()
+    context = ProjectContext("PROJECT-001", "Optional Symbol Reference", None)
+    path = tmp_path / "optional-reference.gridforge"
+    document = SLDDocument(
+        document_id="SLD-OPTIONAL-REFERENCE",
+        name="Optional Reference",
+        project_id="PROJECT-001",
+    )
+    symbol = SymbolBase(
+        "symbol-optional-001",
+        "busbar",
+        symbol_family_id="busbar",
+        standard_id="unspecified",
+        variant_id="default",
+    )
+    document.model.create_node(
+        "NODE-OPTIONAL-001",
+        "BUS-001",
+        10.0,
+        20.0,
+        presentation=symbol,
+    )
+
+    serialized = document.to_dict()
+    assert serialized["model"]["nodes"][0]["presentation"]["standard_reference_id"] is None
+    service.save(context, _network(), serialized, path)
+    restored = SLDDocument.from_dict(service.load(path).presentation)
+    restored_symbol = restored.model.get_node("NODE-OPTIONAL-001").presentation
+
+    assert restored_symbol.standard_reference_id == ""
+    assert restored_symbol.to_dict()["standard_reference_id"] is None
