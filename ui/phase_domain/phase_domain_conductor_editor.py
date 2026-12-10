@@ -11,8 +11,10 @@ from typing import Any
 
 from core.application.commands.phase_domain_conductor_commands import (
     CreatePhaseDomainNodeCommand,
+    UpdatePhaseDomainNodeCommand,
     RemovePhaseDomainNodeCommand,
     CreatePhaseDomainConnectionCommand,
+    UpdatePhaseDomainConnectionCommand,
     RemovePhaseDomainConnectionCommand,
 )
 from core.network.phase_domain_conductor_network import (
@@ -41,8 +43,10 @@ class PhaseDomainConductorEditorSession:
 
     REQUIRED_COMMANDS = (
         "connectivity.create_phase_domain_node",
+        "connectivity.update_phase_domain_node",
         "connectivity.remove_phase_domain_node",
         "connectivity.create_phase_domain_connection",
+        "connectivity.update_phase_domain_connection",
         "connectivity.remove_phase_domain_connection",
     )
 
@@ -125,6 +129,65 @@ class PhaseDomainConductorEditorSession:
         candidate = self.preview_connection(connection)
         result = self._application.execute_phase_domain_command(
             CreatePhaseDomainConnectionCommand(connection=connection),
+            project_id=candidate.project_id,
+            activation_generation=candidate.activation_generation,
+            topology_revision=candidate.topology_revision,
+        )
+        if result.success:
+            self._selection = PhaseDomainEditorSelection(connection_id=connection.connection_id)
+        return result
+
+    def preview_updated_node(self, node: PhaseDomainConductorNode) -> PhaseDomainConductorNetwork:
+        if not isinstance(node, PhaseDomainConductorNode):
+            raise TypeError("node must be a PhaseDomainConductorNode.")
+        current = self.snapshot()
+        previous = next((item for item in current.nodes if item.node_id == node.node_id), None)
+        if previous is None:
+            raise KeyError(f"Phase-domain node not found: {node.node_id}")
+        return PhaseDomainConductorNetwork(
+            project_id=current.project_id,
+            activation_generation=current.activation_generation,
+            topology_revision=current.topology_revision,
+            nodes=tuple(node if item.node_id == node.node_id else item for item in current.nodes),
+            connections=current.connections,
+        )
+
+    def preview_updated_connection(self, connection: PhaseDomainConnection) -> PhaseDomainConductorNetwork:
+        if not isinstance(connection, PhaseDomainConnection):
+            raise TypeError("connection must be a PhaseDomainConnection.")
+        current = self.snapshot()
+        previous = next((item for item in current.connections if item.connection_id == connection.connection_id), None)
+        if previous is None:
+            raise KeyError(f"Phase-domain segment not found: {connection.connection_id}")
+        return PhaseDomainConductorNetwork(
+            project_id=current.project_id,
+            activation_generation=current.activation_generation,
+            topology_revision=current.topology_revision,
+            nodes=current.nodes,
+            connections=tuple(
+                connection if item.connection_id == connection.connection_id else item
+                for item in current.connections
+            ),
+        )
+
+    def commit_updated_node(self, node: PhaseDomainConductorNode) -> Any:
+        candidate = self.preview_updated_node(node)
+        previous = next(item for item in self.snapshot().nodes if item.node_id == node.node_id)
+        result = self._application.execute_phase_domain_command(
+            UpdatePhaseDomainNodeCommand(node=node, previous=previous),
+            project_id=candidate.project_id,
+            activation_generation=candidate.activation_generation,
+            topology_revision=candidate.topology_revision,
+        )
+        if result.success:
+            self._selection = PhaseDomainEditorSelection(node_id=node.node_id)
+        return result
+
+    def commit_updated_connection(self, connection: PhaseDomainConnection) -> Any:
+        candidate = self.preview_updated_connection(connection)
+        previous = next(item for item in self.snapshot().connections if item.connection_id == connection.connection_id)
+        result = self._application.execute_phase_domain_command(
+            UpdatePhaseDomainConnectionCommand(connection=connection, previous=previous),
             project_id=candidate.project_id,
             activation_generation=candidate.activation_generation,
             topology_revision=candidate.topology_revision,

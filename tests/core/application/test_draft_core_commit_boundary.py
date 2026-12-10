@@ -12,6 +12,7 @@ from core.application.creation import CreationCommitIntent, CreationCommandPrepa
 from core.application.creation_schema import creation_contracts_from_definitions
 
 _CANONICAL_CREATION_CONTRACTS = creation_contracts_from_definitions()
+from core.application.draft.diagnostics import DraftNetworkValidationError
 from core.application.draft.handlers import DraftCommandHandlers
 from core.application.draft.network import (
     DraftConnection,
@@ -377,11 +378,11 @@ def test_commit_undo_restores_draft_and_redo_recommits():
     assert not app.draft_network.equipment
     assert any(element.object_id == "bus-b1" for element in app.read_network().elements)
 
-    assert app.undo().success
+    assert app.undo(scope_kind="project").success
     assert len(app.draft_network.equipment) == 1
     assert not app.read_network().elements
 
-    assert app.redo().success
+    assert app.redo(scope_kind="project").success
     assert not app.draft_network.equipment
     assert any(element.object_id == "bus-b1" for element in app.read_network().elements)
 
@@ -490,10 +491,10 @@ def test_commit_route_undo_redo_restores_the_same_persistent_sld_route():
     assert result.success
     assert document.model.get_connection("sld-wire-wire-history").route.to_dict() == authored_route
 
-    assert app.undo().success
+    assert app.undo(scope_kind="project").success
     assert document.model.get_connection_optional("sld-wire-wire-history") is None
 
-    assert app.redo().success
+    assert app.redo(scope_kind="project").success
     assert document.model.get_connection("sld-wire-wire-history").route.to_dict() == authored_route
 
 
@@ -532,7 +533,7 @@ def test_commit_rejects_stale_snapshot_without_discarding_newer_draft_changes():
         document_id=app.presentation.document_id,
     ))
 
-    with pytest.raises(ValueError, match="current active DraftNetwork snapshot"):
+    with pytest.raises(DraftNetworkValidationError, match="current active DraftNetwork snapshot"):
         app.execute(
             CommitNetworkCommand(
                 project_id=draft.project_id,
@@ -606,10 +607,12 @@ def test_draft_connection_presentation_layer_round_trips_and_survives_route_upda
     source = DraftEndpointReference.bus(
         bus_id="layered-source",
         attachment_id="attachment-0",
+        scope="core",
     )
     target = DraftEndpointReference.bus(
         bus_id="layered-target",
         attachment_id="attachment-0",
+        scope="core",
     )
     connection = DraftConnection(
         connection_id="layered-wire",
@@ -955,14 +958,33 @@ def test_model_placement_requires_exact_draft_simple_wire_hit_for_line_cable():
     assert ModelPlacementTool._draft_wire_connection_id(
         {"presentation_hit": wire}
     ) == "draft-wire-9"
+    core_connection_hit = CanvasHitTarget.connection("core-connection")
+    assert core_connection_hit.kind is CanvasHitKind.CONNECTION
+    assert core_connection_hit.core_connection_id == "core-connection"
+    assert core_connection_hit.draft_connection_id is None
     assert ModelPlacementTool._draft_wire_connection_id(
-        SimpleNamespace(presentation_hit=CanvasHitTarget.connection("core-connection"))
+        SimpleNamespace(presentation_hit=core_connection_hit)
     ) is None
+    assert CanvasHitTarget.connection("") == CanvasHitTarget.none()
     assert ModelPlacementTool._draft_wire_connection_id(
         SimpleNamespace(presentation_hit=SimpleNamespace(
             kind=CanvasHitKind.SIMPLE_WIRE_SEGMENT,
             draft_connection_id=None,
         ))
+    ) is None
+    ambiguous = CanvasHitTarget.ambiguous_terminals((
+        CanvasHitTarget.terminal(
+            ("equipment-a", "FROM"), "equipment_terminal",
+            equipment_id="equipment-a", terminal_role="FROM",
+        ),
+        CanvasHitTarget.terminal(
+            ("equipment-b", "TO"), "equipment_terminal",
+            equipment_id="equipment-b", terminal_role="TO",
+        ),
+    ))
+    assert ambiguous.kind is CanvasHitKind.AMBIGUOUS_TERMINALS
+    assert ModelPlacementTool._draft_wire_connection_id(
+        SimpleNamespace(presentation_hit=ambiguous)
     ) is None
 
 

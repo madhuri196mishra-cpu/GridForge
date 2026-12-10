@@ -53,8 +53,10 @@ class RevisionService:
         "model.put_breaker_in_service", "model.take_breaker_out_of_service",
         "connectivity.insert_equipment_into_connection",
         "connectivity.create_phase_domain_node",
+        "connectivity.update_phase_domain_node",
         "connectivity.remove_phase_domain_node",
         "connectivity.create_phase_domain_connection",
+        "connectivity.update_phase_domain_connection",
         "connectivity.remove_phase_domain_connection",
     })
     _TOPOLOGY_STATE_FIELDS = frozenset({"closed", "in_service", "tripped", "blown", "status", "endpoint", "endpoint_from", "endpoint_to", "endpoint_a", "endpoint_b"})

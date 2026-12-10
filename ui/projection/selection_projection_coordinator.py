@@ -171,6 +171,24 @@ class SelectionProjectionCoordinator:
             self.clear_projection()
             return
 
+        if len(selected_ids) == 1:
+            selected_key = str(selected_ids[0])
+            phase_domain_prefixes = (
+                ("phase-domain:node:", "node"),
+                ("phase-domain:connection:", "connection"),
+            )
+            for prefix, record_type in phase_domain_prefixes:
+                if selected_key.startswith(prefix):
+                    select_record = getattr(
+                        self.properties_panel, "select_phase_domain_record", None
+                    )
+                    record_id = selected_key[len(prefix):]
+                    if callable(select_record) and record_id:
+                        if select_record(record_type, record_id):
+                            return
+                    self.clear_projection()
+                    return
+
         removed_id = self._selected_event_id(event) if isinstance(
             event, (ElementRemoved, SimpleWireConnectionRemoved)
         ) else None
@@ -416,6 +434,9 @@ class SelectionProjectionCoordinator:
         panel = self.properties_panel
         if panel is None:
             return
+        clear_phase_domain = getattr(panel, "clear_phase_domain_selection", None)
+        if callable(clear_phase_domain):
+            clear_phase_domain()
         clear = getattr(panel, "clear_target", None)
         if callable(clear):
             clear()

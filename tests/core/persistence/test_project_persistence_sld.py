@@ -391,3 +391,73 @@ def test_project_json_accepts_distinct_nested_object_members(tmp_path):
         "project": {"project_id": "PROJECT-001", "name": "Main"},
         "schema_version": 1,
     }
+
+
+
+def test_project_package_round_trip_preserves_phase_domain_graph_and_provenance(tmp_path):
+    from core.model.endpoint_reference import EndpointReference
+    from core.network.phase_domain_conductor_network import (
+        PhaseDomainConnection,
+        PhaseDomainConnectionKind,
+        PhaseDomainConductorNode,
+        PhaseDomainNodeKind,
+    )
+    from core.network.topology_endpoint_reference import TopologyEndpointReference
+
+    network = _network()
+    bus_node = PhaseDomainConductorNode(
+        node_id="node-bus-phase-a",
+        kind=PhaseDomainNodeKind.BUS_CONDUCTOR,
+        conductor_role="A",
+        conductor_id="bus-001-phase-a",
+        bus_id="BUS-001",
+        source_reference="bus-schedule:BUS-001:phase-A",
+        topology_reference=TopologyEndpointReference.from_bus(
+            EndpointReference.bus("BUS-001", "attachment-3")
+        ),
+    )
+    earth_node = PhaseDomainConductorNode(
+        node_id="node-earth-local",
+        kind=PhaseDomainNodeKind.EARTH_NODE,
+        conductor_role="EARTH",
+        source_reference="earthing-design:local-electrode-01",
+    )
+    earth_reference = PhaseDomainConductorNode(
+        node_id="node-earth-reference",
+        kind=PhaseDomainNodeKind.EARTH_REFERENCE,
+        conductor_role="EARTH",
+        source_reference="earthing-design:earth-grid-reference-01",
+    )
+    segment = PhaseDomainConnection(
+        connection_id="segment-earth-return-01",
+        kind=PhaseDomainConnectionKind.EARTH_RETURN,
+        from_node_id=earth_node.node_id,
+        to_node_id=earth_reference.node_id,
+        impedance_ohm=0.012 + 0.034j,
+        in_service=True,
+        source_reference="earthing-design:earth-return-path-01",
+    )
+    network.add_phase_domain_node(bus_node)
+    network.add_phase_domain_node(earth_node)
+    network.add_phase_domain_node(earth_reference)
+    network.add_phase_domain_connection(segment)
+
+    service = ProjectPersistenceService()
+    context = ProjectContext("PROJECT-001", "Phase Domain Round Trip", None)
+    path = tmp_path / "phase-domain-roundtrip.gridforge"
+    service.save(context, network, _sld().to_dict(), path)
+
+    loaded = service.load(path)
+
+    assert loaded.network.phase_domain_nodes == (bus_node, earth_node, earth_reference)
+    assert loaded.network.phase_domain_connections == (segment,)
+    restored_bus_node = next(
+        node for node in loaded.network.phase_domain_nodes
+        if node.node_id == bus_node.node_id
+    )
+    assert restored_bus_node.topology_reference == bus_node.topology_reference
+    assert restored_bus_node.topology_reference.bus_reference.attachment_id == "attachment-3"
+    assert restored_bus_node.source_reference == "bus-schedule:BUS-001:phase-A"
+    restored_segment = loaded.network.phase_domain_connections[0]
+    assert restored_segment.source_reference == segment.source_reference
+    assert restored_segment.impedance_ohm == segment.impedance_ohm

@@ -14571,3 +14571,430 @@ Verification:
 - Source fetch-back and diff review only. No tests, imports, Qt runtime,
   application startup, GUI interaction, persistence round-trip or CI were run.
 ======================================================================
+
+GridForge V2 — Explicit single-terminal phase-domain equipment construction
+Date: 2026-12-09
+PR: replacement for stale branch
+
+- Added an explicit conductor-role inventory input for single-terminal
+  Generator, Motor and Load equipment. No phase count or A/B/C/N/PE conductor
+  inventory is inferred from the generic Terminal role.
+- Resolves each selected equipment identity through the authoritative Network,
+  requires exactly one owned canonical "terminal" Terminal, and requires one
+  canonical SLD Bus attachment slot with a concrete attachment identity.
+- Emits deterministic equipment-terminal, Bus-attachment and Busbar nodes with
+  explicit continuity edges for each declared conductor role.
+- Integrates the optional inventory into the SLD phase-domain graph builder;
+  existing branch, transformer and switching-equipment behavior remains
+  unchanged when the optional mapping is omitted.
+- Out-of-service equipment is excluded. Unknown equipment, type mismatch,
+  missing/ambiguous attachment, malformed terminal ownership and unsupported
+  conductor roles fail closed.
+- Added tests for Generator/Motor/Load phase nodes, graph assembly, SLD builder
+  integration, missing attachment, equipment identity/type mismatch, invalid
+  conductor roles, canonical terminal ownership and out-of-service behavior.
+- Focused CI workflow added. This provides terminal topology only; it does not
+  add generator/motor/load physics or calculate terminal currents.
+
+======================================================================
+
+=====================================================================
+GridForge V2 — Canvas connection hit factory contract (#1650)
+Date: 2026-12-09
+Branch: fix/1650-canvas-hit-connection-factory
+
+Correction:
+- Aligned CanvasHitTarget.connection() with its existing positional Core
+  connection-ID caller while preserving keyword-only presentation metadata.
+- Kept generic CONNECTION hits distinct from SIMPLE_WIRE_SEGMENT hits; the
+  factory does not invent a DraftNetwork connection identity or promote an
+  arbitrary Core connection into an eligible Line/Cable insertion target.
+- Expanded the Line/Cable draft-wire target regression to cover the positional
+  Core connection hit, invalid/missing draft identity, and ambiguous terminal
+  hits. Exact Draft Simple Wire identity remains mandatory.
+
+Verification:
+- Source-level reconciliation against MouseEventAdapter and
+  ModelPlacementTool._draft_wire_connection_id.
+- Tests, imports, GUI runtime and CI were not run. No acceptance/closure claim.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Real Qt terminal-marker teardown regression (#1675)
+Date: 2026-12-10
+Branch: fix/1675-real-qt-terminal-marker-teardown-regression
+
+Correction:
+- Extended the terminal-marker cleanup regression beyond fake wrappers and
+  recording-only selection managers.
+- Builds a real QGraphicsScene with a selectable QGraphicsEllipseItem child
+  under an equipment parent, registers both with the real SelectionManager,
+  selects the terminal identity, and exercises SLDCanvasRenderSystem teardown.
+- Verifies the scene contains no parent/child graphics items afterward and
+  both forward and reverse SelectionManager identity indexes are empty.
+- Retains the existing generic-item compatibility coverage.
+
+Verification:
+- Source changes and remote fetch-back review only. Tests, imports, Qt runtime,
+  pan/hover, undo/redo and CI were not run.
+- This regression does not replace the interactive GUI acceptance in #1675.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Queued SLD selection-delete projection ordering (#1676)
+Date: 2026-12-10
+Branch: test/1676-queued-delete-projection-order
+
+Correction:
+- Added a queued Qt event-boundary integration regression using the real
+  ApplicationEventBus, UIUpdateBoundary, UIProjectionCoordinator,
+  SLDUpdateCoordinator, SLDReadSynchronizer and SLDDocument.
+- Publishes the paired TopologyChanged and SLDPresentationChanged events for
+  selection_delete_batch from a worker thread.
+- Verifies both events queue before UI delivery, the intermediate topology
+  event does not refresh the canvas, and the paired presentation boundary
+  performs exactly one final canvas refresh after FIFO delivery.
+
+Verification:
+- Source addition and remote fetch-back review only. Test, Qt runtime, actual
+  multi-wire equipment deletion, renderer scene reconciliation, undo/redo and
+  CI were not run.
+- This event-order regression is narrower than full GUI acceptance in #1676.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Power Flow operating-point exchange composition
+Date: 2026-12-10
+Source: reconciled from PR #1667 onto current authoritative main
+
+- Added an Application-owned builder that converts a successful immutable
+  Power Flow result and its PreparedPowerFlow snapshot into the initial
+  ElectricalExchangeFrame used by independent dynamic solver plugins.
+- Requires exact project activation, topology fingerprint/revision, Bus
+  ordering and Power Flow input snapshot identity. Phase identities and graph
+  revision are explicit; no phase inference or fabricated terminal currents.
+- Derives current bases only for explicit three-phase buses; other phase counts
+  require caller-supplied bases. Publishes voltage phasors and study provenance.
+- Added focused tests for matching/stale provenance, phase metadata, current
+  bases and mismatched Power Flow snapshot identity.
+
+Verification:
+- Source and patch reconciliation against current main. Tests/imports/runtime,
+  GUI, persistence round-trip and CI have not been run in this integration pass.
+- PR #1667 remains the source contribution; this branch is the current-main
+  integration candidate. No issue is closed by this entry.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Phase-resolved terminal-current exchange boundary
+Date: 2026-12-10
+Source: reconciled from PR #1668 onto current authoritative main
+
+- Added typed SI terminal-current contributions and batch contracts. Every
+  contribution requires canonical Core Terminal identity, A/B/C conductor role,
+  explicit Bus phase identity, finite complex current and positive-into-network
+  sign convention. Application performs no machine physics or P/Q conversion.
+- Added an Application resolver that binds contributions to exactly one
+  equipment-terminal node in the active PhaseDomainConductorNetwork, verifies
+  project activation/topology revision and explicit phase mapping, and returns
+  immutable per-Bus/per-phase per-unit current totals.
+- Generator incremental solver now forwards only a typed batch actually
+  returned by its plugin numerical stepper; invalid payloads trigger existing
+  rollback. Bundled generator stepper still does not calculate terminal current.
+- Added resolver and generator adapter regression tests.
+
+Verification:
+- Reconciled source against current main; confirmed required phase-domain
+  graph API and topology endpoint contract exist on main. Tests/imports/runtime,
+  application startup, GUI, persistence and CI were not run.
+- Issue closure is not claimed by this integration candidate.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Simple Wire obstacle-aware routing on current main
+Date: 2026-12-10
+Source: selected SLD routing tranche reconciled from PR #1528
+
+- Retained current-main canonical endpoint identity, draft preflight and
+  command transaction paths; did not replace the newer Application lifecycle.
+- Added ConnectionRouter use to compute an orthogonal preview/commit path from
+  scene-space equipment bounds and existing rendered routes. Source and target
+  owners are excluded from obstacle bounds; unreadable existing routes fail
+  closed. Clearance scales with the active view transform.
+- Preview and committed automatic-route payload use the same computed path;
+  final click recomputes before dispatch. Route geometry remains presentation
+  metadata and does not create electrical topology or line/cable impedance.
+- Added focused route preview/payload regression tests.
+
+Verification:
+- Source reconciliation against current main; required ConnectionRouter,
+  PreviewLayer scene access and SLDConnectionItem route endpoint access exist.
+- Tests, imports, Qt runtime, GUI, obstacle/crossing acceptance and CI were not
+  run. PR #1528 and audit #79 remain open pending remaining SLD/workspace scope.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Transactional phase-domain editing and SLD physical overlay
+Date: 2026-12-10
+Source: reconciled from PR #1674 onto current authoritative main
+Issue: #937
+
+- Added reversible, stable-identity update commands for existing phase-domain
+  nodes and conductor segments. Core replacement validates the complete graph,
+  equipment terminal ownership, Bus identity and conductor inventory before
+  mutation; Application handlers register transaction undo and reject stale
+  previous snapshots.
+- Extended the revision-fenced Application command allowlist and public command
+  exports for node/segment updates.
+- Added Properties inspector edit/load/save workflow while retaining canonical
+  node_id/connection_id and Bus attachment identity. Updates use the existing
+  Application transaction/event path.
+- Added renderer-neutral phase-domain SLD projection and a separate physical
+  overlay for graph nodes/segments. Equipment-terminal and Bus-conductor
+  positions resolve from exact canonical terminal/attachment identities;
+  unresolved endpoints are withheld with diagnostics. Coordinates are
+  presentation-only and never persisted as electrical truth.
+- Added SLD selection-to-Properties bridge and focused update/projection tests.
+
+Verification:
+- Reconciled onto current main after confirming the 5-commit divergence was
+  additive or intentional replacement in each changed source file.
+- Tests, imports, Qt runtime, GUI selection/editing, save/reopen and CI were not
+  run. Issue #937 remains OPEN pending documented engineering workflow and
+  runtime/persistence acceptance.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Phase-domain graph persistence round-trip regression
+Date: 2026-12-10
+Issue: #937
+
+- Added a canonical NetworkSerializer round-trip fixture containing a Bus
+  conductor with exact attachment topology identity, a local earth node, an
+  earth reference node, and a valid explicit EARTH_RETURN segment.
+- Asserted stable node/segment identities, exact attachment-N identity,
+  source references and complex impedance survive serialization/reconstruction.
+- Added rejection coverage for a noncanonical attachment identity rather than
+  silently normalizing or inferring an attachment.
+
+Verification:
+- Test source added only; tests, full .gridforge archive save/reopen, runtime
+  and CI were not run. Issue #937 remains open pending actual package round-trip,
+  GUI authoring/selection/edit/undo-redo and documented engineering workflow.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Full .gridforge phase-domain save/reopen regression
+Date: 2026-12-10
+Issue: #937
+
+- Extended ProjectPersistenceService package coverage with a phase-domain
+  Bus-conductor node carrying an exact attachment-N identity, a local earth
+  node, an earth reference and a valid EARTH_RETURN segment.
+- Saves and reopens a real .gridforge package, then asserts graph node/segment
+  identities, canonical Bus attachment reference, source provenance and
+  complex impedance are unchanged.
+
+Verification:
+- Test source added only; tests were not executed. GUI authoring/selection,
+  edit/undo-redo and documented engineer workflow remain outstanding. Issue
+  #937 stays open until the complete acceptance workflow is verified.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Startup recovery corrections applied directly to authoritative main
+Date: 2026-12-10
+Target: SubhenduMishra29/GridForge:main
+
+- Corrected TransientSLDPlaybackOverlay composition to pass
+  canvas_composition.view.graphics_scene as the existing scene property,
+  rather than invoking the GridScene object as a callable.
+- Captured ProjectLifecycle.activation_generation before close_project()
+  transitions and used that stable pre-close generation in ProjectClosed
+  event metadata, preventing cleanup from raising NameError after startup
+  composition fails.
+
+Commits:
+- 163cd82762a235b24c51b23ffa9c96da686248af — graphics scene property fix.
+- 44de16af0743eeab995d1a4d405adfa644f3d0f1 — project-close generation fix.
+
+Verification boundary:
+- Both source files fetched back from main after commit and exact corrections
+  confirmed.
+- The triggering startup CI log was reproduced and traced to these two defects.
+- A new push workflow run was not yet available at the time of this entry;
+  startup and DraftNetwork regression suites must be rerun before claiming
+  runtime acceptance. No issue is closed by this correction entry alone.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Explicit Simple Wire preview state and target glyphs
+Date: 2026-12-10
+Source: selected visual-preview tranche reconciled from PR #1528 onto current main
+
+- Added owner-scoped transient preview rendering for pending source, valid
+  target, invalid target, ambiguous endpoint and no-target states.
+- Rendered distinct endpoint glyphs and accessible tooltips; preview remains
+  transient, non-Core and non-persistent.
+- Integrated WireTool's computed obstacle-aware route and validation state.
+  When no collision-free path exists, the invalid target glyph is shown without
+  drawing a misleading direct chord.
+- Used QPointF coordinate accessors consistently in QGraphics geometry.
+- Added Qt scene regression source for valid, invalid and ambiguous preview
+  states and owner cleanup visibility.
+
+Verification:
+- Rebased by reapplying the changes to current main; tests, Qt runtime, GUI
+  and CI were not run. PR #1528 remains open for other interaction scope.
+======================================================================
+
+
+======================================================================
+GridForge V2 — DraftNetwork regression corrections
+Date: 2026-12-10
+Target: SubhenduMishra29/GridForge:main
+
+- SymbolBase serialization now emits absent optional standard_reference_id
+  as null and restores null/empty historical values as the empty optional
+  identity. This matches canonical SLD persistence validation.
+- DraftNetworkValidationError now derives from the Application ValidationError
+  contract and publishes stable DRAFT_NETWORK_VALIDATION_FAILED code plus
+  immutable structured diagnostic details. Expected preflight failures are
+  no longer collapsed into generic command execution errors.
+- Corrected the DraftConnection layer round-trip regression fixture to use
+  committed Core Bus endpoints (scope="core"), matching the stated purpose of
+  that test instead of referencing nonexistent draft equipment.
+- Startup corrections are recorded above.
+
+Commits:
+- 0ad2cb970acd99d3f683e49962e079540d092f59 — optional symbol reference codec.
+- 0fff441af1f589bb395937fe43a6e365196cdf81 — structured DraftNetwork validation.
+- 0fa55f201967a53f46b0665a7938803ba4ef7314 — correct committed-Bus test fixture.
+
+Verification:
+- Source changes committed to main; CI rerun pending at entry time.
+- Undo/redo history-scope failures remain under investigation. Do not claim
+  DraftNetwork lifecycle acceptance or close #937 until undo/redo, stale
+  snapshot, save/reload and end-to-end commit checks pass.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Document history scope reconciliation
+Date: 2026-12-10
+Target: SubhenduMishra29/GridForge:main
+
+- Runtime replacement now installs the Application-owned history scope
+  provider on the candidate CommandManager and restores the previous provider
+  if composition rollback is required.
+- CommandManager exposes its current history scope provider for transactional
+  composition restoration.
+- Headless Application compositions fall back to the bound SLDService document
+  identity when ProjectLifecycle has no presentation object. This preserves
+  document-scoped undo/redo ownership for commands executed against that SLD.
+
+Commits:
+- dbc89302989f67fc2c51e6e8a4b493bc592308e5 — install/restore provider and headless SLD scope.
+- 1e45cfdf18aa6520998cef8ade714d2d2a753d3e — expose provider for rollback.
+
+Verification:
+- Root CI is rerunning after these changes. Do not close #937 until the
+  undo/redo, stale snapshot, persistence and full DraftNetwork acceptance
+  cases pass.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Project-scoped DraftNetwork history acceptance alignment
+Date: 2026-12-10
+Target: SubhenduMishra29/GridForge:main
+
+- DraftNetwork-to-Core commit commands are intentionally project-scoped
+  because they mutate the shared Core Network. Updated the commit undo/redo
+  regression cases to request scope_kind="project" explicitly rather than
+  looking for those records in the active SLD document history.
+- Document-scoped draft authoring operations remain document-scoped; the
+  Application runtime replacement now installs the history scope provider
+  on each candidate CommandManager.
+
+Verification:
+- Test contract/source review only. No additional CI or test execution was
+  initiated after the latest changes. Keep the related issue open until the
+  user-requested verification pass is authorized and completed.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Engineer-owned SLD route bend editing
+Date: 2026-12-10
+Source: selected route-edit tranche reconciled from PR #1528 onto current main
+
+- Added route-bend insertion at the closest projected point on a selected
+  engineer-owned SLD path and removal of the nearest selected bend.
+- Expanded context actions to explicit Core, DraftNetwork and physical
+  instrumentation route identities; route metadata remains presentation-only.
+- Route edit controller validates routing mode, finite coordinates,
+  duplicate/zero-length bends and orthogonal horizontal/vertical segments.
+- Persists Core routes through SLDController, draft routes through the typed
+  UpdateDraftConnectionRouteCommand and instrumentation routes through their
+  existing carrier-specific Application boundary.
+- Route edit begin, bend movement and commit all retain geometry validation.
+- Removed duplicate projection_source property from the stale source.
+- Added focused route geometry regression source.
+
+Verification:
+- Fresh branch based on current main. Tests, Qt runtime, GUI, route edit/undo,
+  draft persistence and CI were not run. PR #1528 remains open for other work.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Focused Application read-model and transient compatibility port
+Date: 2026-12-10
+Source: SubhenduMishra29/GridForge PR #1690, reviewed and selectively ported
+Target: SubhenduMishra29/GridForge:main
+
+- Immutable read-model freezing now rejects recursive container cycles while
+  accepting repeated shared references that are not cyclic. Added focused
+  tests for self-referential mappings, nested list cycles and shared children.
+- Transient read-side projection now treats absent branch-current,
+  switch-state, switch-availability and conductor-temperature channels as
+  empty optional channels. The checks use explicit None/length handling to
+  avoid ambiguous truth-value behavior from array-like sources.
+- Restored ProjectWorkspaceAdapter as a backward-compatible alias and export
+  for ProjectWorkspaceApplicationAdapter.
+- PR #1690's history-scope provider installation/getter and headless SLD
+  document fallback are already present on current main; those hunks were
+  not duplicated. The PR's register-only text was not copied wholesale.
+
+Commits:
+- 7de9cbca22ada1eff991a6b836046e83a7589c42 — cycle-safe read-model freezing.
+- fecdcc0e7394b251b430487a3a507537693536c5 — optional transient channels.
+- 6ee81c365a683ef872dbf96ff85b7e2e3f58221b — workspace adapter alias.
+- e1e3bd6ded35c296681e5596a3c476c02161fd56 — cycle regression tests.
+
+Verification boundary:
+- CI/test execution is pending after these direct-main commits.
+- PR #1690 remains unmerged and its branch is divergent; its unique reviewed
+  changes have been ported directly. Reconcile and close it only after the
+  latest root workflow passes and a fresh diff confirms no remaining unique
+  changes.
+======================================================================
+
+
+- Follow-up to the first post-port DraftNetwork run: stale-snapshot rejection
+  correctly raises the new structured DraftNetworkValidationError
+  (Application ValidationError). Updated the regression assertion from the
+  former generic ValueError expectation to the precise structured exception;
+  the rejection and draft-retention behavior remain asserted.
+- Follow-up test commit: 8bb6120d068d1296de0b296bf3020ae7a25798b8.

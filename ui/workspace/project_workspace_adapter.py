@@ -937,4 +937,12 @@ class ProjectWorkspaceApplicationAdapter:
         )
 
 
-__all__ = ["ProjectWorkspaceApplicationAdapter", "ProjectWorkspaceChanged", "WorkspaceUpdateHandler"]
+# Backward-compatible public name retained for existing workspace consumers.
+ProjectWorkspaceAdapter = ProjectWorkspaceApplicationAdapter
+
+__all__ = [
+    "ProjectWorkspaceAdapter",
+    "ProjectWorkspaceApplicationAdapter",
+    "ProjectWorkspaceChanged",
+    "WorkspaceUpdateHandler",
+]

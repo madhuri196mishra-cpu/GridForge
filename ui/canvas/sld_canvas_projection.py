@@ -25,6 +25,8 @@ from ui.equipment.symbol.symbol_base import SymbolBase
 from ui.sld.sld_model import SLDAnnotationBlock, SLDConnection, SLDModel, SLDNode, SLDEndpoint, SLDRoute, SLDPresentationLayer
 from ui.sld.instrumentation_wiring_projection import SLDInstrumentationWiringProjection
 from ui.canvas.draft_sld_projection import DraftSLDCanvasSnapshot
+from core.network.phase_domain_conductor_network import PhaseDomainConductorNetwork
+from ui.phase_domain.phase_domain_sld_projection import PhaseDomainCanvasOverlay, PhaseDomainSLDProjection
 
 
 def _freeze_projection_value(value: Any) -> Any:
@@ -107,6 +109,7 @@ class SLDCanvasSnapshot:
     connections: tuple[SLDCanvasConnection, ...]
     annotations: tuple[SLDCanvasAnnotation, ...] = ()
     physical_wiring_diagnostics: tuple[str, ...] = ()
+    phase_domain_overlay: PhaseDomainCanvasOverlay | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +166,7 @@ class SLDCanvasProjection:
         layers: tuple[SLDPresentationLayer, ...] | list[SLDPresentationLayer] = (),
         instrumentation_wiring: SLDInstrumentationWiringProjection | None = None,
         terminal_block_layouts: Mapping[str, Mapping[str, Any]] | None = None,
+        phase_domain_graph: PhaseDomainConductorNetwork | None = None,
     ) -> SLDCanvasSnapshot:
         """Project SLD structure and resolve annotation values from Application read models."""
         if not isinstance(model, SLDModel):
@@ -197,6 +201,12 @@ class SLDCanvasProjection:
         project_started = perf_counter()
         if instrumentation_wiring is not None and not isinstance(instrumentation_wiring, SLDInstrumentationWiringProjection):
             raise TypeError("instrumentation_wiring must be an SLDInstrumentationWiringProjection or None.")
+        if phase_domain_graph is not None and not isinstance(phase_domain_graph, PhaseDomainConductorNetwork):
+            raise TypeError("phase_domain_graph must be an Application-provided PhaseDomainConductorNetwork or None.")
+        phase_domain_overlay = (
+            PhaseDomainSLDProjection.project(phase_domain_graph, model.nodes)
+            if phase_domain_graph is not None else None
+        )
         layer_by_id = {layer.layer_id: layer for layer in layers}
         if not layer_by_id:
             layer_by_id = {"default": SLDPresentationLayer("default", "Default")}
@@ -339,6 +349,7 @@ class SLDCanvasProjection:
         snapshot = SLDCanvasSnapshot(
             nodes=nodes, connections=connections, annotations=annotations,
             physical_wiring_diagnostics=physical_diagnostics,
+            phase_domain_overlay=phase_domain_overlay,
         )
         self._last_project_metrics = {
             "node_count": len(snapshot.nodes),
@@ -346,6 +357,9 @@ class SLDCanvasProjection:
             "annotation_count": len(snapshot.annotations),
             "physical_wiring_connection_count": physical_connection_count,
             "physical_wiring_diagnostic_count": len(physical_diagnostics),
+            "phase_domain_overlay_node_count": 0 if phase_domain_overlay is None else len(phase_domain_overlay.nodes),
+            "phase_domain_overlay_segment_count": 0 if phase_domain_overlay is None else len(phase_domain_overlay.segments),
+            "phase_domain_overlay_diagnostic_count": 0 if phase_domain_overlay is None else len(phase_domain_overlay.diagnostics),
             "layer_count": len(layer_by_id),
             "project_seconds": max(0.0, perf_counter() - project_started),
         }

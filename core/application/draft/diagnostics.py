@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+from ..errors import ValidationError
 from typing import Any
 
 
@@ -94,7 +96,7 @@ class DraftValidationDiagnostic:
         return None
 
 
-class DraftNetworkValidationError(ValueError):
+class DraftNetworkValidationError(ValidationError):
     """Expected commit-preflight failure carrying immutable actionable diagnostics."""
 
     def __init__(self, diagnostics: tuple[DraftValidationDiagnostic, ...] | list[DraftValidationDiagnostic]):
@@ -105,7 +107,18 @@ class DraftNetworkValidationError(ValueError):
             raise TypeError("DraftNetworkValidationError diagnostics must be DraftValidationDiagnostic values.")
         self.diagnostics = normalized
         summary = "; ".join(item.message for item in normalized)
-        super().__init__(f"Draft validation failed: {summary}")
+        super().__init__(
+            "DRAFT_NETWORK_VALIDATION_FAILED",
+            f"Draft validation failed: {summary}",
+            details={
+                "diagnostics": tuple({
+                    "code": item.code,
+                    "message": item.message,
+                    "severity": item.severity,
+                    "corrective_action": item.corrective_action,
+                } for item in normalized),
+            },
+        )
 
 
 __all__ = ["DraftValidationDiagnostic", "DraftNetworkValidationError"]

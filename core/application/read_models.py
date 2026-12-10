@@ -46,17 +46,29 @@ _CANONICAL_ATTRIBUTES: dict[str, tuple[str, ...]] = {
 }
 
 
-def _freeze(value: Any) -> Any:
-    """Recursively freeze supported container values for read-side snapshots."""
-    if isinstance(value, Mapping):
-        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
-    if isinstance(value, list):
-        return tuple(_freeze(item) for item in value)
-    if isinstance(value, tuple):
-        return tuple(_freeze(item) for item in value)
-    if isinstance(value, set):
-        return frozenset(_freeze(item) for item in value)
-    return value
+def _freeze(value: Any, _active: set[int] | None = None) -> Any:
+    """Recursively freeze supported containers and reject cyclic values.
+
+    Track only the active recursion path so repeated non-cyclic references are
+    accepted while true cycles fail deterministically.
+    """
+    if not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+        return value
+    active = set() if _active is None else _active
+    identity = id(value)
+    if identity in active:
+        raise ValueError("cyclic values are not supported in immutable read models")
+    active.add(identity)
+    try:
+        if isinstance(value, Mapping):
+            return MappingProxyType({
+                key: _freeze(item, active) for key, item in value.items()
+            })
+        if isinstance(value, (list, tuple)):
+            return tuple(_freeze(item, active) for item in value)
+        return frozenset(_freeze(item, active) for item in value)
+    finally:
+        active.remove(identity)
 
 
 @dataclass(frozen=True, slots=True)

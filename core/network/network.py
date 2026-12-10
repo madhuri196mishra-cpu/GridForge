@@ -383,6 +383,70 @@ class Network:
         self._phase_domain_nodes[node.node_id] = node
         self._invalidate_topology()
 
+    def replace_phase_domain_node(self, node: PhaseDomainConductorNode) -> PhaseDomainConductorNode:
+        """Replace one existing conductor node after validating the full candidate graph."""
+        if not isinstance(node, PhaseDomainConductorNode):
+            raise TypeError("node must be a PhaseDomainConductorNode.")
+        current = self._phase_domain_nodes.get(node.node_id)
+        if current is None:
+            raise KeyError(f"Phase-domain node not found: {node.node_id}")
+        candidate_nodes = tuple(sorted(
+            (node if item.node_id == node.node_id else item for item in self.phase_domain_nodes),
+            key=lambda item: item.node_id,
+        ))
+        from .phase_domain_conductor_network import PhaseDomainConductorNetwork
+        PhaseDomainConductorNetwork(
+            project_id="NETWORK_VALIDATION", activation_generation=1,
+            topology_revision=self.topology_revision, nodes=candidate_nodes,
+            connections=self.phase_domain_connections,
+        )
+        registered = {element.id: element for element in self.registry._objects.values()}
+        if node.bus_id is not None:
+            bus = registered.get(node.bus_id)
+            if bus is None or str(getattr(bus, "element_type", "")).strip().lower() not in {"bus", "buses"}:
+                raise ValueError(f"Phase-domain node '{node.node_id}' references a missing or non-Bus identity '{node.bus_id}'.")
+        if node.equipment_id is not None:
+            owner = registered.get(node.equipment_id)
+            if owner is None:
+                raise ValueError(f"Phase-domain node '{node.node_id}' references unregistered equipment '{node.equipment_id}'.")
+            roles = {str(getattr(item, "role", "")).strip().upper() for item in getattr(owner, "terminals", ())}
+            if node.terminal_role not in roles:
+                raise ValueError(f"Phase-domain node '{node.node_id}' references unknown terminal role on '{node.equipment_id}'.")
+            if node.kind.value == "BRANCH_TERMINAL":
+                system = getattr(owner, "conductor_system", None)
+                if system is None:
+                    raise ValueError(f"Branch terminal node '{node.node_id}' has no explicit Core conductor inventory.")
+                declared = {item.conductor_id: item.role.value for item in system.conductors}
+                if declared.get(node.conductor_id) != node.conductor_role:
+                    raise ValueError(f"Branch terminal node '{node.node_id}' contradicts the Core conductor inventory.")
+        self._phase_domain_nodes[node.node_id] = node
+        self._invalidate_topology()
+        return current
+
+    def replace_phase_domain_connection(self, connection: PhaseDomainConnection) -> PhaseDomainConnection:
+        """Replace one existing segment after validating endpoints and the complete graph."""
+        if not isinstance(connection, PhaseDomainConnection):
+            raise TypeError("connection must be a PhaseDomainConnection.")
+        current = self._phase_domain_connections.get(connection.connection_id)
+        if current is None:
+            raise KeyError(f"Phase-domain connection not found: {connection.connection_id}")
+        if connection.from_node_id not in self._phase_domain_nodes or connection.to_node_id not in self._phase_domain_nodes:
+            raise ValueError("Phase-domain connection references an unregistered node.")
+        candidate = tuple(sorted(
+            (connection if item.connection_id == connection.connection_id else item
+             for item in self.phase_domain_connections),
+            key=lambda item: item.connection_id,
+        ))
+        from .phase_domain_conductor_network import PhaseDomainConductorNetwork
+        PhaseDomainConductorNetwork(
+            project_id="NETWORK_VALIDATION", activation_generation=1,
+            topology_revision=self.topology_revision, nodes=self.phase_domain_nodes,
+            connections=candidate,
+        )
+        self._phase_domain_connections[connection.connection_id] = connection
+        self._invalidate_topology()
+        return current
+
     def remove_phase_domain_node(self, node_id: str) -> PhaseDomainConductorNode:
         if any(node_id in {edge.from_node_id, edge.to_node_id} for edge in self._phase_domain_connections.values()):
             raise ValueError("Cannot remove a phase-domain node while connections reference it.")

@@ -11,8 +11,10 @@ from ..command import Command
 from ..reversible import ReversibleCommand
 
 CREATE_PHASE_DOMAIN_NODE = "connectivity.create_phase_domain_node"
+UPDATE_PHASE_DOMAIN_NODE = "connectivity.update_phase_domain_node"
 REMOVE_PHASE_DOMAIN_NODE = "connectivity.remove_phase_domain_node"
 CREATE_PHASE_DOMAIN_CONNECTION = "connectivity.create_phase_domain_connection"
+UPDATE_PHASE_DOMAIN_CONNECTION = "connectivity.update_phase_domain_connection"
 REMOVE_PHASE_DOMAIN_CONNECTION = "connectivity.remove_phase_domain_connection"
 
 
@@ -30,6 +32,46 @@ class CreatePhaseDomainNodeCommand(ReversibleCommand):
         return RemovePhaseDomainNodeCommand(node_id=node.node_id, node=node,
                                              correlation_id=self.correlation_id,
                                              causation_id=self.command_id)
+
+
+class UpdatePhaseDomainNodeCommand(ReversibleCommand):
+    def __init__(self, *, node: PhaseDomainConductorNode, previous: PhaseDomainConductorNode,
+                 command_id: UUID | None = None, correlation_id: UUID | None = None,
+                 causation_id: UUID | None = None) -> None:
+        if not isinstance(node, PhaseDomainConductorNode) or not isinstance(previous, PhaseDomainConductorNode):
+            raise TypeError("node and previous must be PhaseDomainConductorNode instances.")
+        if node.node_id != previous.node_id:
+            raise ValueError("Updated node must preserve its canonical node_id.")
+        super().__init__(command_type=UPDATE_PHASE_DOMAIN_NODE,
+                         payload={"node": node, "previous": previous},
+                         command_id=command_id or uuid4(), correlation_id=correlation_id,
+                         causation_id=causation_id)
+
+    def inverse(self) -> Command:
+        return UpdatePhaseDomainNodeCommand(
+            node=self.payload["previous"], previous=self.payload["node"],
+            correlation_id=self.correlation_id, causation_id=self.command_id,
+        )
+
+
+class UpdatePhaseDomainConnectionCommand(ReversibleCommand):
+    def __init__(self, *, connection: PhaseDomainConnection, previous: PhaseDomainConnection,
+                 command_id: UUID | None = None, correlation_id: UUID | None = None,
+                 causation_id: UUID | None = None) -> None:
+        if not isinstance(connection, PhaseDomainConnection) or not isinstance(previous, PhaseDomainConnection):
+            raise TypeError("connection and previous must be PhaseDomainConnection instances.")
+        if connection.connection_id != previous.connection_id:
+            raise ValueError("Updated segment must preserve its canonical connection_id.")
+        super().__init__(command_type=UPDATE_PHASE_DOMAIN_CONNECTION,
+                         payload={"connection": connection, "previous": previous},
+                         command_id=command_id or uuid4(), correlation_id=correlation_id,
+                         causation_id=causation_id)
+
+    def inverse(self) -> Command:
+        return UpdatePhaseDomainConnectionCommand(
+            connection=self.payload["previous"], previous=self.payload["connection"],
+            correlation_id=self.correlation_id, causation_id=self.command_id,
+        )
 
 
 class RemovePhaseDomainNodeCommand(ReversibleCommand):
@@ -96,8 +138,8 @@ class RemovePhaseDomainConnectionCommand(ReversibleCommand):
 
 
 __all__ = [
-    "CREATE_PHASE_DOMAIN_NODE", "REMOVE_PHASE_DOMAIN_NODE",
-    "CREATE_PHASE_DOMAIN_CONNECTION", "REMOVE_PHASE_DOMAIN_CONNECTION",
-    "CreatePhaseDomainNodeCommand", "RemovePhaseDomainNodeCommand",
-    "CreatePhaseDomainConnectionCommand", "RemovePhaseDomainConnectionCommand",
+    "CREATE_PHASE_DOMAIN_NODE", "UPDATE_PHASE_DOMAIN_NODE", "REMOVE_PHASE_DOMAIN_NODE",
+    "CREATE_PHASE_DOMAIN_CONNECTION", "UPDATE_PHASE_DOMAIN_CONNECTION", "REMOVE_PHASE_DOMAIN_CONNECTION",
+    "CreatePhaseDomainNodeCommand", "UpdatePhaseDomainNodeCommand", "RemovePhaseDomainNodeCommand",
+    "CreatePhaseDomainConnectionCommand", "UpdatePhaseDomainConnectionCommand", "RemovePhaseDomainConnectionCommand",
 ]

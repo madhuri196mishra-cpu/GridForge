@@ -63,6 +63,7 @@ class SLDConnectionItem(QGraphicsPathItem):
         self._instrumentation_route_identity = instrumentation_route_identity
         self._route_points: tuple[tuple[float, float], ...] = ()
         self._route_ownership = "auto"
+        self._routing_mode = "orthogonal"
         self._visual_source = QPointF()
         self._visual_target = QPointF()
         self._visual_state = VisualState.NORMAL
@@ -90,6 +91,14 @@ class SLDConnectionItem(QGraphicsPathItem):
         return self._core_connection_id
 
     @property
+    def draft_connection_id(self) -> str | None:
+        return self._presentation_id if self._projection_source == "draft_network" else None
+
+    @property
+    def projection_source(self) -> str | None:
+        return self._projection_source
+
+    @property
     def source_object_id(self) -> str:
         return self._source_object_id
 
@@ -114,10 +123,6 @@ class SLDConnectionItem(QGraphicsPathItem):
         return self._presentation_owner
 
     @property
-    def projection_source(self) -> str | None:
-        return self._projection_source
-
-    @property
     def route_ownership(self) -> str:
         return self._route_ownership
 
@@ -133,7 +138,7 @@ class SLDConnectionItem(QGraphicsPathItem):
         if state in {VisualState.NORMAL, VisualState.HOVER}:
             state = VisualState.SELECTED if self.isSelected() else (VisualState.HOVER if self.isUnderMouse() else VisualState.NORMAL)
         elif state == VisualState.PREVIEW and self.isSelected():
-            # Uncommitted Simple Wires retain their preview identity when idle, but explicit
+            # Draft wires retain their preview identity when idle, but explicit
             # selection must remain visible in the canvas.
             state = VisualState.SELECTED
         self.setPen(visual_pen(role, state, width=2.0))
@@ -160,13 +165,17 @@ class SLDConnectionItem(QGraphicsPathItem):
         points: Iterable[tuple[float, float]] = (),
         *,
         ownership: str = "auto",
+        routing_mode: str = "orthogonal",
     ) -> None:
         if ownership not in {"auto", "engineer"}:
             raise ValueError("route ownership must be 'auto' or 'engineer'")
+        if routing_mode not in {"direct", "orthogonal", "manual"}:
+            raise ValueError("routing_mode must be 'orthogonal' or 'manual'")
         self._visual_source = QPointF(float(source.x()), float(source.y()))
         self._visual_target = QPointF(float(target.x()), float(target.y()))
         self._route_points = tuple((float(x), float(y)) for x, y in points)
         self._route_ownership = ownership
+        self._routing_mode = routing_mode
         self._rebuild_visual_path()
 
     def visual_endpoints(self) -> tuple[tuple[float, float], tuple[float, float]]:
@@ -292,6 +301,9 @@ class SLDConnectionItem(QGraphicsPathItem):
             "connection_id": self._presentation_id,
             "core_connection_id": self._core_connection_id,
             "points": proposed_route,
+            "routing_mode": "manual" if self._routing_mode == "direct" else self._routing_mode,
+            "source_point": (float(self._visual_source.x()), float(self._visual_source.y())),
+            "target_point": (float(self._visual_target.x()), float(self._visual_target.y())),
         }
         if is_instrumentation:
             kind, carrier_id, segment_index = self._instrumentation_route_identity
@@ -312,6 +324,8 @@ class SLDConnectionItem(QGraphicsPathItem):
         is_instrumentation = self._projection_source == "instrumentation_wiring" and self._instrumentation_route_identity is not None
         if self._core_connection_id is None and not is_draft and not is_instrumentation:
             raise RuntimeError("Cannot edit route without an explicit Core, DraftNetwork or physical carrier identity.")
+        if self._route_ownership != "engineer":
+            raise RuntimeError("Only engineer-owned routes can be edited.")
         if isinstance(index, bool) or not isinstance(index, int) or index < 0 or index >= len(self._route_points):
             raise IndexError(index)
         if any(
@@ -332,6 +346,9 @@ class SLDConnectionItem(QGraphicsPathItem):
             "connection_id": self._presentation_id,
             "core_connection_id": self._core_connection_id,
             "points": proposed_route,
+            "routing_mode": self._routing_mode,
+            "source_point": (float(self._visual_source.x()), float(self._visual_source.y())),
+            "target_point": (float(self._visual_target.x()), float(self._visual_target.y())),
         }
         if is_instrumentation:
             kind, carrier_id, segment_index = self._instrumentation_route_identity
@@ -340,6 +357,72 @@ class SLDConnectionItem(QGraphicsPathItem):
             request["draft_connection_id"] = self._presentation_id
         self.route_edit_requested.emit(request)
         return proposed_route
+
+    def remove_bend(self, index: int) -> tuple[tuple[float, float], ...]:
+        """Request removal of one engineer-authored intermediate route bend."""
+        is_draft = self._projection_source == "draft_network"
+        is_instrumentation = (
+            self._projection_source == "instrumentation_wiring"
+            and self._instrumentation_route_identity is not None
+        )
+        if self._core_connection_id is None and not is_draft and not is_instrumentation:
+            raise RuntimeError("Cannot edit route without an explicit Core, DraftNetwork or physical carrier identity.")
+        if self._route_ownership != "engineer":
+            raise RuntimeError("Only engineer-owned routes can be edited.")
+        if isinstance(index, bool) or not isinstance(index, int) or index < 0 or index >= len(self._route_points):
+            raise IndexError(index)
+        points = tuple(point for position, point in enumerate(self._route_points) if position != index)
+        request = {
+            "connection_id": self._presentation_id,
+            "core_connection_id": self._core_connection_id,
+            "points": points,
+            "routing_mode": self._routing_mode,
+            "source_point": (float(self._visual_source.x()), float(self._visual_source.y())),
+            "target_point": (float(self._visual_target.x()), float(self._visual_target.y())),
+        }
+        if is_instrumentation:
+            kind, carrier_id, segment_index = self._instrumentation_route_identity
+            request.update({
+                "instrumentation_wiring": True,
+                "carrier_kind": kind,
+                "carrier_id": carrier_id,
+                "segment_index": segment_index,
+            })
+            if not points:
+                request["clear_route"] = True
+        if is_draft:
+            request["draft_connection_id"] = self._presentation_id
+        self.route_edit_requested.emit(request)
+        return points
+
+    def insert_bend_at(self, position: QPointF) -> tuple[tuple[float, float], ...]:
+        """Insert a bend at the closest projected point on any supported route."""
+        px, py = float(position.x()), float(position.y())
+        polyline = [
+            (float(self._visual_source.x()), float(self._visual_source.y())),
+            *self._route_points,
+            (float(self._visual_target.x()), float(self._visual_target.y())),
+        ]
+        best_distance = float("inf")
+        best_index = 0
+        best_point = None
+        for index, (start, end) in enumerate(zip(polyline, polyline[1:])):
+            ax, ay = start
+            bx, by = end
+            dx, dy = bx - ax, by - ay
+            length_sq = dx * dx + dy * dy
+            if length_sq <= 0.0:
+                continue
+            ratio = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length_sq))
+            nearest = (ax + ratio * dx, ay + ratio * dy)
+            distance = math.hypot(px - nearest[0], py - nearest[1])
+            if distance < best_distance:
+                best_distance = distance
+                best_index = index
+                best_point = nearest
+        if best_point is None:
+            raise ValueError("SLD connection has no non-zero route segment.")
+        return self.insert_bend(best_index, best_point[0], best_point[1])
 
     def insert_instrumentation_bend_at(self, position: QPointF) -> tuple[tuple[float, float], ...]:
         """Insert a bend at a scene position near this physical conductor path."""
@@ -369,18 +452,47 @@ class SLDConnectionItem(QGraphicsPathItem):
         return self.insert_bend(best_index, px, py)
 
     def contextMenuEvent(self, event) -> None:
-        """Expose physical route bend and reset actions directly on the SLD path."""
-        if self._projection_source != "instrumentation_wiring" or self._instrumentation_route_identity is None:
+        """Expose supported route editing actions on engineer-owned SLD paths."""
+        can_edit = (
+            self._projection_source == "instrumentation_wiring"
+            and self._instrumentation_route_identity is not None
+        ) or self._core_connection_id is not None or self._projection_source == "draft_network"
+        if not can_edit:
             event.ignore()
             return
         menu = QMenu()
         add_bend_action = menu.addAction("Add bend here")
+        remove_bend_action = None
+        nearest_index = None
+        if self._route_ownership == "engineer" and self._route_points:
+            px, py = float(event.scenePos().x()), float(event.scenePos().y())
+            distances = [
+                math.hypot(px - point[0], py - point[1])
+                for point in self._route_points
+            ]
+            nearest_index = min(range(len(distances)), key=distances.__getitem__)
+            if distances[nearest_index] <= 14.0:
+                remove_bend_action = menu.addAction(
+                    f"Remove bend {nearest_index + 1}"
+                )
         reset_action = None
-        if self._route_ownership == "engineer":
+        if (
+            self._projection_source == "instrumentation_wiring"
+            and self._instrumentation_route_identity is not None
+            and self._route_ownership == "engineer"
+        ):
             reset_action = menu.addAction("Reset to automatic route")
         selected = menu.exec(event.screenPos())
         if selected is add_bend_action:
-            self.insert_instrumentation_bend_at(event.scenePos())
+            position = event.scenePos()
+            if self._projection_source == "instrumentation_wiring":
+                self.insert_instrumentation_bend_at(position)
+            else:
+                self.insert_bend_at(position)
+            event.accept()
+            return
+        if remove_bend_action is not None and selected is remove_bend_action:
+            self.remove_bend(nearest_index)
             event.accept()
             return
         if reset_action is not None and selected is reset_action:

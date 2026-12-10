@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from typing import Any, Mapping
+import math
 
 from core.application.commands.draft_commands import UpdateDraftConnectionRouteCommand
 
@@ -21,6 +22,9 @@ class SLDRouteEditController:
         self._connection_id: str | None = None
         self._core_connection_id: str | None = None
         self._points: list[tuple[float, float]] = []
+        self._routing_mode = "manual"
+        self._source_point: tuple[float, float] | None = None
+        self._target_point: tuple[float, float] | None = None
 
     def bind_refresh_callback(self, callback: Any) -> None:
         if not callable(callback):
@@ -31,12 +35,59 @@ class SLDRouteEditController:
         if self._refresh_callback is not None:
             self._refresh_callback()
 
+    @staticmethod
+    def _validate_route_geometry(points: Any, *, source_point: Any, target_point: Any, routing_mode: str) -> tuple[tuple[float, float], ...]:
+        if routing_mode not in {"direct", "orthogonal", "manual"}:
+            raise ValueError(f"Unsupported route mode: {routing_mode!r}")
+        if not isinstance(points, (tuple, list)):
+            raise TypeError("route points must be a sequence.")
+
+        def point(value: Any, name: str) -> tuple[float, float]:
+            if not isinstance(value, (tuple, list)) or len(value) != 2:
+                raise TypeError(f"{name} must contain exactly two coordinates.")
+            try:
+                x, y = float(value[0]), float(value[1])
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"{name} coordinates must be finite numbers.") from exc
+            if not math.isfinite(x) or not math.isfinite(y):
+                raise ValueError(f"{name} coordinates must be finite numbers.")
+            return x, y
+
+        normalized = tuple(point(item, f"route point {index}") for index, item in enumerate(points))
+        source = None if source_point is None else point(source_point, "source endpoint")
+        target = None if target_point is None else point(target_point, "target endpoint")
+        if any(left == right for left, right in zip(normalized, normalized[1:])):
+            raise ValueError("Route contains a zero-length segment between consecutive bends.")
+        if source is not None and normalized and source == normalized[0]:
+            raise ValueError("Route begins with a zero-length segment.")
+        if target is not None and normalized and target == normalized[-1]:
+            raise ValueError("Route ends with a zero-length segment.")
+        if routing_mode == "direct":
+            if normalized:
+                raise ValueError("Direct routes cannot contain intermediate bends.")
+            if source is not None and target is not None and source == target:
+                raise ValueError("Direct route endpoints must be distinct.")
+            return normalized
+        if routing_mode != "orthogonal":
+            return normalized
+        if source is None or target is None:
+            raise ValueError("Orthogonal route editing requires resolved source and target anchors.")
+        polyline = (source, *normalized, target)
+        for start, end in zip(polyline, polyline[1:]):
+            if start == end:
+                raise ValueError("Orthogonal route contains a zero-length segment.")
+            if start[0] != end[0] and start[1] != end[1]:
+                raise ValueError("Orthogonal route rejected: every source, bend and target segment must be horizontal or vertical.")
+        return normalized
     def begin(
         self,
         connection_id: str,
         points: tuple[tuple[float, float], ...] | list[tuple[float, float]],
         *,
         core_connection_id: str | None = None,
+        routing_mode: str = "manual",
+        source_point: Any = None,
+        target_point: Any = None,
     ) -> None:
         if not isinstance(connection_id, str) or not connection_id:
             raise ValueError("connection_id must be a non-empty presentation identity")
@@ -44,16 +95,28 @@ class SLDRouteEditController:
             not isinstance(core_connection_id, str) or not core_connection_id
         ):
             raise ValueError("core_connection_id must be a non-empty string when provided")
+        normalized = self._validate_route_geometry(
+            points,
+            source_point=source_point,
+            target_point=target_point,
+            routing_mode=routing_mode,
+        )
         self._connection_id = connection_id
         self._core_connection_id = core_connection_id
-        self._points = [(float(x), float(y)) for x, y in points]
+        self._points = list(normalized)
+        self._routing_mode = routing_mode
+        self._source_point = None if source_point is None else (float(source_point[0]), float(source_point[1]))
+        self._target_point = None if target_point is None else (float(target_point[0]), float(target_point[1]))
 
     def move_bend(self, index: int, x: float, y: float) -> None:
         if self._connection_id is None:
             raise RuntimeError("No SLD route edit is active")
         if index < 0 or index >= len(self._points):
             raise IndexError(index)
-        self._points[index] = (float(x), float(y))
+        candidate = (float(x), float(y))
+        if not math.isfinite(candidate[0]) or not math.isfinite(candidate[1]):
+            raise ValueError("Route bend coordinates must be finite.")
+        self._points[index] = candidate
 
     def handle_route_edit_request(self, request: Any) -> None:
         """Commit one graphics-item route edit through SLDController/Application."""
@@ -81,6 +144,13 @@ class SLDRouteEditController:
                 clearer(carrier_kind, carrier_id, segment_index)
                 self._refresh_after_edit()
                 return
+            routing_mode = str(request.get("routing_mode", "manual"))
+            points = self._validate_route_geometry(
+                points,
+                source_point=request.get("source_point"),
+                target_point=request.get("target_point"),
+                routing_mode=routing_mode,
+            )
             setter = getattr(self._controller, "set_instrumentation_wiring_route", None)
             if not callable(setter):
                 raise RuntimeError("SLDController does not expose physical wiring route persistence.")
@@ -98,13 +168,18 @@ class SLDRouteEditController:
             if not isinstance(snapshot, Mapping):
                 raise RuntimeError("No active DraftNetwork is available for route editing.")
             points = request.get("points")
-            if not isinstance(points, (tuple, list)):
-                raise TypeError("draft route edit request requires route points")
+            routing_mode = str(request.get("routing_mode", "manual"))
+            points = self._validate_route_geometry(
+                points,
+                source_point=request.get("source_point"),
+                target_point=request.get("target_point"),
+                routing_mode=routing_mode,
+            )
             result = executor(UpdateDraftConnectionRouteCommand(
                 project_id=str(snapshot.get("project_id", "")),
                 activation_generation=snapshot.get("activation_generation"),
                 connection_id=draft_connection_id,
-                route={"routing_mode": "manual", "ownership": "engineer", "points": [list(point) for point in points]},
+                route={"routing_mode": routing_mode, "ownership": "engineer", "points": [list(point) for point in points]},
                 document_id=getattr(
                     getattr(self._controller, "active_document", None),
                     "document_id",
@@ -125,10 +200,20 @@ class SLDRouteEditController:
             raise ValueError("route edit request requires explicit core_connection_id")
         if not isinstance(points, (tuple, list)):
             raise TypeError("route edit request requires route points")
+        routing_mode = str(request.get("routing_mode", "manual"))
+        points = self._validate_route_geometry(
+            points,
+            source_point=request.get("source_point"),
+            target_point=request.get("target_point"),
+            routing_mode=routing_mode,
+        )
         self.begin(
             presentation_connection_id,
             points,
             core_connection_id=core_connection_id,
+            routing_mode=routing_mode,
+            source_point=request.get("source_point"),
+            target_point=request.get("target_point"),
         )
         self.commit()
 
@@ -136,13 +221,19 @@ class SLDRouteEditController:
         if self._connection_id is None:
             raise RuntimeError("No SLD route edit is active")
         try:
+            points = self._validate_route_geometry(
+                self._points,
+                source_point=self._source_point,
+                target_point=self._target_point,
+                routing_mode=self._routing_mode,
+            )
             # The controller/Application command is the only persistence
             # boundary.  Do not update graphics here; a successful command
             # causes the canonical SLD projection to be refreshed.
             self._controller.set_connection_route(
                 self._connection_id,
-                tuple(self._points),
-                routing_mode="manual",
+                tuple(points),
+                routing_mode=self._routing_mode,
                 core_connection_id=self._core_connection_id,
             )
         finally:
@@ -154,6 +245,9 @@ class SLDRouteEditController:
         self._connection_id = None
         self._core_connection_id = None
         self._points = []
+        self._routing_mode = "manual"
+        self._source_point = None
+        self._target_point = None
 
 
 __all__ = ["SLDRouteEditController"]

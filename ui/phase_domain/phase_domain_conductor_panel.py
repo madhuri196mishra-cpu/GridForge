@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Any
 
 from core.network.phase_domain_conductor_network import (
@@ -28,6 +29,8 @@ class PhaseDomainConductorPanel(QWidget):
         self.setObjectName("PhaseDomainConductorInspector")
         self._session: PhaseDomainConductorEditorSession | None = None
         self._terminal_references: tuple[Any, ...] = ()
+        self._editing_node_id: str | None = None
+        self._editing_connection_id: str | None = None
 
         self._tabs = QTabWidget(self)
         self._overview_tab = QWidget(self)
@@ -41,6 +44,9 @@ class PhaseDomainConductorPanel(QWidget):
         self._details.setWordWrap(True)
         self._refresh_button = QPushButton("Refresh physical conductors", self)
         self._refresh_button.clicked.connect(self.refresh)
+        self._edit_button = QPushButton("Edit selected record", self)
+        self._edit_button.setEnabled(False)
+        self._edit_button.clicked.connect(self.load_selected_for_edit)
         self._remove_button = QPushButton("Remove selected record", self)
         self._remove_button.setEnabled(False)
         self._remove_button.clicked.connect(self.remove_selected)
@@ -49,6 +55,7 @@ class PhaseDomainConductorPanel(QWidget):
         overview.addWidget(self._records)
         overview.addWidget(self._details)
         overview.addWidget(self._refresh_button)
+        overview.addWidget(self._edit_button)
         overview.addWidget(self._remove_button)
 
         self._node_tab = self._build_node_tab()
@@ -106,8 +113,12 @@ class PhaseDomainConductorPanel(QWidget):
         self._preview_node_button.clicked.connect(self.preview_node)
         self._create_node_button = QPushButton("Create node", group)
         self._create_node_button.clicked.connect(self.create_node)
+        self._update_node_button = QPushButton("Save node changes", group)
+        self._update_node_button.setEnabled(False)
+        self._update_node_button.clicked.connect(self.update_node)
         actions.addWidget(self._preview_node_button)
         actions.addWidget(self._create_node_button)
+        actions.addWidget(self._update_node_button)
         form.addRow(actions)
         root.addWidget(group)
         root.addStretch(1)
@@ -152,8 +163,12 @@ class PhaseDomainConductorPanel(QWidget):
         self._preview_segment_button.clicked.connect(self.preview_connection)
         self._create_segment_button = QPushButton("Create segment", group)
         self._create_segment_button.clicked.connect(self.create_connection)
+        self._update_segment_button = QPushButton("Save segment changes", group)
+        self._update_segment_button.setEnabled(False)
+        self._update_segment_button.clicked.connect(self.update_connection)
         actions.addWidget(self._preview_segment_button)
         actions.addWidget(self._create_segment_button)
+        actions.addWidget(self._update_segment_button)
         form.addRow(actions)
         root.addWidget(group)
         root.addStretch(1)
@@ -165,9 +180,14 @@ class PhaseDomainConductorPanel(QWidget):
 
     def clear(self) -> None:
         self._session = None
+        self._editing_node_id = None
+        self._editing_connection_id = None
         self._records.clear()
         self._details.setText("Select a physical conductor node or segment.")
+        self._edit_button.setEnabled(False)
         self._remove_button.setEnabled(False)
+        self._update_node_button.setEnabled(False)
+        self._update_segment_button.setEnabled(False)
         self._status.setText("No active project is available.")
 
     def _on_node_kind_changed(self, *_args: Any) -> None:
@@ -249,7 +269,7 @@ class PhaseDomainConductorPanel(QWidget):
             PhaseDomainNodeKind.FAULT_NODE,
         } and not conductor_id:
             raise ValueError("Physical conductor identity is required for this node kind.")
-        return PhaseDomainConductorNode(
+        node = PhaseDomainConductorNode(
             node_id=node_id,
             kind=kind,
             conductor_role=role,
@@ -260,6 +280,16 @@ class PhaseDomainConductorPanel(QWidget):
             source_reference=self._source_reference.text().strip() or None,
             topology_reference=topology_reference,
         )
+        if self._editing_node_id == node_id:
+            graph = self._session.snapshot()
+            previous = next((item for item in graph.nodes if item.node_id == node_id), None)
+            if previous is None:
+                raise KeyError(f"Phase-domain node no longer exists: {node_id}")
+            if previous.bus_id is not None and previous.bus_id != node.bus_id:
+                raise ValueError("Bus attachment identity is immutable in this editor; create a new node for another Bus attachment.")
+            if previous.topology_reference is not None and previous.bus_id == node.bus_id:
+                node = replace(node, topology_reference=previous.topology_reference)
+        return node
 
     def preview_node(self) -> None:
         try:
@@ -283,6 +313,26 @@ class PhaseDomainConductorPanel(QWidget):
                 self.refresh()
         except (KeyError, RuntimeError, TypeError, ValueError) as exc:
             self._node_status.setText(f"Creation rejected: {exc}")
+
+    def update_node(self) -> None:
+        try:
+            if self._editing_node_id is None:
+                raise RuntimeError("Load an existing node before saving changes.")
+            node = self._build_node()
+            candidate = self._session.preview_updated_node(node)
+            self._node_status.setText(
+                f"Replacement candidate is structurally valid at topology revision {candidate.topology_revision}."
+            )
+            result = self._session.commit_updated_node(node)
+            self._node_status.setText(result.message if result.success else f"Update rejected: {result.message}")
+            if result.success:
+                self._editing_node_id = None
+                self._update_node_button.setEnabled(False)
+                self._node_id.setEnabled(True)
+                self._create_node_button.setEnabled(True)
+                self.refresh()
+        except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+            self._node_status.setText(f"Update rejected: {exc}")
 
     def _build_connection(self) -> PhaseDomainConnection:
         if self._session is None:
@@ -336,6 +386,26 @@ class PhaseDomainConductorPanel(QWidget):
         except (KeyError, RuntimeError, TypeError, ValueError) as exc:
             self._segment_status.setText(f"Creation rejected: {exc}")
 
+    def update_connection(self) -> None:
+        try:
+            if self._editing_connection_id is None:
+                raise RuntimeError("Load an existing segment before saving changes.")
+            connection = self._build_connection()
+            candidate = self._session.preview_updated_connection(connection)
+            self._segment_status.setText(
+                f"Replacement candidate is structurally valid at topology revision {candidate.topology_revision}."
+            )
+            result = self._session.commit_updated_connection(connection)
+            self._segment_status.setText(result.message if result.success else f"Update rejected: {result.message}")
+            if result.success:
+                self._editing_connection_id = None
+                self._update_segment_button.setEnabled(False)
+                self._connection_id.setEnabled(True)
+                self._create_segment_button.setEnabled(True)
+                self.refresh()
+        except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+            self._segment_status.setText(f"Update rejected: {exc}")
+
     def refresh(self) -> None:
         session = self._session
         if session is None:
@@ -347,6 +417,7 @@ class PhaseDomainConductorPanel(QWidget):
         except (RuntimeError, TypeError, ValueError) as exc:
             self._records.clear()
             self._details.setText("Select a physical conductor node or segment.")
+            self._edit_button.setEnabled(False)
             self._remove_button.setEnabled(False)
             self._status.setText(f"Physical conductor graph unavailable: {exc}")
             return
@@ -414,6 +485,7 @@ class PhaseDomainConductorPanel(QWidget):
         session = self._session
         if current is None or session is None:
             self._details.setText("Select a physical conductor node or segment.")
+            self._edit_button.setEnabled(False)
             self._remove_button.setEnabled(False)
             return
         record_type, record_id = current.data(Qt.UserRole)
@@ -437,10 +509,85 @@ class PhaseDomainConductorPanel(QWidget):
                     f"\nImpedance: {edge.impedance_ohm.real:g} + j{edge.impedance_ohm.imag:g} Ω"
                     f"\nIn service: {edge.in_service}\nSource: {edge.source_reference or '—'}"
                 )
+            self._edit_button.setEnabled(True)
             self._remove_button.setEnabled(True)
         except (KeyError, RuntimeError, StopIteration, TypeError, ValueError) as exc:
             self._details.setText(f"Selection is stale or unavailable: {exc}")
+            self._edit_button.setEnabled(False)
             self._remove_button.setEnabled(False)
+
+    def select_record(self, record_type: str, record_id: str) -> bool:
+        """Select one exact Core graph record from an external SLD hit."""
+        if record_type not in {"node", "connection"}:
+            raise ValueError("record_type must be 'node' or 'connection'.")
+        if not isinstance(record_id, str) or not record_id.strip():
+            raise ValueError("record_id must be a non-empty string.")
+        self.refresh()
+        identity = (record_type, record_id)
+        for index in range(self._records.count()):
+            item = self._records.item(index)
+            if item.data(Qt.UserRole) == identity:
+                self._records.setCurrentItem(item)
+                return True
+        self.clear_selection()
+        return False
+
+    def clear_selection(self) -> None:
+        """Clear the inspector and editor-session transient record selection."""
+        session = self._session
+        if session is not None:
+            session.select_node(None)
+        self._records.setCurrentRow(-1)
+        self._records.clearSelection()
+        self._on_selection_changed(None, None)
+
+    def load_selected_for_edit(self) -> None:
+        current = self._records.currentItem()
+        if current is None or self._session is None:
+            return
+        record_type, record_id = current.data(Qt.UserRole)
+        try:
+            graph = self._session.snapshot()
+            if record_type == "node":
+                node = next(item for item in graph.nodes if item.node_id == record_id)
+                self._editing_node_id = node.node_id
+                self._editing_connection_id = None
+                self._node_id.setText(node.node_id)
+                self._node_id.setEnabled(False)
+                self._node_kind.setCurrentIndex(max(0, self._node_kind.findData(node.kind.value)))
+                self._conductor_role.setCurrentIndex(max(0, self._conductor_role.findData(node.conductor_role)))
+                self._conductor_id.setText(node.conductor_id or "")
+                if node.bus_id is not None:
+                    self._bus_id.setCurrentIndex(self._bus_id.findData(node.bus_id))
+                if node.equipment_id is not None and node.terminal_role is not None:
+                    index = next((
+                        i for i, ref in enumerate(self._terminal_references)
+                        if ref.terminal_reference.object_id == node.equipment_id
+                        and ref.terminal_reference.terminal_role == node.terminal_role
+                    ), -1)
+                    self._terminal.setCurrentIndex(index + 1 if index >= 0 else 0)
+                self._source_reference.setText(node.source_reference or "")
+                self._update_node_button.setEnabled(True)
+                self._create_node_button.setEnabled(False)
+                self._tabs.setCurrentIndex(1)
+            else:
+                edge = next(item for item in graph.connections if item.connection_id == record_id)
+                self._editing_connection_id = edge.connection_id
+                self._editing_node_id = None
+                self._connection_id.setText(edge.connection_id)
+                self._connection_id.setEnabled(False)
+                self._connection_kind.setCurrentIndex(max(0, self._connection_kind.findData(edge.kind.value)))
+                self._from_node.setCurrentIndex(self._from_node.findData(edge.from_node_id))
+                self._to_node.setCurrentIndex(self._to_node.findData(edge.to_node_id))
+                self._resistance.setText(f"{edge.impedance_ohm.real:g}")
+                self._reactance.setText(f"{edge.impedance_ohm.imag:g}")
+                self._in_service.setChecked(edge.in_service)
+                self._connection_source.setText(edge.source_reference or "")
+                self._update_segment_button.setEnabled(True)
+                self._create_segment_button.setEnabled(False)
+                self._tabs.setCurrentIndex(2)
+        except (KeyError, StopIteration, TypeError, ValueError) as exc:
+            self._status.setText(f"Cannot load selected record for editing: {exc}")
 
     def remove_selected(self) -> None:
         session = self._session

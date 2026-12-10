@@ -15,6 +15,10 @@ from typing import Any, Callable
 
 import numpy as np
 
+from core.application.network_exchange import (
+    TERMINAL_CURRENT_INJECTION_CHANNEL,
+    TerminalCurrentInjectionBatch,
+)
 from core.application.solver_provider import (
     ElectricalExchange,
     ElectricalExchangeFrame,
@@ -182,6 +186,7 @@ class GeneratorIncrementalSolverPlugin:
         exchange_token = self._checkpoint_exchange(self._adapter)
         candidate = prior_state
         current_time = prior_time
+        terminal_current_batch: TerminalCurrentInjectionBatch | None = None
         try:
             # The binder is responsible for explicit terminal/bus identity,
             # phase, voltage/current bases and sign-convention validation.
@@ -200,6 +205,15 @@ class GeneratorIncrementalSolverPlugin:
                     raise GeneratorIncrementalSolverError(
                         "generator adapter accepted-step time does not match the requested interval"
                     )
+                raw_terminal_batch = getattr(result, "terminal_current_injections", None)
+                if raw_terminal_batch is not None and not isinstance(
+                    raw_terminal_batch, TerminalCurrentInjectionBatch
+                ):
+                    raise TypeError(
+                        "generator adapter terminal_current_injections must be a "
+                        "TerminalCurrentInjectionBatch or None"
+                    )
+                terminal_current_batch = raw_terminal_batch
                 candidate = accepted_state
                 current_time = accepted_time
         except BaseException:
@@ -216,17 +230,24 @@ class GeneratorIncrementalSolverPlugin:
             "simulation_time_s": current_time,
             "state": tuple(float(value) for value in candidate),
             "state_size": int(candidate.size),
-            "electrical_terminal_injection_published": False,
+            "electrical_terminal_injection_published": terminal_current_batch is not None,
         }
+        exchanges = [
+            ElectricalExchange(
+                source_instance_id=self._instance_id or "",
+                channel="generator.augmented_dae.state",
+                payload=payload,
+            )
+        ]
+        if terminal_current_batch is not None:
+            exchanges.append(ElectricalExchange(
+                source_instance_id=self._instance_id or "",
+                channel=TERMINAL_CURRENT_INJECTION_CHANNEL,
+                payload=terminal_current_batch,
+            ))
         return SolverAdvanceResult(
             time=current_time,
-            exchanges=(
-                ElectricalExchange(
-                    source_instance_id=self._instance_id or "",
-                    channel="generator.augmented_dae.state",
-                    payload=payload,
-                ),
-            ),
+            exchanges=tuple(exchanges),
         )
 
     def checkpoint(self) -> Mapping[str, Any]:

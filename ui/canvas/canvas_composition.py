@@ -566,9 +566,13 @@ class SLDCanvasSurface(QWidget):
         """Present the Application-authoritative SLD document on this surface."""
         if not isinstance(document, SLDDocument):
             raise TypeError("document must be an SLDDocument.")
+        composition = self._composition
+        graph_reader = getattr(getattr(composition, "application", None), "read_phase_domain_conductor_graph", None)
+        phase_domain_graph = graph_reader() if callable(graph_reader) else None
         snapshot = self._sld_canvas_projection.project(
             document.model, document.annotation_blocks, document.layers,
             terminal_block_layouts=document.instrumentation_terminal_block_layouts(),
+            phase_domain_graph=phase_domain_graph,
         )
         self._sld_canvas_render_system.synchronize(snapshot)
         self._document_id = document.document_id
@@ -599,12 +603,16 @@ class SLDCanvasSurface(QWidget):
             else:
                 self._navigation_controller.set_transform(saved_transform)
 
+        composition = self._composition
+        graph_reader = getattr(getattr(composition, "application", None), "read_phase_domain_conductor_graph", None)
+        phase_domain_graph = graph_reader() if callable(graph_reader) else None
         committed = self._sld_canvas_projection.project(
             document.model,
             document.annotation_blocks,
             document.layers,
             instrumentation_wiring=instrumentation_wiring,
             terminal_block_layouts=document.instrumentation_terminal_block_layouts(),
+            phase_domain_graph=phase_domain_graph,
         )
         layered_draft = DraftSLDCanvasSnapshot(
             nodes=draft_snapshot.nodes,
