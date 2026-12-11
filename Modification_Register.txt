@@ -16761,3 +16761,18 @@ Date: 2026-12-11
   Core topology, Application command or electrical model state is changed.
 - Code-only correction committed on PR #1696 branch. No tests, CI, workflow
   edits, Qt runtime or interactive GUI acceptance performed.
+
+
+======================================================================
+
+[2026-12-11] PR #1696 contribution — Tool Shelf search and routing coverage
+
+- Search now matches all query tokens in any order across canonical display
+  name, tool ID, category, description, shortcuts and declared capabilities.
+- Filtering remains presentation-only: canonical ToolDefinition identities
+  and editor ownership are unchanged.
+- Added regressions for reversed token order, shortcut/capability discovery,
+  editor scoping, canonical UIActionRouter dispatch, active-tool state refresh,
+  disabled actions and fail-closed behavior when a canonical route is missing.
+- Tests have NOT been executed in this environment; Qt runtime, CI and
+  interactive GUI acceptance remain pending.
