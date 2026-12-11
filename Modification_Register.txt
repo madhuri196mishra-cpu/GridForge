@@ -16736,3 +16736,23 @@ Date: 2026-12-11
 - CI code head: 768157e6cd6b8b39df2a3a27630aaf890bd4aa27. Startup workflow: source integrity/syntax passed; actual Qt application startup passed; runtime engineering smoke passed; startup tests 3 passed; relevant regression group 50 passed; full suite 2,063 passed, 88 failed, 32 skipped (1 warning). Solver/provider contract workflow passed compileall and 50 focused tests.
 - Baseline comparison on main 76539da18a5ad4098e88ebd2893e50825fe2e279: 1,934 passed, 95 failed, 32 skipped. Exact failed-node comparison found no PR-only failing tests; seven failures present on main are absent on this PR head. The 88 remaining failures are inherited baseline failures and remain unresolved.
 - GUI status: headless Qt application startup verified; no manual interactive GUI journey, splitter drag/restore, project save-close-reopen or live SLD editing acceptance performed. PR remains Draft; no merge or issue closure.
+
+
+======================================================================
+
+[2026-12-11] PR #1696 — independent splitter handles and manual-width restoration
+
+- Added explicit capture of non-collapsed user splitter widths before a panel
+  is hidden or the SLD presentation is maximized. Captured widths cover the
+  Tool Shelf, Explorer, outer Inspector column, contextual Tool Settings,
+  Inspector inner region and optional Overlay.
+- Splitter restoration now prefers an explicit workspace-definition size when
+  that region is deliberately reconfigured; otherwise it restores the last
+  user-visible size before falling back to the existing default. Unaffected
+  regions continue to retain their current live widths.
+- Expanded the Qt layout regressions to exercise each outer horizontal handle,
+  both nested vertical handles, and restoration of manually adjusted outer
+  panel widths after Explorer hide/show.
+- Verification: source and test changes committed on the contribution branch.
+  Tests have NOT been executed in this environment; Qt runtime, interactive
+  GUI acceptance and CI remain pending. This is not SLD-05 acceptance.
