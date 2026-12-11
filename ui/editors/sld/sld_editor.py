@@ -558,17 +558,35 @@ class SLDEditor(QWidget):
             # Preserve live splitter widths for unaffected regions. Visibility
             # changes collapse only the requested column and restore its default.
             shelf = (
-                shelf_default if "tool_shelf" in preferred_regions
+                shelf_default
+                if "tool_shelf" in preferred_regions
+                or (
+                    "tool_shelf" in affected
+                    and shelf_visible
+                    and "tool_shelf" in self._last_visible_region_sizes
+                )
                 else current[0] if shelf_visible and len(current) > 0 and current[0] > 0
                 else shelf_default if shelf_visible else 0
             )
             explorer = (
-                explorer_default if "explorer" in preferred_regions
+                explorer_default
+                if "explorer" in preferred_regions
+                or (
+                    "explorer" in affected
+                    and explorer_visible
+                    and "explorer" in self._last_visible_region_sizes
+                )
                 else current[1] if explorer_visible and len(current) > 1 and current[1] > 0
                 else explorer_default if explorer_visible else 0
             )
             sidebar = (
-                sidebar_default if preferred_regions.intersection({"sidebar", "overlay"})
+                sidebar_default
+                if preferred_regions.intersection({"sidebar", "overlay"})
+                or (
+                    "sidebar" in affected
+                    and sidebar_visible
+                    and "sidebar" in self._last_visible_region_sizes
+                )
                 else current[3] if sidebar_visible and len(current) > 3 and current[3] > 0
                 else sidebar_default if sidebar_visible else 0
             )
@@ -585,7 +603,13 @@ class SLDEditor(QWidget):
                 "tool_settings", preferred, preferred_regions, 42
             )
             settings = (
-                settings_default if "tool_settings" in preferred_regions
+                settings_default
+                if "tool_settings" in preferred_regions
+                or (
+                    "tool_settings" in affected
+                    and settings_visible
+                    and "tool_settings" in self._last_visible_region_sizes
+                )
                 else current[0] if settings_visible and len(current) > 0 and current[0] > 0
                 else settings_default if settings_visible else 0
             )
@@ -601,6 +625,12 @@ class SLDEditor(QWidget):
             )
             if "overlay" in preferred_regions:
                 overlay_size = overlay_default if overlay_visible else 0
+            elif (
+                "overlay" in affected
+                and overlay_visible
+                and "overlay" in self._last_visible_region_sizes
+            ):
+                overlay_size = overlay_default
             elif overlay_visible and len(current) > 1 and current[1] > 0:
                 overlay_size = current[1]
             else:
