@@ -304,6 +304,8 @@ class SLDEditor(QWidget):
         self._region_user_overrides: set[str] = set()
         self._definition_visibility: dict[str, bool] = {}
         self._region_preferred_sizes: dict[str, int] = {}
+        # Preserve engineer-adjusted splitter widths across panel collapse/restore.
+        self._last_visible_region_sizes: dict[str, int] = {}
         self._editor_definition_applied = False
         self._initial_sizes_pending = True
         # Nested splitters can receive their first usable geometry after the
@@ -484,6 +486,55 @@ class SLDEditor(QWidget):
             self._realize_pending_initial_sizes()
         return super().eventFilter(watched, event)
 
+    def _capture_last_visible_splitter_sizes(self) -> None:
+        """Remember current non-collapsed panel sizes before a visibility change."""
+        body_sizes = self._region_splitters["body"].sizes()
+        for region_id, index in (("tool_shelf", 0), ("explorer", 1)):
+            frame = self._region_widgets[region_id]
+            if not frame.isHidden() and index < len(body_sizes) and body_sizes[index] > 0:
+                self._last_visible_region_sizes[region_id] = int(body_sizes[index])
+        if (
+            (
+                not self._region_widgets["sidebar"].isHidden()
+                or not self._region_widgets["overlay"].isHidden()
+            )
+            and len(body_sizes) > 3
+            and body_sizes[3] > 0
+        ):
+            self._last_visible_region_sizes["sidebar"] = int(body_sizes[3])
+
+        center_sizes = self._region_splitters["center"].sizes()
+        settings = self._region_widgets["tool_settings"]
+        if not settings.isHidden() and center_sizes and center_sizes[0] > 0:
+            self._last_visible_region_sizes["tool_settings"] = int(center_sizes[0])
+
+        sidebar_sizes = self._region_splitters["sidebar"].sizes()
+        inspector = self._region_widgets["sidebar"]
+        overlay = self._region_widgets["overlay"]
+        if not inspector.isHidden() and sidebar_sizes and sidebar_sizes[0] > 0:
+            self._last_visible_region_sizes["inspector"] = int(sidebar_sizes[0])
+        if not overlay.isHidden() and len(sidebar_sizes) > 1 and sidebar_sizes[1] > 0:
+            self._last_visible_region_sizes["overlay"] = int(sidebar_sizes[1])
+
+    def _restore_region_size(
+        self,
+        region_id: str,
+        preferred: dict[str, int],
+        preferred_regions: set[str],
+        default: int,
+    ) -> int:
+        """Resolve an explicit workspace size, remembered user size, or default."""
+        if region_id in preferred_regions and region_id in preferred:
+            return int(preferred[region_id])
+        remembered = self._last_visible_region_sizes.get(region_id)
+        if remembered is not None and remembered > 0:
+            return remembered
+        return int(
+            preferred.get(
+                region_id, self._region_preferred_sizes.get(region_id, default)
+            )
+        )
+
     def _apply_splitter_sizes(
         self,
         preferred: dict[str, int] | None = None,
@@ -504,29 +555,47 @@ class SLDEditor(QWidget):
                 not self._region_widgets["sidebar"].isHidden()
                 or not self._region_widgets["overlay"].isHidden()
             )
-            shelf_default = preferred.get(
-                "tool_shelf", self._region_preferred_sizes.get("tool_shelf", 132)
+            shelf_default = self._restore_region_size(
+                "tool_shelf", preferred, preferred_regions, 132
             )
-            explorer_default = preferred.get(
-                "explorer", self._region_preferred_sizes.get("explorer", 200)
+            explorer_default = self._restore_region_size(
+                "explorer", preferred, preferred_regions, 200
             )
-            sidebar_default = preferred.get(
-                "sidebar", self._region_preferred_sizes.get("sidebar", 220)
+            sidebar_default = self._restore_region_size(
+                "sidebar", preferred, preferred_regions, 220
             )
             # Preserve live splitter widths for unaffected regions. Visibility
             # changes collapse only the requested column and restore its default.
             shelf = (
-                shelf_default if "tool_shelf" in preferred_regions
+                shelf_default
+                if "tool_shelf" in preferred_regions
+                or (
+                    "tool_shelf" in affected
+                    and shelf_visible
+                    and "tool_shelf" in self._last_visible_region_sizes
+                )
                 else current[0] if shelf_visible and len(current) > 0 and current[0] > 0
                 else shelf_default if shelf_visible else 0
             )
             explorer = (
-                explorer_default if "explorer" in preferred_regions
+                explorer_default
+                if "explorer" in preferred_regions
+                or (
+                    "explorer" in affected
+                    and explorer_visible
+                    and "explorer" in self._last_visible_region_sizes
+                )
                 else current[1] if explorer_visible and len(current) > 1 and current[1] > 0
                 else explorer_default if explorer_visible else 0
             )
             sidebar = (
-                sidebar_default if preferred_regions.intersection({"sidebar", "overlay"})
+                sidebar_default
+                if preferred_regions.intersection({"sidebar", "overlay"})
+                or (
+                    "sidebar" in affected
+                    and sidebar_visible
+                    and "sidebar" in self._last_visible_region_sizes
+                )
                 else current[3] if sidebar_visible and len(current) > 3 and current[3] > 0
                 else sidebar_default if sidebar_visible else 0
             )
@@ -539,11 +608,17 @@ class SLDEditor(QWidget):
         if center.height() > 0 and "tool_settings" in affected:
             current = center.sizes()
             settings_visible = not self._region_widgets["tool_settings"].isHidden()
-            settings_default = preferred.get(
-                "tool_settings", self._region_preferred_sizes.get("tool_settings", 42)
+            settings_default = self._restore_region_size(
+                "tool_settings", preferred, preferred_regions, 42
             )
             settings = (
-                settings_default if "tool_settings" in preferred_regions
+                settings_default
+                if "tool_settings" in preferred_regions
+                or (
+                    "tool_settings" in affected
+                    and settings_visible
+                    and "tool_settings" in self._last_visible_region_sizes
+                )
                 else current[0] if settings_visible and len(current) > 0 and current[0] > 0
                 else settings_default if settings_visible else 0
             )
@@ -554,19 +629,37 @@ class SLDEditor(QWidget):
             current = sidebar_splitter.sizes()
             inspector_visible = not self._region_widgets["sidebar"].isHidden()
             overlay_visible = not self._region_widgets["overlay"].isHidden()
-            overlay_default = preferred.get(
-                "overlay", self._region_preferred_sizes.get("overlay", 120)
+            overlay_default = self._restore_region_size(
+                "overlay", preferred, preferred_regions, 120
             )
             if "overlay" in preferred_regions:
                 overlay_size = overlay_default if overlay_visible else 0
+            elif (
+                "overlay" in affected
+                and overlay_visible
+                and "overlay" in self._last_visible_region_sizes
+            ):
+                overlay_size = overlay_default
             elif overlay_visible and len(current) > 1 and current[1] > 0:
                 overlay_size = current[1]
             else:
                 overlay_size = overlay_default if overlay_visible else 0
             inspector_size = (
-                current[0]
-                if "sidebar" not in preferred_regions and inspector_visible and len(current) > 0 and current[0] > 0
-                else max(1, sidebar_splitter.height() - overlay_size - sidebar_splitter.handleWidth())
+                self._restore_region_size(
+                    "inspector",
+                    preferred,
+                    preferred_regions,
+                    max(1, sidebar_splitter.height() - overlay_size - sidebar_splitter.handleWidth()),
+                )
+                if inspector_visible and "sidebar" in affected
+                else current[0]
+                if inspector_visible and len(current) > 0 and current[0] > 0
+                else self._restore_region_size(
+                    "inspector",
+                    preferred,
+                    preferred_regions,
+                    max(1, sidebar_splitter.height() - overlay_size - sidebar_splitter.handleWidth()),
+                )
                 if inspector_visible else 0
             )
             sidebar_splitter.setSizes([inspector_size, overlay_size])
@@ -590,6 +683,8 @@ class SLDEditor(QWidget):
             self.region_visibility_changed.emit(region_id, bool(self.region_visibility(region_id)))
             return
         was_visible = not frame.isHidden()
+        if was_visible and not visible:
+            self._capture_last_visible_splitter_sizes()
         frame.setVisible(visible)
         # Repeated contextual refreshes must not reset a deliberate splitter drag.
         if was_visible != visible:
@@ -622,6 +717,8 @@ class SLDEditor(QWidget):
         maximized = bool(maximized)
         if self._presentation_maximized == maximized:
             return
+        if maximized:
+            self._capture_last_visible_splitter_sizes()
         self._presentation_maximized = maximized
         if maximized:
             self._restore_visibility = {
