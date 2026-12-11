@@ -16726,3 +16726,23 @@ Date: 2026-12-11
 - Diagnostics carry the owning layer and the affected node, connection or annotation identity, plus the originating SLD command type where available.
 - The subsequent SLD-layer correction consolidates the checks through the existing _require_unlocked_layer boundary, preserving the existing SLDService authority and transaction behavior.
 - Source committed as b9b6eb2dea2fec8d3bef8dd87f022208bbdbc7f8 and refined in ada275aa1961c5a626e39abe4f10c60736434d66. Current PR-head CI is running; local focused tests and GUI acceptance have not been executed in this environment.
+
+
+======================================================================
+
+[2026-12-11] PR #1696 — independent splitter handles and manual-width restoration
+
+- Added explicit capture of non-collapsed user splitter widths before a panel
+  is hidden or the SLD presentation is maximized. Captured widths cover the
+  Tool Shelf, Explorer, outer Inspector column, contextual Tool Settings,
+  Inspector inner region and optional Overlay.
+- Splitter restoration now prefers an explicit workspace-definition size when
+  that region is deliberately reconfigured; otherwise it restores the last
+  user-visible size before falling back to the existing default. Unaffected
+  regions continue to retain their current live widths.
+- Expanded the Qt layout regressions to exercise each outer horizontal handle,
+  both nested vertical handles, and restoration of manually adjusted outer
+  panel widths after Explorer hide/show.
+- Verification: source and test changes committed on the contribution branch.
+  Tests have NOT been executed in this environment; Qt runtime, interactive
+  GUI acceptance and CI remain pending. This is not SLD-05 acceptance.
