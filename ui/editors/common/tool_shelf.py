@@ -147,11 +147,7 @@ class ToolShelf(QWidget):
         definitions = tuple(
             definition
             for definition in self._definitions.values()
-            if not query
-            or query in definition.display_name.casefold()
-            or query in definition.tool_id.casefold()
-            or query in definition.category.casefold()
-            or query in definition.description.casefold()
+            if not query or self._matches_search(definition, query)
         )
         if not definitions:
             empty = QLabel("No matching symbols or tools", self._content_widget)
@@ -224,6 +220,26 @@ class ToolShelf(QWidget):
             self._buttons[definition.tool_id] = button
         self._layout.addStretch(1)
         self.refresh_runtime_state()
+
+    @staticmethod
+    def _matches_search(definition: ToolDefinition, query: str) -> bool:
+        """Match every query token against canonical tool metadata.
+
+        Tokens may appear in any order and may span the display name, category,
+        description, shortcut or declared capability. Search remains a
+        presentation filter; it does not create aliases or tool identities.
+        """
+        searchable_text = " ".join(
+            (
+                definition.display_name,
+                definition.tool_id,
+                definition.category,
+                definition.description,
+                *definition.shortcuts,
+                *definition.capabilities,
+            )
+        ).casefold()
+        return all(token in searchable_text for token in query.split())
 
     @staticmethod
     def _fallback_glyph(definition: ToolDefinition) -> str:
