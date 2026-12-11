@@ -489,10 +489,19 @@ class SLDEditor(QWidget):
     def _capture_last_visible_splitter_sizes(self) -> None:
         """Remember current non-collapsed panel sizes before a visibility change."""
         body_sizes = self._region_splitters["body"].sizes()
-        for region_id, index in (("tool_shelf", 0), ("explorer", 1), ("sidebar", 3)):
+        for region_id, index in (("tool_shelf", 0), ("explorer", 1)):
             frame = self._region_widgets[region_id]
             if not frame.isHidden() and index < len(body_sizes) and body_sizes[index] > 0:
                 self._last_visible_region_sizes[region_id] = int(body_sizes[index])
+        if (
+            (
+                not self._region_widgets["sidebar"].isHidden()
+                or not self._region_widgets["overlay"].isHidden()
+            )
+            and len(body_sizes) > 3
+            and body_sizes[3] > 0
+        ):
+            self._last_visible_region_sizes["sidebar"] = int(body_sizes[3])
 
         center_sizes = self._region_splitters["center"].sizes()
         settings = self._region_widgets["tool_settings"]
