@@ -2,15 +2,15 @@
 
 **Repository:** `madhuri196mishra-cpu/GridForge`  
 **Implementation branch:** `feature/control-workbench-completion`  
-**Authoritative contribution target:** `SubhenduMishra29/GridForge:main` via a focused pull request  
-**Scope:** Control Engineering Workbench only. SLD and Protection implementation remain outside this branch except for strictly necessary shared contracts.
+**Integrated workbench delivery target:** `SubhenduMishra29/GridForge` PR #1696, head branch `ui-rebuild/engineering-workbench-foundation`  
+**Implementation slice:** Control Engineering Workbench components within the integrated Engineering Workbench delivered through PR #1696. SLD, Protection, Studies and shared shell integration are part of the same product workbench scope.
 
 ## 1. Branch and baseline integrity
 
 - Branch created from Madhuri fork `main` at `9c84053affc8555beb905c84a57901846f2f0c8a`.
 - At branch creation, fork main compared with authoritative main SHA `76539da18a5ad4098e88ebd2893e50825fe2e279` as **5 commits ahead and 29 commits behind**.
 - The fork contains five fork-only commits. They must be preserved and reviewed; do not reset, force-push, or replace the branch.
-- Before contribution, reconcile the branch against the latest authoritative main, isolate unrelated fork-only changes from the Control PR, and verify the final diff contains only approved Control work.
+- PR #1696 is currently based on `main` at `76539da18a5ad4098e88ebd2893e50825fe2e279` and uses head branch `ui-rebuild/engineering-workbench-foundation` in the Subhendu repository. Reconcile this feature branch with the current PR head, isolate unrelated fork-only commits, and contribute the Control slice into that PR head branch. Do not target main directly or create a separate product-delivery PR for Control.
 
 ## 2. Architecture invariants
 
@@ -89,7 +89,7 @@ Candidate families to assess include IEC 61131, ISA-5.1, IEC 62424, IEC/ISO/BIS-
 7. **Standards verification:** clause-to-rule traceability, independent reference cases, boundary/negative tests and approved deviation behavior.
 8. **Cross-view acceptance:** navigate between SLD equipment, measurement channels, Control consumers and Protection references without duplicated identities.
 9. **CI and regression:** run targeted tests first, then relevant broader suites; record exact commit SHA and run URLs.
-10. **Contribution review:** re-fetch upstream, inspect the exact PR diff, preserve fork-only work and submit a focused draft PR to authoritative main.
+10. **Contribution review:** re-fetch PR #1696 head, inspect the exact Control-only diff, preserve fork-only work and contribute the reviewed changes into the existing #1696 head branch.
 
 ## 7. Release/acceptance policy
 
@@ -104,3 +104,10 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - The earlier PR #1696 body statement treating Control/Protection as separate follow-on contributions is superseded. Control implementation on this branch is an implementation slice to be contributed into the PR #1696 head branch, not a separate product-delivery PR.
 - The Control feature branch remains a working branch in the Madhuri fork. Before contribution, reconcile its fork-specific history against the current PR #1696 head without dropping fork-only work; isolate and verify the Control diff; then contribute to the PR head branch through a reviewable cross-repository contribution. Do not directly edit Subhendu main or force-push/reset either branch.
 - Existing source changes and tests remain unexecuted; CI and GUI acceptance are still pending. Integration into PR #1696 does not imply acceptance.
+
+
+## 2026-12-14 — cross-view selection lifecycle correction
+
+- Control shares the canonical UI SelectionManager with other discipline workspaces. Previously, a selection event containing only an SLD/Protection/Study identity returned without clearing the Control-local selection, leaving a stale component/rung/connection target visible in the Control Inspector.
+- Updated the Control selection projection to clear its local component, rung and connection selection when the shared selection does not identify a current Control component. Canonical shared selection remains owned by SelectionManager; this does not mutate Core/Application state.
+- Added a Qt regression for external-workbench selection invalidating the stale Control Inspector target. Test authored; execution/CI/GUI verification pending.
