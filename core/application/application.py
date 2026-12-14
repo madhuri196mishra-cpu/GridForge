@@ -5510,7 +5510,21 @@ class Application:
                 and any(binding.source.domain == "measurement" for binding in self._control_signal_mapping.bindings)
             )
             if measurement_bound:
-                trusted_domain = self.measurement_channel_service.clock_domain
+                measurement_service = self._measurement_channel_service
+                if measurement_service is None:
+                    raise RuntimeError(
+                        "Measurement-backed Control requires the Application MeasurementChannelService."
+                    )
+                if measurement_service.project_id != active_context.project_id:
+                    raise RuntimeError(
+                        "MeasurementChannel registry belongs to a different project; "
+                        "re-activate the measurement registry before executing Control."
+                    )
+                if measurement_service.activation_generation != lifecycle.activation_generation:
+                    raise RuntimeError(
+                        "MeasurementChannel registry activation generation is stale for the active project."
+                    )
+                trusted_domain = measurement_service.clock_domain
                 if not isinstance(trusted_domain, str) or not trusted_domain.strip():
                     raise RuntimeError("Measurement-backed Control requires a configured trusted MeasurementChannel clock domain.")
                 if timestamp_domain is not None and timestamp_domain != trusted_domain:
