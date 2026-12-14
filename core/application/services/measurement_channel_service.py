@@ -77,6 +77,45 @@ class MeasurementSampleAttestation:
 
 
 @dataclass(frozen=True, slots=True)
+class SolverMeasurementBinding:
+    """Explicit identity/engineering contract between a solver result and a channel.
+
+    This describes correspondence only. It does not grant authority to publish
+    solver output as authenticated live telemetry.
+    """
+
+    binding_id: str
+    producer_id: str
+    channel_id: str
+    equipment_id: str
+    terminal_role: str
+    signal_type: MeasurementSignalType
+    phase: MeasurementPhase
+    unit: str
+    quantity: str
+    secondary_terminal_role: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in (
+            "binding_id", "producer_id", "channel_id", "equipment_id",
+            "terminal_role", "unit", "quantity",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a canonical non-empty string.")
+        if self.secondary_terminal_role is not None and (
+            not isinstance(self.secondary_terminal_role, str)
+            or not self.secondary_terminal_role.strip()
+            or self.secondary_terminal_role != self.secondary_terminal_role.strip()
+        ):
+            raise ValueError("secondary_terminal_role must be None or a canonical non-empty string.")
+        if not isinstance(self.signal_type, MeasurementSignalType):
+            raise TypeError("signal_type must be a MeasurementSignalType.")
+        if not isinstance(self.phase, MeasurementPhase):
+            raise TypeError("phase must be a MeasurementPhase.")
+
+
+@dataclass(frozen=True, slots=True)
 class MeasurementSamplePublication:
     """One authenticated channel update belonging to a committed acquisition frame."""
 
@@ -273,6 +312,47 @@ class MeasurementChannelService:
     @property
     def channels(self) -> Mapping[str, MeasurementChannel]:
         return dict(self._channels)
+
+    def validate_solver_measurement_binding(
+        self,
+        binding: SolverMeasurementBinding,
+    ) -> MeasurementChannel:
+        """Validate an explicit solver-result binding against the active canonical channel."""
+        if not isinstance(binding, SolverMeasurementBinding):
+            raise TypeError("binding must be a SolverMeasurementBinding.")
+        if self._context is None or self._network is None or self._project_id != self._context.project_id:
+            raise RuntimeError("Solver measurement binding requires an active project and canonical Network.")
+        channel = self.require(binding.channel_id)
+        if channel.producer_id != binding.producer_id:
+            raise ValueError("Solver binding producer identity does not match the configured channel producer.")
+        source = channel.source
+        source_id = getattr(source, "id", None)
+        if source is None or source_id != binding.equipment_id:
+            raise ValueError("Solver binding equipment identity does not match the channel source.")
+        try:
+            canonical_source = self._network.get_by_identity(binding.equipment_id)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Solver binding equipment is absent from the active canonical Network.") from exc
+        if canonical_source is not source:
+            raise ValueError("Solver binding source is not the active canonical equipment object.")
+        terminal = channel.source_terminal
+        if (
+            terminal is None
+            or terminal.equipment_id != binding.equipment_id
+            or terminal.terminal_role != binding.terminal_role
+        ):
+            raise ValueError("Solver binding terminal identity/role does not match the channel source terminal.")
+        secondary = channel.secondary_terminal
+        actual_secondary_role = None if secondary is None else secondary.terminal_role
+        if actual_secondary_role != binding.secondary_terminal_role:
+            raise ValueError("Solver binding secondary terminal does not match the channel configuration.")
+        if channel.signal_type is not binding.signal_type or channel.phase is not binding.phase:
+            raise ValueError("Solver binding signal type or phase does not match the channel.")
+        if channel.unit.strip().upper() != binding.unit.strip().upper():
+            raise ValueError("Solver binding engineering unit does not match the channel.")
+        if not binding.quantity.strip():
+            raise ValueError("Solver binding quantity must identify an explicit solver result member.")
+        return channel
 
     def get(self, channel_id: str) -> MeasurementChannel | None:
         return self._channels.get(self._normalize_id(channel_id))
