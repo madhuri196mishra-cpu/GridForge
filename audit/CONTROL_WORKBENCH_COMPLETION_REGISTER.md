@@ -147,3 +147,12 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - The cache is created inside each `resolve()` invocation and discarded at its end. It is not global, persisted, shared across cycles or a second sample authority. Distinct channel IDs remain independently resolved. Existing Application execution-lock and project/activation preflight remain in force.
 - Source commit: 756b16465753c8195b5d367c934a95e97142e5c8 (`core/application/control_signal_mapping.py`).
 - No tests, CI, workflows, imports, GUI/runtime checks or acceptance verification were run, per the current code-only instruction. Source inspection only; runtime behavior remains unverified.
+
+
+## 2026-12-14 — Control signal failure diagnostics qualified by exact binding identity
+
+- Audited the Control signal resolver, ControlCycleService and Application execution-failure event boundary. Resolver failures already raise `ControlSignalResolutionError` before Control evaluation/dispatch; Application catches the exception, publishes `ControlExecutionFailed`, includes the diagnostics tuple in event metadata and re-raises the original exception.
+- Identified a diagnostic usability gap: resolver messages described source/channel problems but did not consistently identify the destination Control ID, component ID and input name. This made it harder for an engineer to locate the affected binding when one MeasurementChannel feeds multiple Control inputs.
+- Added one resolver-local diagnostic formatter and routed all 19 diagnostic emission paths through it. Every emitted diagnostic now carries destination Control ID, component ID, input name, source domain, source element type, canonical source/channel ID and signal name, followed by the existing reason/detail. Existing quality classification, exception type, fail-closed behavior, Application event contract and command-dispatch boundary are unchanged.
+- Source commit: 907b6391529ba16f54fb3eb8b76ab6c590d2db21 (`core/application/control_signal_mapping.py`).
+- No tests, CI, workflows, imports, GUI/runtime checks or acceptance verification were run, per the current code-only instruction. The updated source was fetched back for source-level inspection only.
