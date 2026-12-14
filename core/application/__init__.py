@@ -9,6 +9,11 @@
 from __future__ import annotations
 
 from .application import Application
+from .services.measurement_channel_service import (
+    MeasurementSampleAttestation,
+    MeasurementSamplePublication,
+    SolverMeasurementBinding,
+)
 from .power_flow_exchange import (
     PowerFlowExchangeCompositionError,
     build_initial_electrical_exchange_frame,
@@ -156,6 +161,9 @@ from .services.voltage_instrument_measurement_association_service import (
 
 __all__ = [
     "Application",
+    "MeasurementSampleAttestation",
+    "MeasurementSamplePublication",
+    "SolverMeasurementBinding",
     "PowerFlowExchangeCompositionError",
     "build_initial_electrical_exchange_frame",
     "TERMINAL_CURRENT_INJECTION_CHANNEL",
