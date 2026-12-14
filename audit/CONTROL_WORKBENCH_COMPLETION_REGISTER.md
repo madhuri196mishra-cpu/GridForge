@@ -192,3 +192,25 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - **Implementation decision:** do not add a Qt timer, wall-clock-driven Control loop, second scheduler, guessed timestep, or speculative Control-owned clock. Do not expose Run/Stop/Reset as if they were operational. The existing explicit-time Step remains the only defensible execution control until the canonical Application simulation orchestration contract is implemented/reconciled.
 - **Blocking dependency for next code slice:** define/reuse the Application-owned simulation orchestration/time contract with authoritative time domain, timestep/integrator ownership, deterministic step barrier, stop-at-safe-boundary semantics, reset/checkpoint semantics, project/revision/activation binding, cancellation/failure behavior and result provenance. Then adapt Control Step/Run/Stop/Reset as clients of that contract; Control must not own a competing clock.
 - No source implementation was made in this cycle because the required shared simulation authority is absent from the inspected code and inventing it locally would violate the approved architecture. No tests, CI, imports, workflows, runtime or GUI checks were run.
+
+
+## 2026-12-14 — Application-owned explicit simulation session foundation
+
+### Implemented on the Madhuri Control contribution branch
+
+- Added `core/application/simulation_session.py` with an Application-layer `SimulationSessionService`, immutable `SimulationSessionSnapshot`, and explicit lifecycle states: IDLE, READY, STEPPING, STOPPED, FAILED and INVALIDATED.
+- The service reuses the existing `MultiPluginSolverOrchestrator`; the committed `ElectricalExchangeFrame.time` remains the single simulation-time authority. No duplicate clock, timer, scheduler or solver method was introduced.
+- Session start requires an active project identity, positive activation generation, authoritative `ProjectRevision`, at least one initialized plugin solver and a captured initial composition checkpoint.
+- Each explicit `step_simulation(target_time)` advances the existing independent plugin solvers to one shared barrier. Existing orchestrator synchronization, exchange publication and rollback remain authoritative.
+- Stop is synchronous and only transitions after a completed solver barrier. Reset restores the captured initial plugin composition checkpoint. Neither operation claims to reset the separate Control LogicEngine runtime.
+- Every operation validates project ID, activation generation and full source revision. A mismatch invalidates the session and rejects further use.
+- Application project transitions now close outgoing plugin solver instances, invalidate the old session and re-arm only after the orchestrator reports no remaining instances. Shutdown failure is retained as a transition error and leaves the session invalidated; stale solver instances cannot be reused by a later project.
+- Exposed Application facade methods: `start_simulation_session()`, `step_simulation(target_time)`, `stop_simulation_session()`, `reset_simulation_session()`, `close_simulation_session()`; status is exposed as an immutable `simulation_session_snapshot`. Exported the session types from `core.application`.
+- This foundation is **not yet wired into the Control toolbar or Control MeasurementChannel/decision cycle**. Solver outputs are not yet adapted into canonical MeasurementChannel publications, and Control LogicEngine reset/checkpoint semantics remain a separate dependency. Do not represent this as complete Control Run/Stop/Reset or closed-loop simulation.
+- No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance verification were run, per current instruction. Source was fetched back for review only.
+
+### Reconciliation with authoritative PR #1696
+
+- Madhuri branch source commit for this implementation: `f13911ac4c57586aca223642ce8cf0c367da217e`.
+- Authoritative PR #1696 head at the last fetch: `7aa959e2fd6de8b7ad8eb61078003c4feb963164`; PR remains Open, Draft and reported mergeable, with 78 changed files.
+- The new `core/application/simulation_session.py` does not yet exist on the authoritative PR branch. The Application facade also has independently advancing changes on the PR branch. No merge, cherry-pick or contribution was performed. The session implementation must be reconciled as a narrow source diff against the latest PR head before contribution; do not overwrite the upstream Application file wholesale.
