@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
+from core.application.control_signal_mapping import ControlSignalResolutionError
 from core.application.commands.control_commands import (
     AddLadderRung,
     MoveLadderRung,
@@ -260,8 +261,16 @@ class ControlWorkspace(QWidget):
         )
 
     def _execute_cycle(self) -> None:
+        self._status.clear_diagnostics()
         try:
             result = self._application.execute_control_cycle()
+        except ControlSignalResolutionError as exc:
+            self._status.set_status("Control cycle blocked: engineering inputs could not be resolved.")
+            self._status.set_diagnostics(
+                "Engineering signal binding diagnostics:",
+                exc.diagnostics,
+            )
+            return
         except (RuntimeError, ValueError) as exc:
             self._status.set_status(f"Control cycle blocked: {exc}")
             return
