@@ -15336,3 +15336,30 @@ Date: 2026-12-10
 
 
 2026-12-14 — Integrated workbench / PR #1696: corrected Control delivery scope to the existing PR #1696 head branch (ui-rebuild/engineering-workbench-foundation), not a separate Control product PR and not direct main edits. Fixed Control's shared SelectionManager projection so selection of an identity owned by another discipline clears stale Control component/rung/connection selection and Inspector state. Added Qt regression coverage. Source and tests are committed; tests/CI/GUI acceptance remain unexecuted.
+
+======================================================================
+
+GridForge V2 — Application-owned per-cycle Protection measurement snapshots
+Date: 2026-12-14
+
+- Added one immutable raw sample/provenance capture per MeasurementChannel for
+  each Protection evaluation cycle. Multiple Protection elements referencing
+  the same channel now reuse that capture rather than independently rereading
+  mutable channel state.
+- Preserved consumer-specific engineering-unit normalization while retaining
+  the shared raw value, timestamp, clock domain, quality, availability,
+  usability, validity, sample sequence, producer identity and acquisition-frame
+  identity.
+- Added capture-window stability checks for the sample and provenance fields.
+  Final decision freshness validation now compares the live engineering value
+  against the captured raw engineering value (not the consumer-normalized
+  value), and fences producer/frame identity as well.
+- Existing project activation, channel object identity, sample quality,
+  freshness, CT/PT/CVT association, and ANSI 67 directional snapshot gates
+  remain in place.
+
+Verification:
+- Application source fetched back from feature/control-workbench-completion
+  at blob bfbace8bd4e50ec613f46c3f99eb4d8738aa8bbd.
+- Static source inspection only. No tests, CI, imports, runtime or GUI
+  experiments were run, as directed. Regression coverage remains pending.
