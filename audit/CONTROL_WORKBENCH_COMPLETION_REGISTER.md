@@ -267,3 +267,11 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - Authorization independently recomputes and compares the payload digest before invoking the configured cryptographic signature verifier. The verifier remains mandatory and must authenticate the signed envelope; digest equality alone is not treated as authenticity.
 - This still does not provide provider-registry membership, cryptographic key lifecycle, or frame-wide completeness. Those remain required before results can be aggregated and exposed to Control/Protection.
 - Verification boundary: source fetch-back only. No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance runs were performed.
+## 2026-12-14 — active solver provider/instance authorization
+
+- Added `MultiPluginSolverOrchestrator.authorizes_instance(provider_id, instance_id)` as the single source of truth for whether an exact solver instance is active under the currently registered, available provider.
+- Bound that authority from the Application-owned orchestrator into the injected MeasurementChannelService; no duplicate provider or instance registry was introduced.
+- Solver-derived measurement authorization now fails closed when the Application authority is absent, throws, or does not confirm the exact provider/instance pair.
+- This identity check is additional to canonical frame/value digest comparison and the independent cryptographic solver-result verifier. It does not replace signature/key trust, and does not turn solver results into physical acquisition samples.
+- Application project activation identity remains independently checked against the attestation. Provider/instance association is checked against the live orchestrator registry.
+- Verification boundary: source fetch-back only. No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance runs were performed.
