@@ -3680,7 +3680,8 @@ class Application:
         try:
             self._command_manager.clear_history()
         except Exception as exc:
-            transition_error = exc
+            if transition_error is None:
+                transition_error = exc
 
         self._revision_service.reset_for_project()
         if self._validation_service is not None:
