@@ -258,3 +258,12 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - Exported the new provenance and authorization types through the Application service and Application package boundaries.
 - Remaining: deployment must provide and configure a cryptographic solver-result verifier; define canonical serialization/digest coverage for the signed payload and a provider/instance registry check; establish complete binding coverage and frame atomicity; only then add a separate same-barrier Control/Protection snapshot path.
 - Verification boundary: source fetch-back only. No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance runs were performed.
+
+## 2026-12-14 — canonical solver-result digest and committed-frame enforcement
+
+- Tightened `authorize_solver_measurement_result()` to require the actual immutable `ElectricalExchangeFrame`, rather than a caller-constructed mapping of frame metadata.
+- The attested frame epoch/time now come directly from that committed frame, and its topology revision must match the explicitly supplied active topology revision.
+- Added `solver_result_payload_digest()`, a deterministic canonical JSON/SHA-256 encoding over project activation, provider and solver-instance identities, committed frame epoch/time, topology revision, complete engineering binding identity and numeric real/imaginary value.
+- Authorization independently recomputes and compares the payload digest before invoking the configured cryptographic signature verifier. The verifier remains mandatory and must authenticate the signed envelope; digest equality alone is not treated as authenticity.
+- This still does not provide provider-registry membership, cryptographic key lifecycle, or frame-wide completeness. Those remain required before results can be aggregated and exposed to Control/Protection.
+- Verification boundary: source fetch-back only. No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance runs were performed.
