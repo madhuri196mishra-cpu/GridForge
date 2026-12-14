@@ -107,7 +107,7 @@ from .services.validation_service import ValidationService
 from .study import StudyCaseDefinition, StudyExecutionContext, StudyRequest, StudyResult, StudyService
 from .protection_study import ProtectionStudyHandler
 from .validation import ValidationResult
-from .solver_provider import MultiPluginSolverOrchestrator, SolverProviderRegistry
+from .solver_provider import ElectricalExchangeFrame, MultiPluginSolverOrchestrator, SolverProviderRegistry
 from .simulation_session import SimulationSessionService, SimulationSessionSnapshot
 
 
@@ -256,9 +256,9 @@ class Application:
         return self._multi_plugin_solver_orchestrator
 
     @property
-    def simulation_session(self) -> SimulationSessionService:
-        """Return the Application-owned project-scoped simulation session."""
-        return self._simulation_session
+    def simulation_session_snapshot(self) -> SimulationSessionSnapshot:
+        """Return immutable status for the Application-owned simulation session."""
+        return self._simulation_session.snapshot
 
     def _simulation_project_scope(self) -> tuple[str, int, ProjectRevision]:
         lifecycle = self._project_lifecycle
@@ -277,7 +277,7 @@ class Application:
         with self._execution_lock:
             return self._simulation_session.start()
 
-    def step_simulation(self, target_time: float):
+    def step_simulation(self, target_time: float) -> ElectricalExchangeFrame:
         """Advance every active plugin solver to one explicit shared time barrier."""
         with self._execution_lock:
             return self._simulation_session.step_to(target_time)
