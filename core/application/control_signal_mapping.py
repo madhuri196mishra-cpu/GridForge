@@ -279,6 +279,9 @@ class ControlSignalMapping:
         quality: dict[ControlSignalBinding, ControlSignalQuality] = {}
         interlock_inputs: dict[str, dict[str, Any]] = {}
         diagnostics: list[str] = []
+        # One immutable channel read per canonical identity for this resolution.
+        # Repeated bindings must observe the same sample and provenance envelope.
+        measurement_channel_snapshots: dict[str, Any] = {}
 
         for binding in self.bindings:
             source = binding.source
@@ -287,7 +290,11 @@ class ControlSignalMapping:
                 if source.domain == "measurement":
                     if measurement_read_service is None or not callable(getattr(measurement_read_service, "channel", None)):
                         raise RuntimeError("MeasurementChannelReadService is required for measurement-domain bindings.")
-                    channel = measurement_read_service.channel(source.object_id)
+                    if source.object_id not in measurement_channel_snapshots:
+                        measurement_channel_snapshots[source.object_id] = (
+                            measurement_read_service.channel(source.object_id)
+                        )
+                    channel = measurement_channel_snapshots[source.object_id]
                     if source.signal not in {"value", "engineering_value", channel.signal_type.lower()}:
                         raise KeyError(
                             f"MeasurementChannel signal '{source.signal}' is not compatible with "
