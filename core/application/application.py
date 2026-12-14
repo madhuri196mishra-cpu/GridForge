@@ -206,6 +206,9 @@ class Application:
         self._multi_plugin_solver_orchestrator = MultiPluginSolverOrchestrator(
             self._solver_provider_registry
         )
+        self._multi_plugin_solver_orchestrator.bind_project_scope_provider(
+            self._solver_project_scope_identity
+        )
         if self._measurement_channel_service is not None:
             self._measurement_channel_service.bind_solver_instance_authorizer(
                 self._multi_plugin_solver_orchestrator.authorizes_instance
@@ -264,6 +267,14 @@ class Application:
         """Return immutable status for the Application-owned simulation session."""
         return self._simulation_session.snapshot
 
+    def _solver_project_scope_identity(self) -> tuple[str, int]:
+        """Return the active project identity used to scope solver instances."""
+        lifecycle = self._project_lifecycle
+        context = lifecycle.context if lifecycle is not None else None
+        if (lifecycle is None or context is None or not lifecycle.has_project
+                or lifecycle.state != "ACTIVE"):
+            raise RuntimeError("Solver instances require an active Application project.")
+        return context.project_id, lifecycle.activation_generation
     def _simulation_project_scope(self) -> tuple[str, int, ProjectRevision]:
         lifecycle = self._project_lifecycle
         context = lifecycle.context if lifecycle is not None else None
