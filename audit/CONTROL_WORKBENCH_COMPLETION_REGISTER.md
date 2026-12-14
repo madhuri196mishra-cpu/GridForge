@@ -96,3 +96,11 @@ Candidate families to assess include IEC 61131, ISA-5.1, IEC 62424, IEC/ISO/BIS-
 Source presence is not acceptance. An authored test is not a passed test. Static inspection is not runtime verification. A partial implementation is not a complete workbench. No standards-compliance claim is permitted without complete applicable clause coverage and reproducible evidence.
 
 **Current status:** Control implementation started. Initial Ladder toolbar/execution vertical slice is source-implemented; runtime verification pending. Full Control workbench remains open.
+
+
+## 2026-12-14 — delivery target corrected to PR #1696
+
+- Product-scope decision: the Engineering Workbench is one integrated workbench. SLD, Control, Protection and Studies, plus shared navigation, tool shelves/toolbars, Explorer, Inspector, diagnostics/status, project/revision lifecycle, persistence, command routing and cross-view integration belong in PR #1696.
+- The earlier PR #1696 body statement treating Control/Protection as separate follow-on contributions is superseded. Control implementation on this branch is an implementation slice to be contributed into the PR #1696 head branch, not a separate product-delivery PR.
+- The Control feature branch remains a working branch in the Madhuri fork. Before contribution, reconcile its fork-specific history against the current PR #1696 head without dropping fork-only work; isolate and verify the Control diff; then contribute to the PR head branch through a reviewable cross-repository contribution. Do not directly edit Subhendu main or force-push/reset either branch.
+- Existing source changes and tests remain unexecuted; CI and GUI acceptance are still pending. Integration into PR #1696 does not imply acceptance.
