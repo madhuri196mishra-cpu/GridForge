@@ -418,6 +418,14 @@ class MeasurementChannelService:
                 raise ValueError("Every sample must attest the same committed acquisition frame.")
 
         with self._execution_lock:
+            if self._clock is None or self._source_verifier is None or self._clock_domain is None:
+                raise PermissionError("Trusted measurement source verification and clock authority are not configured.")
+            try:
+                trusted_now = self._clock()
+            except Exception as exc:
+                raise PermissionError("Trusted measurement clock is unavailable.") from exc
+            if isinstance(trusted_now, bool) or not isinstance(trusted_now, (int, float)) or not math.isfinite(trusted_now):
+                raise PermissionError("Trusted measurement clock returned an invalid timestamp.")
             # Capture only mutable sample state; channel configuration and
             # canonical channel object identity remain untouched.
             channel_states: dict[str, tuple[Any, ...]] = {}
@@ -468,7 +476,6 @@ class MeasurementChannelService:
 
             if handler is None:
                 return ()
-            trusted_now = self._clock()
             return tuple(
                 handler(
                     channel.id,
