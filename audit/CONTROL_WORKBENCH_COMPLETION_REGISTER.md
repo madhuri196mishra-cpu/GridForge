@@ -119,3 +119,12 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - The correction is presentation-only and remains inside the Control workspace; canonical selection ownership remains with the shared `SelectionManager`, and no Core or SLD state is mutated.
 - Source commit: `e372f4e2524981f0e845af092c7dd98b9551a2ff`.
 - Tests, CI, workflows, imports and GUI/runtime checks were not run, per the current code-only instruction. Verification remains pending.
+
+
+## 2026-12-14 — complete Inspector project-deactivation reset
+
+- The earlier workspace correction cleared the selected rung/component/connection and displayed an empty rung projection when the active project became unavailable. That left other project-derived Inspector fields and lists (component label, mode, signal sources/bindings, action targets, wiring provenance and locate-wiring status) capable of retaining values from the previous project.
+- Added the explicit ControlInspector.clear_project_state() presentation reset and routed both the no-active-project refresh path and the shared-selection/project-unavailable path through it.
+- The reset clears all project-derived lists and labels, disables editing/action controls, and removes the previous project's wiring navigation target. It does not mutate canonical selection, Control configuration, Core state or SLD state.
+- Source commits: 39431debec32fec3b47423f72711b18ee1f30df8 (ui/control/control_inspector.py) and 1c1b2cd3bed549960cbde63df93442982a2c7c4f (ui/control/control_workspace.py).
+- No tests, CI, workflows, imports, GUI/runtime checks or acceptance verification were run, per the current code-only instruction. Verification remains pending.
