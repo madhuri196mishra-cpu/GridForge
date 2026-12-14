@@ -275,3 +275,11 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - This identity check is additional to canonical frame/value digest comparison and the independent cryptographic solver-result verifier. It does not replace signature/key trust, and does not turn solver results into physical acquisition samples.
 - Application project activation identity remains independently checked against the attestation. Provider/instance association is checked against the live orchestrator registry.
 - Verification boundary: source fetch-back only. No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance runs were performed.
+## 2026-12-14 — solver instances bound to project activation
+
+- Extended each active orchestrator solver-instance record with the owning project ID and activation generation captured at instance creation.
+- Bound the Application-owned active project scope provider into the orchestrator. Solver creation now fails closed unless an active project scope is available and valid; failed scope acquisition/validation closes the newly initialized solver where possible.
+- Expanded live instance authorization to require exact provider ID, solver instance ID, attested project ID and attested activation generation, and to compare them with both the captured instance scope and the currently active Application project scope.
+- MeasurementChannelService forwards the attested project activation identity to the Application-bound orchestrator authority. A stale instance cannot authorize results after project replacement, even if an outgoing solver shutdown reports an error.
+- Existing project transition shutdown remains in place and continues to close outgoing solver instances after a successful lifecycle transition. No duplicate project registry or lifecycle authority was added.
+- Verification boundary: source fetch-back only. No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance runs were performed.
