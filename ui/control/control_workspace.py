@@ -10,12 +10,21 @@ commands.
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
+from core.application.commands.control_commands import (
+    AddLadderRung,
+    MoveLadderRung,
+    RemoveControlComponent,
+    RemoveLadderRung,
+    SetLadderRungEnabled,
+)
 from ui.core.qt import QGraphicsView, QVBoxLayout, QWidget, Qt
 from ui.canvas.control_canvas import ControlCanvas
 from .control_tool_palette import ControlToolDescriptor, ControlToolRegistry
 from .control_inspector import ControlInspector
 from .control_status_bar import ControlStatusBar
+from .control_toolbar import ControlToolbar
 from .ladder.ladder_interaction import LadderInteraction
 from ui.events.control_update_coordinator import ControlUpdateCoordinator
 from ui.core.selection_manager import SelectionManager
@@ -72,6 +81,16 @@ class ControlWorkspace(QWidget):
         self._canvas = ControlCanvas()
         self._inspector = ControlInspector(application=application)
         self._status = ControlStatusBar()
+        self._toolbar = ControlToolbar(
+            application=application,
+            on_add_rung=self._add_rung,
+            on_remove_rung=self._remove_selected_rung,
+            on_remove_component=self._remove_selected_component,
+            on_toggle_rung=self._toggle_selected_rung,
+            on_move_rung_up=self._move_selected_rung_up,
+            on_cancel_tool=self._interaction_cancel,
+            on_execute_cycle=self._execute_cycle,
+        )
         self._interaction = LadderInteraction(
             application=application,
             canvas=self._canvas,
@@ -94,6 +113,7 @@ class ControlWorkspace(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+        root.addWidget(self._toolbar, 0)
         root.addWidget(self._view, 1)
         # ControlEditor owns the visible ToolShelf; this workspace retains only
         # registry metadata and activation, not a second tool-presentation widget.
@@ -120,7 +140,8 @@ class ControlWorkspace(QWidget):
 
     @property
     def editor_canvas(self) -> QWidget:
-        return self._view
+        """Return the complete Control editor surface, including its toolbar."""
+        return self
 
     @property
     def editor_inspector(self) -> QWidget:
@@ -148,6 +169,113 @@ class ControlWorkspace(QWidget):
     def refresh(self) -> None:
         self._coordinator.refresh_current()
 
+    def _interaction_cancel(self) -> None:
+        self._interaction.cancel()
+        self._status.set_status("Control tool cancelled.")
+
+    def _execute_command(self, command: Any, success_message: str) -> None:
+        try:
+            result = self._application.execute(command)
+        except (RuntimeError, ValueError) as exc:
+            self._status.set_status(f"Control command rejected: {exc}")
+            return
+        if getattr(result, "success", True):
+            self._status.set_status(success_message)
+        else:
+            self._status.set_status(
+                str(getattr(result, "message", None) or "Control command failed.")
+            )
+
+    def _add_rung(self) -> None:
+        try:
+            model = self._application.read_control()
+        except RuntimeError as exc:
+            self._status.set_status(f"Cannot add a rung: {exc}")
+            return
+        rung_id = f"ladder-rung-{uuid4().hex[:10]}"
+        self._execute_command(
+            AddLadderRung(rung_id=rung_id, order=len(model.rungs)),
+            f"Created Ladder rung {rung_id}.",
+        )
+
+    def _remove_selected_rung(self) -> None:
+        rung_id = self._interaction.selected_rung_id
+        if rung_id is None:
+            self._status.set_status("Select a Ladder rung before removing it.")
+            return
+        self._execute_command(
+            RemoveLadderRung(rung_id=rung_id),
+            f"Removed Ladder rung {rung_id}.",
+        )
+
+    def _remove_selected_component(self) -> None:
+        component_id = self._interaction.selected_component_id
+        if component_id is None:
+            self._status.set_status("Select a Ladder component before removing it.")
+            return
+        self._execute_command(
+            RemoveControlComponent(component_id=component_id),
+            f"Removed Ladder component {component_id}.",
+        )
+
+    def _toggle_selected_rung(self) -> None:
+        rung_id = self._interaction.selected_rung_id
+        if rung_id is None:
+            self._status.set_status("Select a Ladder rung before changing its state.")
+            return
+        try:
+            model = self._application.read_control()
+        except RuntimeError as exc:
+            self._status.set_status(f"Cannot change rung state: {exc}")
+            return
+        rung = next((item for item in model.rungs if item.rung_id == rung_id), None)
+        if rung is None:
+            self._status.set_status("The selected Ladder rung no longer exists.")
+            return
+        self._execute_command(
+            SetLadderRungEnabled(rung_id=rung_id, enabled=not rung.enabled),
+            f"Ladder rung {rung_id} {'enabled' if not rung.enabled else 'disabled'}.",
+        )
+
+    def _move_selected_rung_up(self) -> None:
+        rung_id = self._interaction.selected_rung_id
+        if rung_id is None:
+            self._status.set_status("Select a Ladder rung before moving it.")
+            return
+        try:
+            model = self._application.read_control()
+        except RuntimeError as exc:
+            self._status.set_status(f"Cannot move rung: {exc}")
+            return
+        rung = next((item for item in model.rungs if item.rung_id == rung_id), None)
+        if rung is None:
+            self._status.set_status("The selected Ladder rung no longer exists.")
+            return
+        if rung.order <= 0:
+            self._status.set_status("The selected Ladder rung is already first.")
+            return
+        self._execute_command(
+            MoveLadderRung(rung_id=rung_id, order=rung.order - 1),
+            f"Moved Ladder rung {rung_id} up.",
+        )
+
+    def _execute_cycle(self) -> None:
+        try:
+            result = self._application.execute_control_cycle()
+        except (RuntimeError, ValueError) as exc:
+            self._status.set_status(f"Control cycle blocked: {exc}")
+            return
+        execution = result.execution
+        evaluation = result.evaluation
+        self._status.set_status(
+            "Control cycle "
+            f"t={evaluation.simulation_time:g}: "
+            f"{len(execution.executed_decisions)} executed, "
+            f"{len(execution.failed_decisions)} failed, "
+            f"{len(execution.invalid_decisions)} invalid, "
+            f"{len(execution.blocked_decisions)} blocked."
+        )
+
     def bind_instrumentation_navigator(self, navigator: Any | None) -> None:
         """Bind the composition-root-owned SLD cross-canvas navigation service."""
         self._inspector.bind_instrumentation_navigator(navigator)
@@ -157,10 +285,12 @@ class ControlWorkspace(QWidget):
             model = self._application.read_control()
             self._reconcile_selection(model)
             self._inspector.refresh_wiring_provenance(self._interaction.selected_component_id)
+            self._toolbar.set_editing_enabled(True)
             self._status.set_status(
                 f"Control: {len(model.rungs)} rung(s), {len(model.components)} component(s)"
             )
         except RuntimeError:
+            self._toolbar.set_editing_enabled(False)
             self._interaction.clear_project_state()
             self._canvas.reset_scene()
             self._inspector.show_rung(
@@ -209,16 +339,22 @@ class ControlWorkspace(QWidget):
         component_ids = {str(component.component_id) for component in model.components}
         component_id = next((value for value in selected if value in component_ids), None)
         if component_id is None:
+            # Selection is shared across discipline workspaces. When another
+            # view owns the canonical selection, clear this workspace's local
+            # projection instead of leaving a stale Control Inspector target.
+            self._canvas.clear_graphical_selection()
+            self._interaction._select_component(None)
+            self._interaction._select_rung(None)
+            self._interaction._select_connection(None)
             return
-        self._interaction._selected_component_id = component_id
+        self._interaction._select_component(component_id)
         component = next((item for item in model.components if str(item.component_id) == component_id), None)
         self._canvas.clear_graphical_selection()
         item = self._canvas.find_item_by_object_id(component_id)
         if item is not None:
             item.setSelected(True)
-        self._inspector.show_read_model(model, component_id)
         if component is not None and component.rung_id is not None:
-            self._interaction._selected_rung_id = str(component.rung_id)
+            self._interaction._select_rung(str(component.rung_id))
 
     def _on_rung_selected(self, rung_id: str | None) -> None:
         try:
