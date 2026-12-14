@@ -51,6 +51,7 @@ Madhuri `main` compared with the fetched Subhendu baseline: **5 commits ahead / 
 | [Subhendu #1696](https://github.com/SubhenduMishra29/GridForge/pull/1696) | `ui-rebuild/engineering-workbench-foundation` → `main` | Open Draft, mergeable; 746 commits | 79 | Authoritative SLD workbench foundation. Keep SLD scope intact; GUI acceptance remains separately pending. |
 | [Subhendu #1700](https://github.com/SubhenduMishra29/GridForge/pull/1700) | Madhuri Control staging → #1696 branch | Open Draft, non-mergeable; 190 commits | 28 | Control contribution depends on #1696 integration but must not be folded into SLD-only scope under issue #275. Reconcile independently and coordinate destination with Subhendu. |
 | [Subhendu #1701](https://github.com/SubhenduMishra29/GridForge/pull/1701) | Solver/session contribution → #1696 branch | Open Draft, mergeable; 5 commits | 5 | Application solver/session and MeasurementChannel provenance contribution. Not merged. Review its dependency against upstream solver/provider work before integration; do not mistake mergeability for approval or merge completion. |
+| [Madhuri #276](https://github.com/madhuri196mishra-cpu/GridForge/pull/276) | `reconcile/issue-275-backlog-2026-12-14` → `main` | Open Draft, mergeable; 6 commits | 1 | Audit/register-only PR containing this reconciliation inventory. No product source changes; not a claim of backlog completion. |
 
 ## 4. Dependency and overlap map
 
@@ -117,3 +118,5 @@ Madhuri `main` compared with the fetched Subhendu baseline: **5 commits ahead / 
 - #1700 remains non-mergeable Control staging; #1701 remains a 5-commit solver/session draft based on #1696. Both are dependent contributions and remain separate from the SLD-only #1696 scope under issue #275.
 - #19 DWG export remains deferred and non-mergeable; no DWG import or CAD interoperability acceptance is claimed.
 - 2026-12-14: Closed Madhuri #260 and #272 as superseded after source-level comparison confirmed the solver/provider, dynamics, Power Flow exchange, phase-domain and transient-playback capabilities are present in current upstream. Remaining test-only differences were not ported or executed.
+
+- 2026-12-14: Updated register through commit `819facd689b11561383acce475465f9a81b95f73`; draft PR #276 is mergeable against Madhuri main and contains only the reconciliation register.
