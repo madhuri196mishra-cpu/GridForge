@@ -335,6 +335,14 @@ class ControlWorkspace(QWidget):
         try:
             model = self._application.read_control()
         except RuntimeError:
+            # A shared selection can change while the project is being closed
+            # or switched. Do not leave the previous project's Control target
+            # visible when the Application can no longer resolve its model.
+            self._canvas.clear_graphical_selection()
+            self._interaction._select_component(None)
+            self._interaction._select_rung(None)
+            self._interaction._select_connection(None)
+            self._inspector.show_rung(type("_Empty", (), {"rungs": ()})(), None)
             return
         component_ids = {str(component.component_id) for component in model.components}
         component_id = next((value for value in selected if value in component_ids), None)
