@@ -257,6 +257,18 @@ class SimulationSessionService:
             self._failure_reason = reason
             self._state = SimulationSessionState.INVALIDATED
 
+    def prepare_for_new_project(self) -> None:
+        """Re-arm only after Application has closed every outgoing solver instance."""
+        with self._lock:
+            if self._state is not SimulationSessionState.INVALIDATED:
+                raise SimulationSessionError("Only an invalidated session can be re-armed.")
+            if self._orchestrator.instance_ids:
+                raise SimulationSessionError(
+                    "Outgoing project solver instances must be closed before a new session can start."
+                )
+            self._failure_reason = None
+            self._state = SimulationSessionState.IDLE
+
 
 __all__ = [
     "SimulationSessionError",
