@@ -18576,3 +18576,33 @@ Verification boundary:
 - Source fetched back for content verification only.
 - No tests, imports, CI, Qt runtime, application startup or GUI interaction.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Control toolbar and shared project history integration
+Date: 2026-12-14
+Target: Subhendu PR #1696
+Branch: integration/control-toolbar-history-1696
+
+Corrections:
+- Mounted the existing ControlToolbar in the Control editor canvas surface.
+- Routed Add/Remove/Move/Enable-Disable rung actions through the existing
+  immutable Control commands and Application.execute boundary.
+- Added project-scoped Undo/Redo actions through the existing Controller
+  methods, with Application fallback; no Control-local history was added.
+- Project history availability is projected from the canonical Application
+  history. Editing actions disable when there is no active project.
+- Kept Control canvas, inspector, status and selection ownership unchanged.
+- Did not expose Execute Cycle because this composition has no trusted
+  simulation-time provider for the Application Control cycle contract.
+
+Files:
+- ui/control/control_toolbar.py
+- ui/control/control_workspace.py
+- Modification_Register.txt
+
+Verification boundary:
+- Source fetched back from the contribution branch and statically inspected.
+- No tests, imports, CI, Qt runtime, application startup or GUI interaction
+  were run. Rung ordering and toolbar behavior remain pending acceptance.
+======================================================================
