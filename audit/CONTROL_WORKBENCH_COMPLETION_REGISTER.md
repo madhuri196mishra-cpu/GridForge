@@ -1,0 +1,97 @@
+# Control Engineering Workbench Completion Register
+
+**Repository:** `madhuri196mishra-cpu/GridForge`  
+**Implementation branch:** `feature/control-workbench-completion`  
+**Authoritative contribution target:** `SubhenduMishra29/GridForge:main` via a focused pull request  
+**Scope:** Control Engineering Workbench only. SLD and Protection implementation remain outside this branch except for strictly necessary shared contracts.
+
+## 1. Branch and baseline integrity
+
+- Branch created from Madhuri fork `main` at `9c84053affc8555beb905c84a57901846f2f0c8a`.
+- At branch creation, fork main compared with authoritative main SHA `76539da18a5ad4098e88ebd2893e50825fe2e279` as **5 commits ahead and 29 commits behind**.
+- The fork contains five fork-only commits. They must be preserved and reviewed; do not reset, force-push, or replace the branch.
+- Before contribution, reconcile the branch against the latest authoritative main, isolate unrelated fork-only changes from the Control PR, and verify the final diff contains only approved Control work.
+
+## 2. Architecture invariants
+
+- **Core** owns canonical Control engineering state and logic semantics; it remains independent of Qt.
+- **Application** owns project lifecycle, immutable commands, transactions, execution, signal resolution, validation, events, read models and evidence.
+- **UI** owns presentation and transient interaction only. No direct UI-to-Core mutation.
+- Control documents/programs remain distinct from SLD documents. Cross-view links use canonical equipment, terminal, measurement-channel and signal identities; no duplicate engineering authority.
+- Control execution is invoked only through the Application-owned execution boundary.
+- Preserve one LogicEngine execution authority for the active LadderProgram. Do not introduce a parallel ladder evaluator.
+- Preserve project identity, activation generation, revision, persistence and undo/redo boundaries.
+- Shared workbench shell/navigation should be reused; do not create a parallel editor host, tool registry or action router.
+
+## 3. Initial implementation slice — 2026-12-14
+
+### Implemented in source; execution evidence pending
+
+- `ControlWorkspace` now composes the existing `ControlToolbar` into its editor surface.
+- The complete Control workspace widget is exposed to `ControlSurfaceHost`, so the toolbar is visible with the Ladder canvas rather than remaining an unattached widget class.
+- Toolbar actions route through immutable Application commands:
+  - Add Ladder Rung
+  - Remove selected Ladder Rung
+  - Enable/Disable selected Ladder Rung
+  - Move selected Ladder Rung Up
+- Execute Cycle calls `Application.execute_control_cycle()`.
+- Active-project absence disables Control toolbar actions; an attempted execution is fail-closed and reported in the Control status surface.
+- Cycle feedback reports simulation time and executed, failed, invalid and blocked decision counts.
+- Added Qt UI tests for editor-surface toolbar composition and fail-closed execution without an active project.
+- Updated `GF-MASTER-0097` to source-remediated / runtime-verification-deferred, not accepted.
+
+### Evidence boundary
+
+The implementation has been committed to this branch, but no test run, GUI session, interactive execution, persistence test or CI result is claimed here. The tests must be executed on the current branch before the slice can be accepted.
+
+## 4. Full Control workbench scope
+
+| Capability | Required outcome | Current disposition |
+|---|---|---|
+| Ladder Diagram (LD) | Complete graphical authoring, validation, execution, debugging and persistence | Existing foundation; full acceptance open |
+| Function Block Diagram (FBD) | Native graphical function-block authoring, typed ports, wiring, validation and execution | Not established; study/implementation required |
+| Continuous Function Chart (CFC) | Native continuous function-block network authoring and deterministic execution semantics | Not established; study/implementation required |
+| Structured Text (ST) | Typed text editor, parser, diagnostics, semantic validation and controlled execution | Not established; study/implementation required |
+| Sequential Function Chart (SFC) | Steps, transitions, actions, guards, sequencing and execution semantics | Not established; study/implementation required |
+| C&I / instrumentation | Instrument tags, loops, signal schedules, source/destination identity, wiring references and cross-view navigation | Partial signal/instrumentation integration; complete discipline workflow open |
+| Control execution | Engineer-facing run/step/reset/stop lifecycle, time-domain correctness, input snapshots, result inspection and failure handling | Execute Cycle first slice implemented; complete lifecycle open |
+| Debugging | Live values, rung/block state, force policy if supported, breakpoints/step controls, event history and provenance | Open |
+| Project lifecycle | Save/reopen, schema migration, revision binding, undo/redo and activation rollback | Open for end-to-end acceptance |
+| Standards integrity | Approved editions, clause-level traceability, exact applicability, versioned rules, fail-closed verification and evidence | Open; strict requirement |
+| Cross-view consistency | Canonical SLD equipment and MeasurementChannel identities, signal consumer links and Protection references | Partial foundation; full acceptance open |
+
+The language/diagram list is a product-scope target, not a claim that every IEC 61131 language is already implemented or that each is mandatory for every project. Product support and standards applicability must be explicitly decided and versioned.
+
+## 5. Strict standards and compliance requirement
+
+- Maintain an approved Standards Register with issuing authority, identifier, title, edition, amendments/corrigenda, publication status, jurisdiction and applicability.
+- Use authoritative or licensed standards sources. Preserve technical meaning and do not paraphrase normative requirements into weaker rules.
+- Map each implemented rule to exact clause/subclause and record normative/informative status, applicability conditions, exceptions and interpretation approval.
+- Keep standards content, rule definitions, validation engine version and project compliance results separately versioned.
+- Do not claim compliance based on symbol presence, UI display, partial rule coverage or generic engineering heuristics.
+- Missing source, unknown applicability, unsupported clause, missing input or unverified calculation must fail closed as **Not Verified / Blocked**, never Pass.
+- Keep **Pass, Fail, Warning, Not Applicable, Not Verified/Blocked, and Approved Deviation** distinct.
+- A deviation is not compliance. It requires justification, impact assessment, authority, approval and revision provenance.
+- Every finding must identify project/model revision, standard edition, clause, rule version, affected engineering identity, actual/expected values, calculation inputs and evidence.
+- No compliance certificate or overall-compliant project state while mandatory applicable requirements remain failed, blocked or unverified.
+
+Candidate families to assess include IEC 61131, ISA-5.1, IEC 62424, IEC/ISO/BIS-adopted requirements, applicable CEA regulations and project/client specifications. This is not yet an approved standards baseline; editions, clauses, Indian adoption and legal applicability require authoritative verification.
+
+## 6. Mandatory verification gates
+
+1. **Source and ownership audit:** inspect all callers and preserve Core/Application/UI ownership.
+2. **Command-path tests:** add/remove/move/toggle rung and all component/connection edits use Application commands and preserve undo/redo.
+3. **Execution tests:** active-project gating, simulation clock, measurement input resolution, interlock behavior, action dispatch, blocked/failed/invalid outcomes and atomicity boundaries.
+4. **Diagram-language tests:** parser/type checker/graph validation and deterministic execution for each supported language.
+5. **Persistence tests:** save/reopen, migration, identity preservation, revision and activation rollback.
+6. **Qt runtime acceptance:** visible toolbar, palette, canvas, inspector, status/diagnostics, resizing, selection, navigation and keyboard interaction.
+7. **Standards verification:** clause-to-rule traceability, independent reference cases, boundary/negative tests and approved deviation behavior.
+8. **Cross-view acceptance:** navigate between SLD equipment, measurement channels, Control consumers and Protection references without duplicated identities.
+9. **CI and regression:** run targeted tests first, then relevant broader suites; record exact commit SHA and run URLs.
+10. **Contribution review:** re-fetch upstream, inspect the exact PR diff, preserve fork-only work and submit a focused draft PR to authoritative main.
+
+## 7. Release/acceptance policy
+
+Source presence is not acceptance. An authored test is not a passed test. Static inspection is not runtime verification. A partial implementation is not a complete workbench. No standards-compliance claim is permitted without complete applicable clause coverage and reproducible evidence.
+
+**Current status:** Control implementation started. Initial Ladder toolbar/execution vertical slice is source-implemented; runtime verification pending. Full Control workbench remains open.
