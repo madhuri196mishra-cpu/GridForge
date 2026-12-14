@@ -15333,3 +15333,6 @@ Date: 2026-12-10
 
 
 2026-12-14 — Scope/delivery correction: Engineering Workbench is one integrated product scope in Subhendu PR #1696. Control, Protection and Studies plus shared shell/navigation, editor regions, toolbars, Explorer, Inspector, diagnostics/status, lifecycle, persistence and cross-view integration are to be contributed into the #1696 head branch. The earlier separate-follow-on delivery assumption is superseded. Control changes on feature/control-workbench-completion are an implementation branch to be reconciled and contributed into #1696, not a separate product PR. No direct main edit or force-push/reset; tests/CI/GUI acceptance remain pending.
+
+
+2026-12-14 — Integrated workbench / PR #1696: corrected Control delivery scope to the existing PR #1696 head branch (ui-rebuild/engineering-workbench-foundation), not a separate Control product PR and not direct main edits. Fixed Control's shared SelectionManager projection so selection of an identity owned by another discipline clears stale Control component/rung/connection selection and Inspector state. Added Qt regression coverage. Source and tests are committed; tests/CI/GUI acceptance remain unexecuted.
