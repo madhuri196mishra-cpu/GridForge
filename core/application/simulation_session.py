@@ -74,6 +74,7 @@ class SimulationSessionService:
         self._project_id: str | None = None
         self._activation_generation: int | None = None
         self._source_revision: ProjectRevision | None = None
+        self._topology_revision: int | None = None
         self._initial_checkpoint: SolverCompositionCheckpoint | None = None
         self._failure_reason: str | None = None
 
@@ -163,21 +164,20 @@ class SimulationSessionService:
                 raise SimulationSessionError(
                     f"Cannot start a simulation session from state {self._state.value!r}."
                 )
+            if self._state is SimulationSessionState.INVALIDATED and self._orchestrator.instance_ids:
+                raise SimulationSessionError(
+                    "Outgoing project solver instances were not fully closed; refusing to reuse them."
+                )
             if self._orchestrator.instance_ids == ():
                 raise SimulationSessionError(
                     "Simulation requires at least one registered and initialized plugin solver."
                 )
             project_id, generation, revision = self._current_scope()
             checkpoint = self._orchestrator.checkpoint()
-            if checkpoint.frame.topology_revision is not None and (
-                checkpoint.frame.topology_revision != revision.topology_revision
-            ):
-                raise SimulationSessionError(
-                    "Solver exchange frame topology revision does not match the active project revision."
-                )
             self._project_id = project_id
             self._activation_generation = generation
             self._source_revision = revision
+            self._topology_revision = checkpoint.frame.topology_revision
             self._initial_checkpoint = checkpoint
             self._failure_reason = None
             self._state = SimulationSessionState.READY
@@ -195,7 +195,7 @@ class SimulationSessionService:
                 assert self._source_revision is not None
                 frame = self._orchestrator.advance_to(
                     target_time,
-                    topology_revision=self._source_revision.topology_revision,
+                    topology_revision=self._topology_revision,
                 )
                 self._assert_scope()
                 if frame.time != float(target_time):
@@ -254,6 +254,7 @@ class SimulationSessionService:
             self._project_id = None
             self._activation_generation = None
             self._source_revision = None
+            self._topology_revision = None
             self._failure_reason = reason
             self._state = SimulationSessionState.INVALIDATED
 
