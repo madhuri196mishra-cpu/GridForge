@@ -602,6 +602,21 @@ class MultiPluginSolverOrchestrator:
         with self._lock:
             return tuple(sorted(self._instances))
 
+    def authorizes_instance(self, provider_id: str, instance_id: str) -> bool:
+        """Confirm an active instance belongs to the currently registered provider."""
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            return False
+        if not isinstance(instance_id, str) or not instance_id.strip():
+            return False
+        with self._lock:
+            instance = self._instances.get(instance_id)
+            if instance is None or instance.descriptor.provider_id != provider_id:
+                return False
+            try:
+                registered = self._registry.descriptor(provider_id)
+            except SolverProviderRegistrationError:
+                return False
+            return registered is instance.descriptor and registered.available
     def has_provider_instances(self, provider_id: str) -> bool:
         """Return whether an active solver instance still depends on a provider."""
         with self._lock:
