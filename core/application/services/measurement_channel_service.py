@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import hashlib
+import json
 from dataclasses import dataclass
 import math
 from threading import RLock
@@ -15,6 +17,7 @@ from typing import Any, Callable
 
 from core.application.endpoint_resolver import resolve_terminal_reference
 from core.application.results import ApplicationResult
+from core.application.solver_provider import ElectricalExchangeFrame
 from core.application.transaction import Transaction
 from core.model import CurrentTransformer, EndpointReference, EquipmentType
 from core.measurement.measurement_channel import (
@@ -418,13 +421,76 @@ class MeasurementChannelService:
             raise ValueError("Solver binding quantity must identify an explicit solver result member.")
         return channel
 
+    @staticmethod
+    def solver_result_payload_digest(
+        *,
+        binding: SolverMeasurementBinding,
+        value: float | complex,
+        frame: ElectricalExchangeFrame,
+        topology_revision: int,
+        project_id: str,
+        activation_generation: int,
+        provider_id: str,
+        solver_instance_id: str,
+    ) -> str:
+        """Return the canonical SHA-256 digest that a solver attestation must sign."""
+        if not isinstance(binding, SolverMeasurementBinding):
+            raise TypeError("binding must be a SolverMeasurementBinding.")
+        if not isinstance(frame, ElectricalExchangeFrame):
+            raise TypeError("frame must be an ElectricalExchangeFrame.")
+        if isinstance(value, bool) or not isinstance(value, (int, float, complex)):
+            raise TypeError("solver measurement value must be numeric.")
+        numeric = complex(value)
+        if not (math.isfinite(numeric.real) and math.isfinite(numeric.imag)):
+            raise ValueError("solver measurement value must be finite.")
+        if isinstance(topology_revision, bool) or not isinstance(topology_revision, int) or topology_revision < 0:
+            raise ValueError("topology_revision must be a non-negative integer.")
+        for name, identity in (
+            ("project_id", project_id),
+            ("provider_id", provider_id),
+            ("solver_instance_id", solver_instance_id),
+        ):
+            if not isinstance(identity, str) or not identity.strip() or identity != identity.strip():
+                raise ValueError(f"{name} must be a canonical non-empty string.")
+        if isinstance(activation_generation, bool) or not isinstance(activation_generation, int) or activation_generation < 1:
+            raise ValueError("activation_generation must be a positive integer.")
+        if frame.topology_revision != topology_revision:
+            raise ValueError("topology_revision must match the committed exchange frame.")
+        canonical = {
+            "schema": "gridforge.solver-measurement-result.v1",
+            "project_id": project_id,
+            "activation_generation": activation_generation,
+            "provider_id": provider_id,
+            "solver_instance_id": solver_instance_id,
+            "frame_epoch": frame.epoch,
+            "frame_time": float(frame.time),
+            "topology_revision": topology_revision,
+            "binding": {
+                "binding_id": binding.binding_id,
+                "producer_id": binding.producer_id,
+                "channel_id": binding.channel_id,
+                "equipment_id": binding.equipment_id,
+                "terminal_role": binding.terminal_role,
+                "secondary_terminal_role": binding.secondary_terminal_role,
+                "signal_type": binding.signal_type.value,
+                "phase": binding.phase.value,
+                "unit": binding.unit,
+                "quantity": binding.quantity,
+            },
+            "value": {"real": float(numeric.real), "imag": float(numeric.imag)},
+        }
+        payload = json.dumps(
+            canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
     def authorize_solver_measurement_result(
         self,
         *,
         binding: SolverMeasurementBinding,
         value: float | complex,
         attestation: SolverMeasurementResultAttestation,
-        frame: Mapping[str, Any],
+        frame: ElectricalExchangeFrame,
         topology_revision: int,
     ) -> AuthorizedSolverMeasurementResult:
         """Authenticate one solver result against the exact committed frame and project."""
@@ -433,8 +499,8 @@ class MeasurementChannelService:
                 raise PermissionError("Trusted solver-result provenance verification is not configured.")
             if not isinstance(attestation, SolverMeasurementResultAttestation):
                 raise TypeError("attestation must be SolverMeasurementResultAttestation.")
-            if not isinstance(frame, Mapping):
-                raise TypeError("frame must be an explicit committed-frame identity mapping.")
+            if not isinstance(frame, ElectricalExchangeFrame):
+                raise TypeError("frame must be the committed ElectricalExchangeFrame.")
             channel = self.validate_solver_measurement_binding(binding)
             if isinstance(value, bool) or not isinstance(value, (int, float, complex)):
                 raise TypeError("solver measurement value must be numeric.")
@@ -443,11 +509,13 @@ class MeasurementChannelService:
                 raise ValueError("solver measurement value must be finite.")
             if isinstance(topology_revision, bool) or not isinstance(topology_revision, int) or topology_revision < 0:
                 raise ValueError("topology_revision must be a non-negative integer.")
+            if frame.topology_revision != topology_revision:
+                raise PermissionError("Committed exchange frame topology revision does not match the active topology.")
             expected = {
                 "project_id": self._project_id,
                 "activation_generation": self._activation_generation,
-                "frame_epoch": frame.get("epoch"),
-                "frame_time": frame.get("time"),
+                "frame_epoch": frame.epoch,
+                "frame_time": frame.time,
                 "topology_revision": topology_revision,
                 "binding_id": binding.binding_id,
                 "producer_id": binding.producer_id,
@@ -459,6 +527,18 @@ class MeasurementChannelService:
             for name, expected_value in expected.items():
                 if getattr(attestation, name) != expected_value:
                     raise PermissionError(f"Solver-result attestation {name} does not match the active frame/binding.")
+            expected_digest = self.solver_result_payload_digest(
+                binding=binding,
+                value=value,
+                frame=frame,
+                topology_revision=topology_revision,
+                project_id=self._project_id,
+                activation_generation=self._activation_generation,
+                provider_id=attestation.provider_id,
+                solver_instance_id=attestation.solver_instance_id,
+            )
+            if attestation.payload_digest != expected_digest:
+                raise PermissionError("Solver-result payload digest does not match the canonical frame/binding/value payload.")
             try:
                 verified = self._solver_result_verifier(attestation, binding, value)
             except Exception as exc:
