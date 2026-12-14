@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from core.application.bootstrap import create_application
-from core.application.commands.control_commands import AddControlComponent, AddLadderRung
+from core.application.commands.control_commands import AddControlComponent
 from core.application.events import ApplicationEvent
 from core.network.network import Network
 from ui.control.control_toolbar import ControlToolbar
@@ -106,8 +106,6 @@ def test_control_workspace_refreshes_canvas_and_status_from_application_events(q
         workspace.update_coordinator.refresh,
     )
 
-    rung_result = application.execute(AddLadderRung(rung_id="rung-refresh", order=0))
-    assert rung_result.success is True
     component_result = application.execute(
         AddControlComponent(
             component_id="contact-refresh",
