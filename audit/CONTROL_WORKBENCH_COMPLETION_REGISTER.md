@@ -37,7 +37,7 @@
 - Execute Cycle calls `Application.execute_control_cycle()`.
 - Active-project absence disables Control toolbar actions; an attempted execution is fail-closed and reported in the Control status surface.
 - Cycle feedback reports simulation time and executed, failed, invalid and blocked decision counts.
-- Added Qt UI tests for editor-surface toolbar composition and fail-closed execution without an active project.
+- Added Qt UI tests for editor-surface toolbar composition, fail-closed execution without an active project, and dispatch of rung actions through immutable Application commands.
 - Updated `GF-MASTER-0097` to source-remediated / runtime-verification-deferred, not accepted.
 
 ### Evidence boundary
