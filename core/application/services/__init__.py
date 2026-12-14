@@ -15,7 +15,7 @@ from .instrumentation_wiring_service import InstrumentationWiringService, Instru
 from .instrumentation_wiring_schedules import PhysicalWiringScheduleRow, SignalLoopScheduleRow, build_cable_core_schedule, build_panel_wire_schedule, build_signal_loop_schedule
 from .instrumentation_receiver_compatibility import ReceiverCompatibility, validate_control_receiver, validate_protection_receiver, validate_control_mapping_binding, validate_protection_configuration_binding, validate_inventory_receiver_bindings
 from .electrical_connection_service import ElectricalConnectionCommandHandlers, ElectricalConnectionService
-from .measurement_channel_service import MeasurementChannelService, MeasurementSampleAttestation
+from .measurement_channel_service import MeasurementChannelService, MeasurementSampleAttestation, MeasurementSamplePublication, SolverMeasurementBinding
 from .temperature_acquisition_service import (TemperatureCalibration, RTDAcquisitionConfiguration, ThermocoupleAcquisitionConfiguration, PreparedTemperatureSample, TemperatureAcquisitionService)
 from .analog_acquisition_service import (AnalogInputKind, AnalogCalibration, AnalogInputConfiguration, PreparedAnalogSample, AnalogAcquisitionService)
 from .acquisition_adapter import (
@@ -43,6 +43,8 @@ __all__ = [
     "ElectricalConnectionService",
     "MeasurementChannelService",
     "MeasurementSampleAttestation",
+    "MeasurementSamplePublication",
+    "SolverMeasurementBinding",
     "TemperatureCalibration",
     "RTDAcquisitionConfiguration",
     "ThermocoupleAcquisitionConfiguration",
