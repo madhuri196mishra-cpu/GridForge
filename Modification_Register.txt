@@ -15326,7 +15326,7 @@ Date: 2026-12-10
 
 2026-12-14 | Control workbench — visible Ladder action and execution slice
 - Composed the existing ControlToolbar into ControlWorkspace and exposed the complete workspace widget as the Control editor surface consumed by ControlSurfaceHost.
-- Wired Add Rung, Remove Rung, Enable/Disable Rung, Move Rung Up and Execute Cycle to immutable Application commands or the existing Application.execute_control_cycle() boundary.
+- Wired Add Rung, Remove Rung, Remove Component, Enable/Disable Rung, Move Rung Up and Execute Cycle to immutable Application commands or the existing Application.execute_control_cycle() boundary.
 - Added active-project gating and status feedback; execution reports evaluated simulation time and executed/failed/invalid/blocked decision counts. No UI-side Control/Core mutation was introduced.
-- Added Qt UI regression coverage for toolbar composition, fail-closed execution without an active project, Application-command dispatch for rung actions, and Application-event-driven canvas/status refresh.
+- Added Qt UI regression coverage for toolbar composition, fail-closed execution without an active project, Application-command dispatch for rung/component actions, and Application-event-driven canvas/status refresh.
 - Static source implementation only at this point. Tests, GUI interaction, persistence/undo-redo, and full standards conformance remain unverified. Do not claim Control workbench acceptance.
