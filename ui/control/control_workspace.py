@@ -260,10 +260,12 @@ class ControlWorkspace(QWidget):
             f"Moved Ladder rung {rung_id} up.",
         )
 
-    def _execute_cycle(self) -> None:
+    def _execute_cycle(self, simulation_time: float | None = None) -> None:
+        """Execute one explicit-time Control step; time remains externally owned."""
         self._status.clear_diagnostics()
+        step_time = self._toolbar.simulation_time if simulation_time is None else float(simulation_time)
         try:
-            result = self._application.execute_control_cycle()
+            result = self._application.execute_control_cycle(simulation_time=step_time)
         except ControlSignalResolutionError as exc:
             self._status.set_status("Control cycle blocked: engineering inputs could not be resolved.")
             self._status.set_diagnostics(
@@ -277,7 +279,7 @@ class ControlWorkspace(QWidget):
         execution = result.execution
         evaluation = result.evaluation
         self._status.set_status(
-            "Control cycle "
+            "Control step "
             f"t={evaluation.simulation_time:g}: "
             f"{len(execution.executed_decisions)} executed, "
             f"{len(execution.failed_decisions)} failed, "
