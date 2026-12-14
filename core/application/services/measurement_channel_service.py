@@ -124,7 +124,8 @@ class MeasurementChannelService:
         self._channel_usage_validator: Callable[[str], bool] | None = None
         self._network: Network | None = None
         self._channels: dict[str, MeasurementChannel] = {}
-        self._sample_published_handler: Callable[[str, float, float, str], Any] | None = None
+        self._sample_published_handler: Callable[[str, float, float], Any] | None = None
+        self._sample_frame_published_handler: Callable[[tuple[str, ...], float, float, str], Any] | None = None
         self._instrumentation_wiring_provider: Callable[[], Any] | None = None
 
     def bind_instrumentation_wiring_provider(self, provider: Callable[[], Any] | None) -> None:
@@ -229,6 +230,15 @@ class MeasurementChannelService:
         if handler is not None and not callable(handler):
             raise TypeError("sample-published handler must be callable or None.")
         self._sample_published_handler = handler
+
+    def bind_sample_frame_published_handler(
+        self,
+        handler: Callable[[tuple[str, ...], float, float, str], Any] | None,
+    ) -> None:
+        """Bind one Application-owned Protection trigger for a committed sample frame."""
+        if handler is not None and not callable(handler):
+            raise TypeError("sample-frame-published handler must be callable or None.")
+        self._sample_frame_published_handler = handler
 
     def bind_execution_lock(self, execution_lock: Any) -> None:
         """Use the Application command lock so publication cannot race breaker authorization."""
@@ -474,15 +484,16 @@ class MeasurementChannelService:
             finally:
                 self._sample_published_handler = handler
 
-            if handler is None:
+            frame_handler = self._sample_frame_published_handler
+            if frame_handler is None:
                 return ()
-            return tuple(
-                handler(
-                    channel.id,
-                    float(item.attestation.timestamp),
+            return (
+                frame_handler(
+                    tuple(channel.id for _, channel in resolved),
+                    float(first.timestamp),
                     float(trusted_now),
-                )
-                for item, channel in resolved
+                    acquisition_frame_id,
+                ),
             )
 
 
