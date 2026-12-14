@@ -128,3 +128,41 @@ Madhuri `main` compared with the fetched Subhendu baseline: **5 commits ahead / 
 
 - 2026-12-14: Created Subhendu PR #1703 from current #1696 head `4718b3d6f8c7b0909e7444c9347079b0b48e1f84`. The two-file Control project dirty-state contribution is 2 ahead / 0 behind and mergeable; no tests/CI/GUI/runtime checks were run.
 - 2026-12-14: Created Subhendu PR #1704 from current #1696 head `4718b3d6f8c7b0909e7444c9347079b0b48e1f84`. One-file SelectionManager contribution is 1 ahead / 0 behind and mergeable. It provides the discipline-specific selection API required by the Control workspace without changing Core/Application state.
+## 11. Live reconciliation refresh — 2026-12-14 10:27Z
+
+### Repository baselines
+- Authoritative Subhendu main: 46c5917915b0abf9a179cbfcffca4ee8cb922022.
+- Madhuri main: 3c4d7a052e769c0b9dae1638e3744efe64bc0cb4.
+- Madhuri main compared with the upstream main commit: 65 ahead / 6 behind (diverged).
+- Madhuri feature/control-workbench-completion: dc8a7654772897c3f078eb98127ee8d4b7a59186; 76 ahead / 1 behind Madhuri main.
+- Madhuri branch inventory fetched across two pages: 186 branches. This is an inventory checkpoint; not every branch has received a complete source-diff disposition.
+
+### Current authoritative workbench contributions
+| PR | Current disposition | Evidence / next action |
+|---|---|---|
+| Subhendu #1696 | Open Draft, non-mergeable; head 3e098822b5106f7454134283af6f70ef7b70868e, base main | 753 ahead / 36 behind from merge base 76539da18a5ad4098e88ebd2893e50825fe2e279. The 36 upstream commits are Studies-workbench UI changes in six files. |
+| Subhendu #1712 | Ready for review, mergeable, not merged | Six-file upstream Studies UI reconciliation; preserves SLD diagnostic wiring. Merge attempt was rejected by connector permissions; await authorized upstream merge. |
+| Subhendu #1709 | Open Draft, mergeable, not merged; head 06e079fe43c67184a68d5e49f81d5886fc2fb394 | Control snapshot equality now uses serialized value; saver snapshots use explicit keyword arguments. Fetched back. |
+| Subhendu #1710 | Open Draft, mergeable, not merged | Control signal-mapping owner snapshot restoration during activation rollback. |
+| Subhendu #1714 | Open Draft, mergeable, not merged | Current-head successor to #1706; Control Ladder move boundary. |
+| Subhendu #1715 | Open Draft, mergeable, not merged | Current-head successor to #1707; Application-owned Control aggregate guard. |
+| Subhendu #1716 | Open Draft, mergeable, not merged | Selective #1700 extraction: domain-scoped Control selection, project reset and connection Inspector identity; no duplicate toolbar. |
+| Subhendu #1717 | Open Draft, mergeability pending refresh, not merged | Modification_Register traceability update for this reconciliation cycle. |
+
+### Control and solver staging
+- Subhendu #1700 head 76c963a9a6179b9e6302e7fe9960b800f2ceddc7: 190 ahead / 198 behind #1696 head 3e098822b5106f7454134283af6f70ef7b70868e; open Draft and non-mergeable. Do not merge wholesale. Eligible selection/project-reset source was extracted into #1716; duplicate ControlToolbar, protection UI and other overlapping changes remain excluded pending hunk review.
+- Subhendu #1701 head d61a9c20a6dfdca78ea91aaaf103c71b80e084da: 5 ahead / 7 behind #1696 from merge base 4718b3d6f8c7b0909e7444c9347079b0b48e1f84; open Draft. Provider/session APIs are foundation only. Application project-scope binding, session lifecycle ownership/invalidation, solver teardown, MeasurementChannel verifier/authorizer wiring and result publication remain unimplemented. No operational simulation workflow is claimed.
+- Older #1706/#1707 remain open Draft and are superseded by current-head successors #1714/#1715; do not merge both lineages independently.
+
+### Remaining fork backlog
+- Open Madhuri PR inventory fetched: #276, #267, #266, #265, #264, #263, #262, #257, #232, #231 and #19.
+- #276's earlier register branch is 15 ahead / 1 behind current Madhuri main and non-mergeable; this refresh is prepared from the current Madhuri main head in successor PR #277.
+- #232 remains held for Subhendu #839 phase-isolation ownership.
+- #257's unique TransformerWinding / physical-source MeasurementChannel deltas still require focused comparison against #1622/#1635.
+- #231 remains a broad root-main sync branch; no wholesale merge.
+- #19 DWG remains deferred.
+- PRs #262–#267 remain open Draft; their source dispositions require individual file/commit comparison before closure. Do not close them solely to reduce counts.
+
+### Verification boundary
+- Repository/branch/PR inventories and source fetches only; no tests, CI, workflows, imports, application startup, Qt runtime or GUI checks were run.
+- Draft/Ready and mergeable statuses are not integration. No PR is recorded as merged unless authoritative GitHub confirms it.
