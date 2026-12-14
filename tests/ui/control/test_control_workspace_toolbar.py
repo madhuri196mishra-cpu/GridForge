@@ -3,6 +3,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from core.application.bootstrap import create_application
+from core.application.commands.control_commands import AddControlComponent, AddLadderRung
+from core.application.events import ApplicationEvent
 from core.network.network import Network
 from ui.control.control_toolbar import ControlToolbar
 from ui.control.control_workspace import ControlWorkspace
@@ -83,5 +85,40 @@ def test_control_toolbar_actions_dispatch_application_commands(qapp, monkeypatch
     buttons["Move Up"].click()
     assert dispatched[-1].payload["rung_id"] == "rung-2"
     assert dispatched[-1].payload["order"] == 0
+
+    workspace.dispose()
+
+
+
+def test_control_workspace_refreshes_canvas_and_status_from_application_events(qapp):
+    application = create_application(Network())
+    workspace = ControlWorkspace(
+        application=application,
+        selection_manager=SelectionManager(),
+    )
+    application.event_bus.subscribe(
+        ApplicationEvent,
+        workspace.update_coordinator.refresh,
+    )
+
+    rung_result = application.execute(AddLadderRung(rung_id="rung-refresh", order=0))
+    assert rung_result.success is True
+    component_result = application.execute(
+        AddControlComponent(
+            component_id="contact-refresh",
+            component_type="normally_open_contact",
+            rung_id="rung-refresh",
+        )
+    )
+    assert component_result.success is True
+
+    read_model = workspace.canvas.control_read_model
+    assert read_model is not None
+    assert any(rung.rung_id == "rung-refresh" for rung in read_model.rungs)
+    assert any(component.component_id == "contact-refresh" for component in read_model.components)
+    status_label = workspace.editor_status.findChild(QLabel)
+    assert status_label is not None
+    assert "1 rung(s)" in status_label.text()
+    assert "1 component(s)" in status_label.text()
 
     workspace.dispose()
