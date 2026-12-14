@@ -219,7 +219,7 @@ class MeasurementChannelService:
             raise ValueError("max_source_clock_skew_seconds must be finite and positive.")
         self._source_verifier = source_verifier
         self._solver_result_verifier = solver_result_verifier
-        self._solver_instance_authorizer: Callable[[str, str], bool] | None = None
+        self._solver_instance_authorizer: Callable[[str, str, str, int], bool] | None = None
         self._clock = clock
         self._clock_domain = clock_domain
         self._max_source_clock_skew_seconds = float(max_source_clock_skew_seconds)
@@ -236,7 +236,7 @@ class MeasurementChannelService:
         self._instrumentation_wiring_provider: Callable[[], Any] | None = None
 
     def bind_solver_instance_authorizer(
-        self, authorizer: Callable[[str, str], bool] | None
+        self, authorizer: Callable[[str, str, str, int], bool] | None
     ) -> None:
         """Bind the Application orchestrator's active provider-instance authority."""
         if authorizer is not None and not callable(authorizer):
@@ -539,7 +539,10 @@ class MeasurementChannelService:
             if authorizer is None:
                 raise PermissionError("Application solver-instance authorization is not configured.")
             try:
-                instance_authorized = authorizer(attestation.provider_id, attestation.solver_instance_id)
+                instance_authorized = authorizer(
+                    attestation.provider_id, attestation.solver_instance_id,
+                    attestation.project_id, attestation.activation_generation,
+                )
             except Exception as exc:
                 raise PermissionError("Application solver-instance authorization failed.") from exc
             if instance_authorized is not True:
