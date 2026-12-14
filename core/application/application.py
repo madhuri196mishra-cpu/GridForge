@@ -206,6 +206,10 @@ class Application:
         self._multi_plugin_solver_orchestrator = MultiPluginSolverOrchestrator(
             self._solver_provider_registry
         )
+        if self._measurement_channel_service is not None:
+            self._measurement_channel_service.bind_solver_instance_authorizer(
+                self._multi_plugin_solver_orchestrator.authorizes_instance
+            )
         self._simulation_session = SimulationSessionService(
             self._multi_plugin_solver_orchestrator,
             self._simulation_project_scope,
