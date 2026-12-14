@@ -13,6 +13,8 @@ from .services.measurement_channel_service import (
     MeasurementSampleAttestation,
     MeasurementSamplePublication,
     SolverMeasurementBinding,
+    SolverMeasurementResultAttestation,
+    AuthorizedSolverMeasurementResult,
 )
 from .power_flow_exchange import (
     PowerFlowExchangeCompositionError,
@@ -164,6 +166,8 @@ __all__ = [
     "MeasurementSampleAttestation",
     "MeasurementSamplePublication",
     "SolverMeasurementBinding",
+    "SolverMeasurementResultAttestation",
+    "AuthorizedSolverMeasurementResult",
     "PowerFlowExchangeCompositionError",
     "build_initial_electrical_exchange_frame",
     "TERMINAL_CURRENT_INJECTION_CHANNEL",
