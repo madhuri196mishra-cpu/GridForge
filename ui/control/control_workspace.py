@@ -10,8 +10,10 @@ commands.
 from __future__ import annotations
 
 from typing import Any
+from uuid import uuid4
 
 from ui.core.qt import QGraphicsView, QVBoxLayout, QWidget, Qt
+from core.application.commands.control_commands import AddLadderRung, MoveLadderRung, RemoveLadderRung, SetLadderRungEnabled
 from ui.canvas.control_canvas import ControlCanvas
 from .control_tool_palette import ControlToolDescriptor, ControlToolRegistry
 from .control_inspector import ControlInspector
@@ -19,6 +21,7 @@ from .control_status_bar import ControlStatusBar
 from .ladder.ladder_interaction import LadderInteraction
 from ui.events.control_update_coordinator import ControlUpdateCoordinator
 from ui.core.selection_manager import SelectionManager
+from .control_toolbar import ControlToolbar
 
 
 class _LadderView(QGraphicsView):
@@ -83,6 +86,13 @@ class ControlWorkspace(QWidget):
         )
         self._tool_registry = ControlToolRegistry.create_default(application=application)
         self._view = _LadderView(interaction=self._interaction, scene=self._canvas)
+        self._toolbar = ControlToolbar(application=application, on_add_rung=self._add_rung, on_remove_rung=self._remove_rung, on_toggle_rung=self._toggle_rung, on_move_rung_up=self._move_rung_up, on_cancel_tool=self._cancel_tool, on_undo_project=self._undo_project, on_redo_project=self._redo_project, parent=self)
+        self._editor_surface = QWidget(self)
+        surface_layout = QVBoxLayout(self._editor_surface)
+        surface_layout.setContentsMargins(0, 0, 0, 0)
+        surface_layout.setSpacing(0)
+        surface_layout.addWidget(self._toolbar, 0)
+        surface_layout.addWidget(self._view, 1)
         self._coordinator = ControlUpdateCoordinator(
             application=application,
             canvas=self._canvas,
@@ -94,7 +104,7 @@ class ControlWorkspace(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(self._view, 1)
+        root.addWidget(self._editor_surface, 1)
         # ControlEditor owns the visible ToolShelf; this workspace retains only
         # registry metadata and activation, not a second tool-presentation widget.
 
@@ -120,7 +130,7 @@ class ControlWorkspace(QWidget):
 
     @property
     def editor_canvas(self) -> QWidget:
-        return self._view
+        return self._editor_surface
 
     @property
     def editor_inspector(self) -> QWidget:
@@ -156,6 +166,8 @@ class ControlWorkspace(QWidget):
         try:
             model = self._application.read_control()
             self._status.set_project_dirty(bool(self._application.is_dirty), active=True)
+            self._toolbar.set_editing_enabled(True)
+            self._refresh_history_actions()
             self._reconcile_selection(model)
             self._inspector.refresh_wiring_provenance(self._interaction.selected_component_id)
             self._status.set_status(
@@ -170,6 +182,8 @@ class ControlWorkspace(QWidget):
             )
             self._status.set_status("Control: no active project")
             self._status.set_project_dirty(False, active=False)
+            self._toolbar.set_editing_enabled(False)
+            self._toolbar.set_history_enabled(undo=False, redo=False)
 
     def _reconcile_selection(self, read_model: Any) -> None:
         rung_ids = {r.rung_id for r in read_model.rungs}
@@ -178,6 +192,89 @@ class ControlWorkspace(QWidget):
         component_ids = {c.component_id for c in read_model.components}
         if self._interaction.selected_component_id not in component_ids:
             self._interaction._select_component(None)
+
+    def _refresh_history_actions(self) -> None:
+        controller = self._controller
+        try:
+            can_undo = getattr(controller, "can_undo_project", None)
+            can_redo = getattr(controller, "can_redo_project", None)
+            undo = bool(can_undo()) if callable(can_undo) else bool(self._application.can_undo_project())
+            redo = bool(can_redo()) if callable(can_redo) else bool(self._application.can_redo_project())
+        except RuntimeError:
+            undo = redo = False
+        self._toolbar.set_history_enabled(undo=undo, redo=redo)
+
+    def _execute_control_command(self, command: Any) -> Any:
+        result = self._application.execute(command)
+        if not getattr(result, "success", True):
+            self._status.set_status(getattr(result, "message", "Control command was rejected."))
+        self._coordinator.refresh_current()
+        return result
+
+    def _add_rung(self) -> None:
+        try:
+            model = self._application.read_control()
+        except RuntimeError:
+            self._status.set_status("Add Rung requires an active project.")
+            return
+        order = max((int(rung.order) for rung in model.rungs), default=-1) + 1
+        self._execute_control_command(AddLadderRung(rung_id=f"control-rung-{uuid4().hex[:12]}", order=order))
+
+    def _remove_rung(self) -> None:
+        rung_id = self._interaction.selected_rung_id
+        if rung_id is None:
+            self._status.set_status("Select a ladder rung before removing it.")
+            return
+        self._execute_control_command(RemoveLadderRung(rung_id=rung_id))
+
+    def _toggle_rung(self) -> None:
+        rung_id = self._interaction.selected_rung_id
+        if rung_id is None:
+            self._status.set_status("Select a ladder rung before changing its state.")
+            return
+        try:
+            model = self._application.read_control()
+        except RuntimeError:
+            self._status.set_status("No active Control project.")
+            return
+        rung = next((item for item in model.rungs if str(item.rung_id) == str(rung_id)), None)
+        if rung is None:
+            self._status.set_status("The selected rung is no longer in the active project.")
+            return
+        self._execute_control_command(SetLadderRungEnabled(rung_id=str(rung_id), enabled=not bool(rung.enabled)))
+
+    def _move_rung_up(self) -> None:
+        rung_id = self._interaction.selected_rung_id
+        if rung_id is None:
+            self._status.set_status("Select a ladder rung before moving it.")
+            return
+        try:
+            rungs = sorted(self._application.read_control().rungs, key=lambda item: int(item.order))
+        except RuntimeError:
+            self._status.set_status("No active Control project.")
+            return
+        index = next((i for i, rung in enumerate(rungs) if str(rung.rung_id) == str(rung_id)), None)
+        if index is None:
+            self._status.set_status("The selected rung is no longer in the active project.")
+            return
+        if index == 0:
+            self._status.set_status("The selected rung is already first.")
+            return
+        self._execute_control_command(MoveLadderRung(rung_id=str(rung_id), order=int(rungs[index - 1].order)))
+
+    def _cancel_tool(self) -> None:
+        self._interaction.cancel()
+        self._status.set_status("Control tool cancelled.")
+
+    def _undo_project(self) -> None:
+        action = getattr(self._controller, "undo_project", None)
+        (action if callable(action) else self._application.undo_project)()
+        self._coordinator.refresh_current()
+
+    def _redo_project(self) -> None:
+        action = getattr(self._controller, "redo_project", None)
+        (action if callable(action) else self._application.redo_project)()
+        self._coordinator.refresh_current()
 
     def _tool_selected(self, descriptor: ControlToolDescriptor) -> None:
         if descriptor.tool_id == "action_binding":
