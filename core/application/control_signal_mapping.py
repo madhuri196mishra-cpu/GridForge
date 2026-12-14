@@ -286,6 +286,16 @@ class ControlSignalMapping:
         for binding in self.bindings:
             source = binding.source
             destination = binding.destination
+
+            def add_diagnostic(message: str) -> None:
+                """Attach the exact Control destination and engineering source to a failure."""
+                diagnostics.append(
+                    f"Control '{destination.control_id}' component "
+                    f"'{destination.component_id}' input '{destination.input_name}' <- "
+                    f"{source.domain}:{source.element_type}:{source.object_id}.{source.signal}: "
+                    f"{message}"
+                )
+
             try:
                 if source.domain == "measurement":
                     if measurement_read_service is None or not callable(getattr(measurement_read_service, "channel", None)):
@@ -313,7 +323,7 @@ class ControlSignalMapping:
                         ):
                             resolved_value = bool(resolved_value)
                         else:
-                            diagnostics.append(
+                            add_diagnostic(
                                 f"Digital MeasurementChannel '{source.object_id}' must publish a Boolean "
                                 "sample or an exact finite 0/1 encoding; no truthiness conversion is permitted."
                             )
@@ -338,7 +348,7 @@ class ControlSignalMapping:
                     read_model = read_service.element(source.element_type, source.object_id)
                     attributes = getattr(read_model, "attributes", {})
                     if source.signal not in attributes:
-                        diagnostics.append(
+                        add_diagnostic(
                             f"Signal '{source.signal}' is not available on "
                             f"{source.element_type}:{source.object_id}."
                         )
@@ -352,7 +362,7 @@ class ControlSignalMapping:
                 # Convert failures into source-specific diagnostics so callers
                 # receive an actionable resolution error and no partial inputs
                 # can reach Control evaluation or command dispatch.
-                diagnostics.append(
+                add_diagnostic(
                     f"Unable to read signal '{source.signal}' from "
                     f"{source.element_type}:{source.object_id}: "
                     f"{type(exc).__name__}: {exc}"
@@ -399,20 +409,20 @@ class ControlSignalMapping:
                 actual_type = raw_type.value if isinstance(raw_type, Enum) else str(raw_type or "")
                 actual_phase = raw_phase.value if isinstance(raw_phase, Enum) else str(raw_phase or "")
                 if destination.expected_signal_types and actual_type.upper() not in destination.expected_signal_types:
-                    diagnostics.append(
+                    add_diagnostic(
                         f"Measurement signal '{source.object_id}' has signal type '{actual_type}', "
                         f"expected one of {destination.expected_signal_types}."
                     )
                     signal_quality = ControlSignalQuality.WRONG_TYPE
                 if destination.expected_phases and actual_phase.upper() not in destination.expected_phases:
-                    diagnostics.append(
+                    add_diagnostic(
                         f"Measurement signal '{source.object_id}' has phase/basis '{actual_phase}', "
                         f"expected one of {destination.expected_phases}."
                     )
                     signal_quality = ControlSignalQuality.WRONG_TYPE
                 actual_unit = str(envelope.get("unit", "")).casefold()
                 if destination.accepted_units and actual_unit not in destination.accepted_units:
-                    diagnostics.append(
+                    add_diagnostic(
                         f"Measurement signal '{source.object_id}' has unit '{envelope.get('unit', '')}', "
                         f"accepted units are {destination.accepted_units}; no implicit conversion is performed."
                     )
@@ -428,17 +438,17 @@ class ControlSignalMapping:
                     if envelope.get("available") is not True:
                         signal_quality = ControlSignalQuality.UNAVAILABLE
                     if current_time is None or timestamp is None:
-                        diagnostics.append(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} requires a cycle time and sample timestamp.")
+                        add_diagnostic(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} requires a cycle time and sample timestamp.")
                         signal_quality = ControlSignalQuality.STALE
                     elif isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
-                        diagnostics.append(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} has a non-finite timestamp.")
+                        add_diagnostic(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} has a non-finite timestamp.")
                         signal_quality = ControlSignalQuality.STALE
                     elif timestamp > current_time:
-                        diagnostics.append(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} is future-dated.")
+                        add_diagnostic(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} is future-dated.")
                         signal_quality = ControlSignalQuality.STALE
                     stale_after = envelope.get("stale_after")
                     if stale_after is None:
-                        diagnostics.append(
+                        add_diagnostic(
                             f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} "
                             "has no configured freshness ceiling."
                         )
@@ -449,7 +459,7 @@ class ControlSignalMapping:
                         or not math.isfinite(stale_after)
                         or stale_after < 0
                     ):
-                        diagnostics.append(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} has an invalid stale-after policy.")
+                        add_diagnostic(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} has an invalid stale-after policy.")
                         signal_quality = ControlSignalQuality.STALE
                     elif (
                         current_time is not None
@@ -458,7 +468,7 @@ class ControlSignalMapping:
                         and math.isfinite(timestamp)
                         and current_time - timestamp > stale_after
                     ):
-                        diagnostics.append(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} is stale.")
+                        add_diagnostic(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} is stale.")
                         signal_quality = ControlSignalQuality.STALE
                     if (
                         not isinstance(domain, str)
@@ -466,17 +476,17 @@ class ControlSignalMapping:
                         or timestamp_domain is None
                         or domain != timestamp_domain
                     ):
-                        diagnostics.append(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} has an absent or mismatched timestamp domain.")
+                        add_diagnostic(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} has an absent or mismatched timestamp domain.")
                         signal_quality = ControlSignalQuality.STALE
                     sequence = envelope.get("sample_sequence")
                     if sequence is None:
-                        diagnostics.append(
+                        add_diagnostic(
                             f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} "
                             "has no publication sequence."
                         )
                         signal_quality = ControlSignalQuality.INVALID
                     elif isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
-                        diagnostics.append(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} has an invalid sample sequence.")
+                        add_diagnostic(f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} has an invalid sample sequence.")
                         signal_quality = ControlSignalQuality.INVALID
 
                 # Keep the detached source envelope for freshness-sensitive gates.
@@ -493,7 +503,7 @@ class ControlSignalMapping:
                 digital_boolean = str(raw_signal_type).strip().upper() == "DIGITAL" and isinstance(value, bool)
                 if is_channel_envelope and not digital_boolean:
                     if isinstance(value, bool) or not isinstance(value, (int, float, complex)):
-                        diagnostics.append(
+                        add_diagnostic(
                             f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} "
                             f"has non-numeric engineering value type {type(value).__name__}."
                         )
@@ -503,7 +513,7 @@ class ControlSignalMapping:
                         if isinstance(value, complex)
                         else math.isfinite(value)
                     ):
-                        diagnostics.append(
+                        add_diagnostic(
                             f"Measurement signal '{source.signal}' on {source.element_type}:{source.object_id} "
                             "has a non-finite engineering value."
                         )
@@ -513,7 +523,7 @@ class ControlSignalMapping:
             # interlock input will therefore fail closed as missing.
             quality[binding]=signal_quality
             if signal_quality is not ControlSignalQuality.VALID:
-                diagnostics.append(f"Signal '{source.signal}' on {source.element_type}:{source.object_id} has quality {signal_quality.value}.")
+                add_diagnostic(f"Signal '{source.signal}' on {source.element_type}:{source.object_id} has quality {signal_quality.value}.")
                 continue
             if source.expected_type is not None and not isinstance(value, source.expected_type):
                 expected = source.expected_type
@@ -522,7 +532,7 @@ class ControlSignalMapping:
                     if isinstance(expected, tuple)
                     else expected.__name__
                 )
-                diagnostics.append(
+                add_diagnostic(
                     f"Signal '{source.signal}' on {source.element_type}:{source.object_id} "
                     f"has type {type(value).__name__}; expected {expected_name}."
                 )
