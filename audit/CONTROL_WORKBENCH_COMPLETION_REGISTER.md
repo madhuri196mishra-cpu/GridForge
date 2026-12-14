@@ -237,3 +237,14 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - The Application change is confined to Madhuri's branch. Upstream `application.py` is independently advancing and has a different blob; do not overwrite it. Reconcile the narrowly scoped frame handler and lifecycle binding into PR #1696 after reviewing the latest upstream implementation.
 - Remaining: define the authenticated producer/channel binding for solver outputs, construct MeasurementSampleAttestations only through the trusted acquisition/provenance authority, then sequence frame commit → one Protection evaluation → Control input resolution/execution at the same committed solver barrier.
 - Verification boundary: source fetch-back only. No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance runs were performed.
+
+## 2026-12-14 — explicit solver-result to MeasurementChannel binding contract
+
+- Added immutable `SolverMeasurementBinding` to `core/application/services/measurement_channel_service.py` and exported it from both Application service and Application package boundaries.
+- The binding requires explicit binding ID, producer ID, channel ID, canonical equipment ID, source terminal role, optional secondary terminal role, signal type, phase, engineering unit and solver result quantity/member.
+- Added `MeasurementChannelService.validate_solver_measurement_binding()`. It validates active project/Network ownership; configured producer identity; exact canonical equipment object identity; source/secondary terminal roles; signal type; phase; and normalized engineering unit against the existing canonical MeasurementChannel.
+- This is a correspondence/validation contract only. It does not turn numerical solver outputs into authenticated live sensor samples, mint `MeasurementSampleAttestation`, bypass source verification, or infer mappings from opaque exchange-frame dictionaries. Solver-result provenance and the authority that may attest a derived measurement remain explicit dependencies.
+- Changed exports: `core/application/services/__init__.py` and `core/application/__init__.py`.
+- Upstream PR #1696 has advanced independently; no upstream files were overwritten and no contribution was made in this cycle.
+- Remaining: define a trusted solver-result provenance envelope and authorization policy distinct from physical acquisition attestations; define atomic mapping coverage/completeness for each frame; then connect the resulting authenticated/authorized engineering result snapshot to Control and Protection at the same barrier.
+- Verification boundary: source fetch-back only. No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance runs were performed.
