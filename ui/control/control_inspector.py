@@ -192,6 +192,31 @@ class ControlInspector(QWidget):
             self._application.supports("control.add_interlock")
         )
 
+    def clear_project_state(self) -> None:
+        """Clear every project-derived Inspector projection when no project is active."""
+        self._selected_id = None
+        self._selected_type = None
+        self._component_label.setText("Component: None")
+        self._configuration_label.clear()
+        self._rung_label.setText("Rung: None")
+        self._mode_label.clear()
+        self._outputs.clear()
+        self._targets.clear()
+        self._actions.clear()
+        self._signal_sources.clear()
+        self._signal_inputs.clear()
+        self._signal_actions.clear()
+        self._signal_bindings.clear()
+        self._signal_status.setText("Signal mapping unavailable: no active project.")
+        self._wiring_provenance.clear()
+        self._wiring_provenance.addItem("No active project.")
+        self._locate_wiring_status.clear()
+        self._locate_wiring_button.setEnabled(False)
+        self._add_signal_binding_button.setEnabled(False)
+        self._remove_signal_binding_button.setEnabled(False)
+        self._apply.setEnabled(False)
+        self._set_enabled(False)
+
     def show_rung(self, read_model: Any, rung_id: str | None) -> None:
         self._selected_id = None
         self._selected_type = None
