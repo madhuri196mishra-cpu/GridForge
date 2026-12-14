@@ -1660,6 +1660,73 @@ class Application:
                 diagnostics=(f"Measurement-triggered protection cycle failed: {type(exc).__name__}: {exc}",)
             )
 
+    def _on_measurement_frame_published(
+        self,
+        channel_ids: tuple[str, ...],
+        sample_timestamp: float,
+        trusted_evaluation_time: float,
+        acquisition_frame_id: str,
+    ) -> ProtectionExecutionResult | None:
+        """Evaluate Protection once after a complete authenticated measurement frame commits."""
+        lifecycle = self._project_lifecycle
+        if lifecycle is None or lifecycle.state != "ACTIVE" or not lifecycle.has_project:
+            return None
+        if not channel_ids or len(set(channel_ids)) != len(channel_ids):
+            raise ValueError("A committed measurement frame requires unique channel identities.")
+        if not isinstance(acquisition_frame_id, str) or not acquisition_frame_id.strip():
+            raise ValueError("A committed measurement frame requires an acquisition-frame identity.")
+        if (
+            isinstance(trusted_evaluation_time, bool)
+            or not isinstance(trusted_evaluation_time, (int, float))
+            or not isfinite(trusted_evaluation_time)
+        ):
+            raise ValueError("Trusted protection evaluation time must be finite.")
+        configuration_service = getattr(self, "protection_configuration_service", None)
+        configuration = getattr(configuration_service, "configuration", None)
+        if configuration is None:
+            return None
+        configured_channels = {
+            channel_id
+            for element in configuration.elements
+            if element.enabled
+            for channel_id in element.input_channel_ids.values()
+        }
+        if not configured_channels.intersection(channel_ids):
+            return None
+        try:
+            measurement_service = self._measurement_channel_service
+            if measurement_service is None:
+                raise RuntimeError("MeasurementChannelService is unavailable for live Protection evaluation.")
+            return self.evaluate_protection_cycle(
+                float(trusted_evaluation_time),
+                evaluation_time_domain=measurement_service.clock_domain,
+                event_id=f"measurement-frame:{acquisition_frame_id}",
+                event_type="measurement_frame",
+                evaluation_metadata={
+                    "acquisition_frame_id": acquisition_frame_id,
+                    "channel_ids": tuple(channel_ids),
+                    "sample_timestamp": float(sample_timestamp),
+                },
+            )
+        except Exception as exc:
+            project = lifecycle.context
+            self._event_bus.publish(ProtectionChanged(
+                operation="cycle_failed",
+                metadata={
+                    "project_id": None if project is None else str(project.project_id),
+                    "activation_generation": lifecycle.activation_generation,
+                    "channel_ids": tuple(channel_ids),
+                    "acquisition_frame_id": acquisition_frame_id,
+                    "sample_timestamp": float(sample_timestamp),
+                    "evaluation_time": float(trusted_evaluation_time),
+                    "diagnostic": f"{type(exc).__name__}: {exc}",
+                    "physical_acknowledgement": "unknown/unavailable",
+                },
+            ))
+            return ProtectionExecutionResult(
+                diagnostics=(f"Measurement-frame protection cycle failed: {type(exc).__name__}: {exc}",)
+            )
+
     @staticmethod
     def _protection_measurement_source_diagnostic(
         network: Any,
@@ -3507,6 +3574,9 @@ class Application:
             service.compose_project_state_activator(activate_measurement_channels)
             measurement_service.bind_sample_published_handler(
                 self._on_measurement_sample_published
+            )
+            measurement_service.bind_sample_frame_published_handler(
+                self._on_measurement_frame_published
             )
             self._measurement_lifecycle_service = service
         if self._sld_service is not None:
