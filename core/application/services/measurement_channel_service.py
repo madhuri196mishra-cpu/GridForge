@@ -219,6 +219,7 @@ class MeasurementChannelService:
             raise ValueError("max_source_clock_skew_seconds must be finite and positive.")
         self._source_verifier = source_verifier
         self._solver_result_verifier = solver_result_verifier
+        self._solver_instance_authorizer: Callable[[str, str], bool] | None = None
         self._clock = clock
         self._clock_domain = clock_domain
         self._max_source_clock_skew_seconds = float(max_source_clock_skew_seconds)
@@ -234,6 +235,13 @@ class MeasurementChannelService:
         self._sample_frame_published_handler: Callable[[tuple[str, ...], float, float, str], Any] | None = None
         self._instrumentation_wiring_provider: Callable[[], Any] | None = None
 
+    def bind_solver_instance_authorizer(
+        self, authorizer: Callable[[str, str], bool] | None
+    ) -> None:
+        """Bind the Application orchestrator's active provider-instance authority."""
+        if authorizer is not None and not callable(authorizer):
+            raise TypeError("solver instance authorizer must be callable or None.")
+        self._solver_instance_authorizer = authorizer
     def bind_instrumentation_wiring_provider(self, provider: Callable[[], Any] | None) -> None:
         """Bind the active project's canonical physical instrumentation inventory."""
         if provider is not None and not callable(provider):
@@ -527,6 +535,15 @@ class MeasurementChannelService:
             for name, expected_value in expected.items():
                 if getattr(attestation, name) != expected_value:
                     raise PermissionError(f"Solver-result attestation {name} does not match the active frame/binding.")
+            authorizer = self._solver_instance_authorizer
+            if authorizer is None:
+                raise PermissionError("Application solver-instance authorization is not configured.")
+            try:
+                instance_authorized = authorizer(attestation.provider_id, attestation.solver_instance_id)
+            except Exception as exc:
+                raise PermissionError("Application solver-instance authorization failed.") from exc
+            if instance_authorized is not True:
+                raise PermissionError("Attested solver instance is not active under the registered provider.")
             expected_digest = self.solver_result_payload_digest(
                 binding=binding,
                 value=value,
