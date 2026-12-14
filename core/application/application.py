@@ -108,6 +108,7 @@ from .study import StudyCaseDefinition, StudyExecutionContext, StudyRequest, Stu
 from .protection_study import ProtectionStudyHandler
 from .validation import ValidationResult
 from .solver_provider import MultiPluginSolverOrchestrator, SolverProviderRegistry
+from .simulation_session import SimulationSessionService, SimulationSessionSnapshot
 
 
 class Application:
@@ -205,6 +206,10 @@ class Application:
         self._multi_plugin_solver_orchestrator = MultiPluginSolverOrchestrator(
             self._solver_provider_registry
         )
+        self._simulation_session = SimulationSessionService(
+            self._multi_plugin_solver_orchestrator,
+            self._simulation_project_scope,
+        )
         # Extension factories are durable across project-runtime replacement.
         # Each factory must bind handlers to the candidate CommandManager rather
         # than retaining handlers that capture the previous project's runtime.
@@ -249,6 +254,52 @@ class Application:
     def multi_plugin_solver_orchestrator(self) -> MultiPluginSolverOrchestrator:
         """Return the Application-owned multi-plugin solver coordinator."""
         return self._multi_plugin_solver_orchestrator
+
+    @property
+    def simulation_session(self) -> SimulationSessionService:
+        """Return the Application-owned project-scoped simulation session."""
+        return self._simulation_session
+
+    def _simulation_project_scope(self) -> tuple[str, int, ProjectRevision]:
+        lifecycle = self._project_lifecycle
+        context = lifecycle.context if lifecycle is not None else None
+        if (
+            lifecycle is None
+            or context is None
+            or not lifecycle.has_project
+            or lifecycle.state != "ACTIVE"
+        ):
+            raise RuntimeError("Simulation requires an active Application project.")
+        return context.project_id, lifecycle.activation_generation, self._revision_service.revision
+
+    def start_simulation_session(self) -> SimulationSessionSnapshot:
+        """Capture the initial plugin checkpoint and bind it to the active project revision."""
+        with self._execution_lock:
+            return self._simulation_session.start()
+
+    def step_simulation(self, target_time: float):
+        """Advance every active plugin solver to one explicit shared time barrier."""
+        with self._execution_lock:
+            return self._simulation_session.step_to(target_time)
+
+    def stop_simulation_session(self) -> SimulationSessionSnapshot:
+        """Stop only at a completed synchronous solver barrier."""
+        with self._execution_lock:
+            return self._simulation_session.stop()
+
+    def reset_simulation_session(self) -> SimulationSessionSnapshot:
+        """Restore the session's initial plugin checkpoints without changing project state."""
+        with self._execution_lock:
+            return self._simulation_session.reset()
+
+    def close_simulation_session(self) -> None:
+        """Close outgoing plugin instances and invalidate their project-scoped session."""
+        with self._execution_lock:
+            try:
+                self._multi_plugin_solver_orchestrator.close()
+            finally:
+                self._simulation_session.invalidate("Simulation session was explicitly closed.")
+            self._simulation_session.prepare_for_new_project()
 
     @property
     def terminal_roles_by_type(self) -> Mapping[str, tuple[str, ...]]:
@@ -3617,6 +3668,15 @@ class Application:
         # the lifecycle transition has already committed and cannot be rolled
         # back by this coordinator.
         transition_error: Exception | None = None
+        try:
+            self._multi_plugin_solver_orchestrator.close()
+            self._simulation_session.invalidate("Project activation changed.")
+            self._simulation_session.prepare_for_new_project()
+        except Exception as exc:
+            self._simulation_session.invalidate(
+                "Project changed but outgoing solver shutdown did not complete."
+            )
+            transition_error = exc
         try:
             self._command_manager.clear_history()
         except Exception as exc:
