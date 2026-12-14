@@ -111,3 +111,11 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - Control shares the canonical UI SelectionManager with other discipline workspaces. Previously, a selection event containing only an SLD/Protection/Study identity returned without clearing the Control-local selection, leaving a stale component/rung/connection target visible in the Control Inspector.
 - Updated the Control selection projection to clear its local component, rung and connection selection when the shared selection does not identify a current Control component. Canonical shared selection remains owned by SelectionManager; this does not mutate Core/Application state.
 - Added a Qt regression for external-workbench selection invalidating the stale Control Inspector target. Test authored; execution/CI/GUI verification pending.
+
+
+## 2026-12-14 — inactive-project cross-view selection fail-closed correction
+
+- Updated `ui/control/control_workspace.py` so a shared selection event received while `Application.read_control()` cannot resolve an active project clears the Control canvas highlight, component/rung/connection selection and Inspector target instead of retaining the previous project's selection.
+- The correction is presentation-only and remains inside the Control workspace; canonical selection ownership remains with the shared `SelectionManager`, and no Core or SLD state is mutated.
+- Source commit: `e372f4e2524981f0e845af092c7dd98b9551a2ff`.
+- Tests, CI, workflows, imports and GUI/runtime checks were not run, per the current code-only instruction. Verification remains pending.
