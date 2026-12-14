@@ -1,0 +1,85 @@
+# Madhuri Backlog Reconciliation Register
+
+**Tracking issue:** [#275 — Reconcile GridForge contributions and clear the backlog](https://github.com/madhuri196mishra-cpu/GridForge/issues/275)  
+**Authoritative repository:** `SubhenduMishra29/GridForge`  
+**Authoritative target:** `main`  
+**Snapshot date:** 2026-12-14  
+**Working branch:** `reconcile/issue-275-backlog-2026-12-14`
+
+## 1. Repository baseline
+
+| Repository/ref | Observed SHA | Status |
+|---|---|---|
+| Subhendu `main` | `76539da18a5ad4098e88ebd2893e50825fe2e279` | Authoritative baseline fetched for this run |
+| Madhuri `main` | `9c84053affc8555beb905c84a57901846f2f0c8a` | Fork baseline |
+| Madhuri `feature/control-workbench-completion` | `dc8a7654772897c3f078eb98127ee8d4b7a59186` | 76 commits ahead / 0 behind Madhuri main at snapshot |
+| Madhuri `integration/control-workbench-1696-current` | `76c963a9a6179b9e6302e7fe9960b800f2ceddc7` | Control integration staging branch |
+| Madhuri `contribute/1696-solver-session-foundation` | `d61a9c20a6dfdca78ea91aaaf103c71b80e084da` | Solver/session contribution branch |
+| Subhendu PR #1696 branch | `4718b3d6f8c7b0909e7444c9347079b0b48e1f84` | SLD-only workbench foundation branch at snapshot |
+
+Madhuri `main` compared with the fetched Subhendu baseline: **5 commits ahead / 29 behind**. This is a divergent fork state, not a safe merge candidate. No branch was reset, force-pushed, or deleted.
+
+## 2. Operating constraints
+
+- Fetch both repository heads and inspect source diffs before every reconciliation batch.
+- Preserve useful Madhuri-only changes; integrate only against the current authoritative upstream.
+- No tests, CI, workflows, imports, GUI, or runtime checks are to be run for this task.
+- Source-level inspection and GitHub fetch-back are the permitted verification boundary.
+- Do not close issues or PRs merely to reduce counts.
+- Keep `Modification_Register.txt` and the audit registers aligned with actual source changes.
+- Do not claim GUI acceptance, test acceptance, or engineering validation from static source inspection.
+- PR #1696 remains SLD foundation only under this backlog directive. Control (#1700) and solver/session (#1701) must be coordinated as separate dependent contributions; do not silently mix Control into the SLD-only foundation.
+
+## 3. PR inventory and preliminary disposition
+
+| PR | Current branch / base | Observed state | Changed paths | Preliminary disposition / next action |
+|---|---|---|---:|---|
+| [#261](https://github.com/madhuri196mishra-cpu/GridForge/pull/261) | `fix/startup-draftnetwork-baseline-regressions-2026-12-09` → `main` | Open, non-mergeable; 10 commits | 5 | The PR's specific source corrections for history-scope restoration, DraftNetwork ValidationError classification and playback scene access are already present in authoritative upstream by source inspection. Compare the remaining branch-only deltas before deciding whether any content remains. |
+| [#268](https://github.com/madhuri196mishra-cpu/GridForge/pull/268) | `sync/subhendu-main-2026-12-09` → #261 branch | Open Draft, non-mergeable; 3 commits | 7 | Stacked sync branch, 1 ahead / 77 behind Madhuri main. Do not merge independently. Its phase-domain/canvas changes overlap #270 and require source-level reconciliation. |
+| [#269](https://github.com/madhuri196mishra-cpu/GridForge/pull/269) | `integration/startup-transient-fixtures-2026-12-10` → #261 branch | Open Draft, mergeable to its stale parent | 7 | Contains headless SLD history scope and optional transient telemetry handling; standard-reference serialization normalization is already identical to upstream. Rebase/reconcile only the missing source corrections against current upstream. |
+| [#270](https://github.com/madhuri196mishra-cpu/GridForge/pull/270) | `integration/subhendu-phase-domain-on-startup-2026-12-10` → #269 branch | Open Draft, mergeable to its stacked parent | 7 | Contains single-terminal Generator/Motor/Load phase-domain conductor construction; canvas hit factory correction is already identical to upstream. Review phase-domain contract against current Core topology before proposing a focused contribution. |
+| [#272](https://github.com/madhuri196mishra-cpu/GridForge/pull/272) | `integration/full-startup-phase-domain-exchange-2026-12-10` → `main` | Open Draft, non-mergeable; 64 commits | 31 | Composite/overlapping branch spanning #261, #269/#270 and #271 families. Do not merge as a monolith. Decompose and account for each source delta. |
+| [#271](https://github.com/madhuri196mishra-cpu/GridForge/pull/271) | `integration/network-powerflow-exchange-mainline-2026-12-10` → `main` | Open Draft, non-mergeable; 9 commits | 9 | Network/Power Flow exchange composition. Overlaps #260/#272 solver and exchange contracts. Audit its unique Application and plugin code before focused re-contribution. |
+| [#273](https://github.com/madhuri196mishra-cpu/GridForge/pull/273) | `feat/project-instrumentation-lifecycle-integration-2026-11-30` → `main` | Open Draft, non-mergeable; 7 commits | 14 | Earlier instrumentation lifecycle/persistence implementation. Shares most source paths with #274 and is not an independent merge candidate. |
+| [#274](https://github.com/madhuri196mishra-cpu/GridForge/pull/274) | `reconcile/physical-instrument-terminal-identity-2026-12-08` → `main` | Open Draft, non-mergeable; 34 commits | 17 | Expanded instrumentation identity/winding validation. Eight key shared files were compared with #273: seven have different blobs and project_package.py is identical. Treat as a later reconciliation candidate, not proven supersession; inspect full diff before selecting canonical source. |
+| [#260](https://github.com/madhuri196mishra-cpu/GridForge/pull/260) | `feature/versioned-solver-provider-orchestrator-2026-12-09` → `main` | Open Draft, non-mergeable; 124 commits | 36 | Large solver/provider contribution overlaps #271/#272 and newer solver/session work. Decompose by provider contract, backend registration, plugin solvers and Application orchestration. |
+| [#262–#267](https://github.com/madhuri196mishra-cpu/GridForge/pulls) | Six focused branches → #261 branch | Open Draft; mergeable only to stacked parent | 1–2 each | Small transient/persistence fixture and read-model corrections. Verify each patch against current upstream; do not merge into stale #261 parent merely because GitHub reports mergeable. |
+| [#231](https://github.com/madhuri196mishra-cpu/GridForge/pull/231) | `sync/root-main-preserve-fork-work-2026-11-30` → `main` | Open Draft, non-mergeable; 561 commits | 56 | Broad historical synchronization branch. Do not merge wholesale. Inventory fork-only modules and preserve only still-valid deltas. |
+| [#232](https://github.com/madhuri196mishra-cpu/GridForge/pull/232) | `fix/issue-123-phase-isolated-channel-binding` → `main` | Open Draft, non-mergeable; 516 commits | 88 | Broad protection/instrumentation branch with extensive overlap with #231/#257. Isolate the phase-to-channel protection requirement and reconcile against authoritative protection work. |
+| [#257](https://github.com/madhuri196mishra-cpu/GridForge/pull/257) | `fix/draftnetwork-monotonic-revision-contract-2026-12-08` → `main` | Open Draft, non-mergeable; 537 commits | 100 | Broad DraftNetwork/instrumentation branch overlaps #231/#232. Extract only missing DraftNetwork revision/fencing corrections; do not merge monolithically. |
+| [#19](https://github.com/madhuri196mishra-cpu/GridForge/pull/19) | `feature/dwg-export-foundation` → `main` | Open Draft, non-mergeable; 462 commits | 41 | DWG foundation is a separate product capability and not part of the immediate startup/instrumentation/dynamics dependency chain. Keep open; audit backend, workflow and persistence integration after higher-priority dependencies. |
+| [Subhendu #1696](https://github.com/SubhenduMishra29/GridForge/pull/1696) | `ui-rebuild/engineering-workbench-foundation` → `main` | Open Draft, mergeable; 746 commits | 79 | Authoritative SLD workbench foundation. Keep SLD scope intact; GUI acceptance remains separately pending. |
+| [Subhendu #1700](https://github.com/SubhenduMishra29/GridForge/pull/1700) | Madhuri Control staging → #1696 branch | Open Draft, non-mergeable; 190 commits | 28 | Control contribution depends on #1696 integration but must not be folded into SLD-only scope under issue #275. Reconcile independently and coordinate destination with Subhendu. |
+| [Subhendu #1701](https://github.com/SubhenduMishra29/GridForge/pull/1701) | Solver/session contribution → #1696 branch | Open Draft, mergeable; 5 commits | 5 | Application solver/session and MeasurementChannel provenance contribution. Not merged. Review its dependency against upstream solver/provider work before integration; do not mistake mergeability for approval or merge completion. |
+
+## 4. Dependency and overlap map
+
+1. Startup/DraftNetwork: #261 is the parent of #268, #269 and the #262–#267 focused branches. #270 is stacked on #269. #272 aggregates much of this work and overlaps the exchange family.
+2. Network/Power Flow exchange: #271 overlaps #260 and #272. Keep electrical exchange contracts separate from solver numerical implementations.
+3. Physical instrumentation: #273 and #274 share lifecycle, measurement, migration and persistence paths. #274 adds explicit target validation and additional command/service files; the two are not safe independent merges.
+4. Dynamics/provider: #260 overlaps #271/#272 and must be reconciled against Subhendu's active solver PR family and #1701. Preserve independent plugin solver implementations and Application-owned orchestration.
+5. Workbench: #1696 is the SLD integration base; #1700 is Control; #1701 is solver/session. No duplicate editor/application authority and no monolithic merge.
+
+## 5. First source audit completed
+
+- Fetched Subhendu `main` at `76539da18a5ad4098e88ebd2893e50825fe2e279`.
+- Confirmed #261's CommandManager history-scope property and main.py playback scene access are blob-identical to upstream. Its Application and DraftNetwork diagnostic patches are present in upstream source, although the complete files have additional upstream differences and therefore different blob SHAs.
+- Confirmed #269's `ui/equipment/symbol/symbol_base.py` is blob-identical to upstream.
+- Confirmed #270's `ui/canvas/canvas_hit.py` is blob-identical to upstream.
+- Confirmed #273/#274 have extensive source overlap; the shared `core/persistence/project_package.py` blob is identical, while seven other inspected common source paths differ.
+- No source code was changed in this initial inventory batch. No tests/CI/runtime/GUI checks were run.
+
+## 6. Prioritized remaining execution
+
+| Priority | Work item | Owner/action | Closure evidence |
+|---|---|---|---|
+| P0 | Finish startup/DraftNetwork source reconciliation | Madhuri: compare #261/#269/#270 and #268/#272 against upstream; contribute only missing focused deltas | Exact source diff and fetched-back focused PR; no stale-base monolith |
+| P1 | Physical instrumentation lifecycle and terminal/winding validation | Madhuri: reconcile #273/#274, select one canonical implementation and remove duplicate contributions only after preservation is proven | Application/Core/persistence source map, Modification_Register, focused contribution |
+| P2 | Network/Power Flow exchange | Madhuri: isolate #271 unique source and reconcile with #260/#272 | Canonical exchange contract and focused contribution |
+| P3 | Solver provider/dynamics | Madhuri + Subhendu coordination: compare #260 and #1701 with upstream #1694 and #1621–#1628; preserve independent plugin/provider implementations | Versioned provider contract, backend registry and Application orchestration source mapping |
+| P4 | Control workbench | Madhuri + Subhendu: reconcile #1700 independently of SLD-only #1696 | Shared project identity/lifecycle/read models, Control command and persistence source review |
+| P5 | DWG export | Madhuri: keep #19 isolated until foundational integration is reconciled | Explicit export workflow and persistence/backend scope review |
+
+## 7. Change log
+
+- 2026-12-14: Created this initial register on a new branch from Madhuri `main` at `9c84053affc8555beb905c84a57901846f2f0c8a`. This is an inventory checkpoint, not a claim that the backlog is cleared.
