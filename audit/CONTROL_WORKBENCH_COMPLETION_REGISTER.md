@@ -215,3 +215,15 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - Madhuri branch source commit for this implementation: `f13911ac4c57586aca223642ce8cf0c367da217e`.
 - Authoritative PR #1696 head at the last fetch: `7aa959e2fd6de8b7ad8eb61078003c4feb963164`; PR remains Open, Draft and reported mergeable, with 78 changed files.
 - The new `core/application/simulation_session.py` does not yet exist on the authoritative PR branch. The Application facade also has independently advancing changes on the PR branch. No merge, cherry-pick or contribution was performed. The session implementation must be reconciled as a narrow source diff against the latest PR head before contribution; do not overwrite the upstream Application file wholesale.
+
+## 2026-12-14 — atomic authenticated MeasurementChannel frame ingress
+
+- Added `MeasurementSamplePublication` and `MeasurementChannelService.publish_samples()` in `core/application/services/measurement_channel_service.py`.
+- A publication frame must be non-empty, contain unique channel identities, and carry attestations sharing one project identity, activation generation, timestamp, timestamp domain and exact acquisition-frame identity.
+- Every sample still passes the existing `publish_sample()` security checks: configured source verifier, trusted clock, producer/channel identity, active project activation, timestamp domain, monotonic sequence and live PT/CVT source validation.
+- The batch captures each target channel's live sample state and restores every captured sample if any publication fails. It does not replace channel objects or alter channel configuration.
+- Per-sample Protection callbacks are deferred until every sample in the frame has been committed. Callbacks therefore cannot observe a partially updated frame. The existing callback contract is preserved; it is invoked for each published channel after the complete frame commit.
+- Trusted clock availability/validity is preflighted before mutation. The batch API requires the caller to supply the same committed frame ID already bound into every attestation; it does not fabricate producer attestations or infer solver-output-to-channel mappings.
+- The current PR #1696 MeasurementChannel service blob was identical to the Madhuri baseline before this change (`db41321a6a2e7d1e4c0ccb7d870e2ceb44e7b0db`), so this change is isolated to a shared service contract rather than overwriting the advancing upstream Application facade.
+- Remaining: add an Application-owned caller that constructs verified publications from an explicit producer/channel binding contract; define one Protection batch-evaluation callback to avoid repeated evaluations for multiple channels; then connect the committed frame to Control execution. Solver outputs are not yet mapped or authenticated as MeasurementChannel producers.
+- Verification boundary: source was fetched back after implementation. No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance runs were performed, per instruction.
