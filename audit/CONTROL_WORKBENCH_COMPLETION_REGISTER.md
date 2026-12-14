@@ -128,3 +128,13 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - The reset clears all project-derived lists and labels, disables editing/action controls, and removes the previous project's wiring navigation target. It does not mutate canonical selection, Control configuration, Core state or SLD state.
 - Source commits: 39431debec32fec3b47423f72711b18ee1f30df8 (ui/control/control_inspector.py) and 1c1b2cd3bed549960cbde63df93442982a2c7c4f (ui/control/control_workspace.py).
 - No tests, CI, workflows, imports, GUI/runtime checks or acceptance verification were run, per the current code-only instruction. Verification remains pending.
+
+
+## 2026-12-14 — MeasurementChannel project and activation scope preflight for Control cycles
+
+- Audited the feature-branch Control cycle, ControlSignalMapping resolver, MeasurementChannelReadService/read model, and Application-owned MeasurementChannelService. The service already exposes canonical active `project_id` and `activation_generation`; its project lifecycle activator receives the same generation as ProjectLifecycleService. The detached sample read model intentionally contains sample provenance (timestamp/domain/sequence/quality/producer) but does not carry project scope.
+- Reconciled `Application.execute_control_cycle()` against the latest fetched Subhendu PR #1696 version before editing. The cycle method was identical at the compared heads, so the correction is a narrow addition at the existing measurement-bound preflight; no SLD or read-model changes were required.
+- Before Control resolves or evaluates any MeasurementChannel input, Application now requires the MeasurementChannelService to exist and rejects a registry whose project ID or activation generation differs from the active ProjectLifecycleService. The trusted clock-domain check follows this scope fence. This prevents a stale registry from another project activation being accepted merely because its channel ID and timestamp domain look valid.
+- The existing Application execution lock continues to cover the complete read/evaluate/dispatch cycle, while MeasurementChannel sample publication uses that same lock. The read boundary therefore remains stable during one cycle; this change does not create a second sample store or duplicate snapshot authority.
+- Source commit: 985adc0915acff066f45597ba369a0f201318cee (`core/application/application.py`).
+- No tests, CI, workflows, imports, GUI/runtime checks or acceptance verification were run, per the current code-only instruction. Verification remains pending.
