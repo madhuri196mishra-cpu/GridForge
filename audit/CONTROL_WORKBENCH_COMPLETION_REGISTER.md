@@ -138,3 +138,12 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - The existing Application execution lock continues to cover the complete read/evaluate/dispatch cycle, while MeasurementChannel sample publication uses that same lock. The read boundary therefore remains stable during one cycle; this change does not create a second sample store or duplicate snapshot authority.
 - Source commit: 985adc0915acff066f45597ba369a0f201318cee (`core/application/application.py`).
 - No tests, CI, workflows, imports, GUI/runtime checks or acceptance verification were run, per the current code-only instruction. Verification remains pending.
+
+
+## 2026-12-14 — immutable per-cycle MeasurementChannel sample capture for Control
+
+- Audited `ControlSignalMapping.resolve()` on both Madhuri's feature branch and the current Subhendu PR #1696 head. The resolver implementation was identical at the fetched blob SHA; it previously called `MeasurementChannelReadService.channel()` once for every binding, so two Control destinations referencing one canonical channel could observe different samples if the source changed between reads.
+- Added a resolver-call-local snapshot dictionary keyed by canonical MeasurementChannel ID. The first binding captures the detached immutable `MeasurementChannelReadModel`; subsequent bindings to the same channel reuse that exact sample object and its value, unit, signal type, phase, quality, availability, timestamp, clock domain, sample sequence, stale threshold, producer and validity provenance.
+- The cache is created inside each `resolve()` invocation and discarded at its end. It is not global, persisted, shared across cycles or a second sample authority. Distinct channel IDs remain independently resolved. Existing Application execution-lock and project/activation preflight remain in force.
+- Source commit: 756b16465753c8195b5d367c934a95e97142e5c8 (`core/application/control_signal_mapping.py`).
+- No tests, CI, workflows, imports, GUI/runtime checks or acceptance verification were run, per the current code-only instruction. Source inspection only; runtime behavior remains unverified.
