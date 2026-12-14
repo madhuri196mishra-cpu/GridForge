@@ -51,7 +51,7 @@ Madhuri `main` compared with the fetched Subhendu baseline: **5 commits ahead / 
 | [Subhendu #1696](https://github.com/SubhenduMishra29/GridForge/pull/1696) | `ui-rebuild/engineering-workbench-foundation` → `main` | Open Draft, mergeable; 746 commits | 79 | Authoritative SLD workbench foundation. Keep SLD scope intact; GUI acceptance remains separately pending. |
 | [Subhendu #1700](https://github.com/SubhenduMishra29/GridForge/pull/1700) | Madhuri Control staging → #1696 branch | Open Draft, non-mergeable; **190 ahead / 191 behind** current #1696 head | 28 | Contains ControlToolbar composition, command routing, connection selection and history/persistence changes absent from the current #1696 foundation surface. Keep separate; selectively rebase without overwriting current SLD/editor work. |
 | [Subhendu #1701](https://github.com/SubhenduMishra29/GridForge/pull/1701) | Solver/session contribution → #1696 branch | Open Draft, mergeable; 5 commits | 5 | Application solver/session and MeasurementChannel provenance contribution. Not merged. Review its dependency against upstream solver/provider work before integration; do not mistake mergeability for approval or merge completion. |
-| [Madhuri #276](https://github.com/madhuri196mishra-cpu/GridForge/pull/276) | `reconcile/issue-275-backlog-2026-12-14` → `main` | Open Draft, mergeable; 9 commits | 1 | Audit/register-only PR containing this reconciliation inventory. No product source changes; not a claim of backlog completion. |
+| [Madhuri #276](https://github.com/madhuri196mishra-cpu/GridForge/pull/276) | `reconcile/issue-275-backlog-2026-12-14` → `main` | Open Draft, mergeable; 1 file | 1 | Audit/register-only PR containing this reconciliation inventory. No product source changes; not a claim of backlog completion. |
 
 ## 4. Dependency and overlap map
 
@@ -119,7 +119,7 @@ Madhuri `main` compared with the fetched Subhendu baseline: **5 commits ahead / 
 - #19 DWG export remains deferred and non-mergeable; no DWG import or CAD interoperability acceptance is claimed.
 - 2026-12-14: Closed Madhuri #260 and #272 as superseded after source-level comparison confirmed the solver/provider, dynamics, Power Flow exchange, phase-domain and transient-playback capabilities are present in current upstream. Remaining test-only differences were not ported or executed.
 
-- 2026-12-14: Updated register through commit `be58c5d062d5e4f967ec21d63ae05ac08750b3d3`; draft PR #276 is mergeable against Madhuri main and contains only the reconciliation register.
+- 2026-12-14: Draft PR #276 remains mergeable against Madhuri main and contains only the reconciliation register; its branch is preserved for continued issue #275 updates.
 - 2026-12-14: Inspected the closed #1626/#1627 SLD replacement branches against current main and #1696. Their principal command/service/tool/controller capabilities are present in both current main and the #1696 branch; no re-contribution is needed. GUI and engineer-journey acceptance remains pending.
 - 2026-12-14: Confirmed #257 DraftNetwork revision/snapshot/version-token APIs exist in current main. Its remaining physical source, diagnostic-quality and explicit TransformerWinding deltas are not copied; they remain blocked for focused reconciliation with #1622/#1635 and the #839 protection phase-isolation owner.
 - 2026-12-14: Added the exact #1700 divergence result (190 ahead / 191 behind current #1696 head) and the selective-rebase blocker. No branch update or force-push was performed.
