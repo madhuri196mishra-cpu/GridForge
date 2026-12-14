@@ -22,6 +22,12 @@ from .network_exchange import (
     ResolvedNetworkExchange,
     NetworkExchangeResolver,
 )
+from .simulation_session import (
+    SimulationSessionError,
+    SimulationSessionState,
+    SimulationSessionSnapshot,
+    SimulationSessionService,
+)
 from .solver_provider import (
     SOLVER_PROVIDER_CONTRACT_VERSION,
     ElectricalExchange,
@@ -159,6 +165,10 @@ __all__ = [
     "ResolvedTerminalCurrentInjection",
     "ResolvedNetworkExchange",
     "NetworkExchangeResolver",
+    "SimulationSessionError",
+    "SimulationSessionState",
+    "SimulationSessionSnapshot",
+    "SimulationSessionService",
     "SOLVER_PROVIDER_CONTRACT_VERSION",
     "ElectricalExchange",
     "ElectricalExchangeFrame",
