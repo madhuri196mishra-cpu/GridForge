@@ -339,16 +339,22 @@ class ControlWorkspace(QWidget):
         component_ids = {str(component.component_id) for component in model.components}
         component_id = next((value for value in selected if value in component_ids), None)
         if component_id is None:
+            # Selection is shared across discipline workspaces. When another
+            # view owns the canonical selection, clear this workspace's local
+            # projection instead of leaving a stale Control Inspector target.
+            self._canvas.clear_graphical_selection()
+            self._interaction._select_component(None)
+            self._interaction._select_rung(None)
+            self._interaction._select_connection(None)
             return
-        self._interaction._selected_component_id = component_id
+        self._interaction._select_component(component_id)
         component = next((item for item in model.components if str(item.component_id) == component_id), None)
         self._canvas.clear_graphical_selection()
         item = self._canvas.find_item_by_object_id(component_id)
         if item is not None:
             item.setSelected(True)
-        self._inspector.show_read_model(model, component_id)
         if component is not None and component.rung_id is not None:
-            self._interaction._selected_rung_id = str(component.rung_id)
+            self._interaction._select_rung(str(component.rung_id))
 
     def _on_rung_selected(self, rung_id: str | None) -> None:
         try:
