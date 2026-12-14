@@ -32,12 +32,13 @@
 - Toolbar actions route through immutable Application commands:
   - Add Ladder Rung
   - Remove selected Ladder Rung
+  - Remove selected Ladder component
   - Enable/Disable selected Ladder Rung
   - Move selected Ladder Rung Up
 - Execute Cycle calls `Application.execute_control_cycle()`.
 - Active-project absence disables Control toolbar actions; an attempted execution is fail-closed and reported in the Control status surface.
 - Cycle feedback reports simulation time and executed, failed, invalid and blocked decision counts.
-- Added Qt UI tests for editor-surface toolbar composition, fail-closed execution without an active project, dispatch of rung actions through immutable Application commands, and event-driven canvas/status refresh after Application commands.
+- Added Qt UI tests for editor-surface toolbar composition, fail-closed execution without an active project, dispatch of rung/component actions through immutable Application commands, and event-driven canvas/status refresh after Application commands.
 - Updated `GF-MASTER-0097` to source-remediated / runtime-verification-deferred, not accepted.
 
 ### Evidence boundary
