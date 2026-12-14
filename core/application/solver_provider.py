@@ -706,9 +706,21 @@ class MultiPluginSolverOrchestrator:
                 if (not isinstance(scope, tuple) or len(scope) != 2
                         or not isinstance(scope[0], str) or not scope[0].strip()
                         or isinstance(scope[1], bool) or not isinstance(scope[1], int) or scope[1] < 1):
+                    close = getattr(solver, "close", None)
+                    if callable(close):
+                        try:
+                            close()
+                        except Exception:
+                            pass
                     raise SolverProviderError("Application returned an invalid solver project scope.")
                 project_id, activation_generation = scope
             else:
+                close = getattr(solver, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
                 raise SolverProviderError("Application project scope authority is not configured.")
             self._instances[instance_id] = _SolverInstance(
                 instance_id, descriptor, selected_backend, solver, self._frame.time,
