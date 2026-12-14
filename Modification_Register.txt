@@ -17085,3 +17085,13 @@ Tested code head `a5cbfdf0468e9d3af4b3f77d4f77b779d8be38f9`:
 - Uses canonical `EndpointReference`, `TopologyEndpointReference`, `SimpleWireConnection`, Network connectivity validation and `Network.rebuild_topology()`.
 - Existing Bus-Bus shared-attachment tests remain unchanged. This is Core topology regression coverage, not a full UI wire-authoring/preview/snapping/rollback acceptance.
 - Test commit `d4acfbffe4cc722fafba48f6a2add756df4883ae`; CI pending.
+
+
+GridForge V2 — Integrated Engineering Workbench / Control slice
+Date: 2026-12-14
+Delivery: SubhenduMishra29/GridForge PR #1696, head branch ui-rebuild/engineering-workbench-foundation.
+- Composed the existing ControlToolbar into the existing ControlWorkspace editor surface; no duplicate editor host or Control model introduced.
+- Added Add/Remove Rung, Remove Component, Enable/Disable, Move Up and Execute Cycle toolbar workflows through Application commands / Application execution boundary.
+- Corrected cross-view selection projection so an SLD/Protection/Study selection clears stale Control-local selection and Inspector state.
+- Added Qt regression coverage for toolbar composition, active-project gating, command dispatch, Application-event refresh and cross-view selection invalidation.
+- Source changes and tests are committed; test execution, CI and live GUI acceptance remain pending.
