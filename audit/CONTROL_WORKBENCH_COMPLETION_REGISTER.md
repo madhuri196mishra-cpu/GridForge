@@ -156,3 +156,13 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - Added one resolver-local diagnostic formatter and routed all 19 diagnostic emission paths through it. Every emitted diagnostic now carries destination Control ID, component ID, input name, source domain, source element type, canonical source/channel ID and signal name, followed by the existing reason/detail. Existing quality classification, exception type, fail-closed behavior, Application event contract and command-dispatch boundary are unchanged.
 - Source commit: 907b6391529ba16f54fb3eb8b76ab6c590d2db21 (`core/application/control_signal_mapping.py`).
 - No tests, CI, workflows, imports, GUI/runtime checks or acceptance verification were run, per the current code-only instruction. The updated source was fetched back for source-level inspection only.
+
+
+## 2026-12-14 — visible structured diagnostics for Control cycle input failures
+
+- Audited the Application event and UI presentation path. `Application.execute_control_cycle()` publishes `ControlExecutionFailed` with the machine-readable diagnostics tuple and re-raises `ControlSignalResolutionError`. The Control update coordinator already recognizes the failure event for projection refresh, but its refresh callback does not present event metadata. The workspace cycle handler previously reduced the exception to one ordinary status string.
+- Extended the Control status presentation with a separate word-wrapped engineering-diagnostics area and explicit `set_diagnostics()` / `clear_diagnostics()` methods. Ordinary status text remains separate from the detailed binding failure list.
+- Updated the Control cycle handler to catch `ControlSignalResolutionError` before its general `ValueError` handler, show a distinct blocked-cycle status, and render each binding-qualified diagnostic separately. Diagnostics are cleared when a new cycle is initiated; unrelated command/runtime errors retain their existing status handling.
+- Changes: `ui/control/control_status_bar.py` (commit 43d56524224a5181bf3c276eb4b2134f46c03d6d); `ui/control/control_workspace.py` (commit c7c98f0a3bde590c0ede05d166e16789e39ee08c); this register update records both.
+- The event bus remains Application-owned. No second event bus, duplicate diagnostic authority, or Core/UI mutation path was added. The coordinator continues its existing projection refresh; the direct cycle invocation displays the original exception's structured diagnostics.
+- No tests, CI, workflows, imports, GUI/runtime checks or acceptance verification were run, per the current code-only instruction. This is source-only implementation; visual presentation remains unverified at runtime.
