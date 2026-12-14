@@ -125,3 +125,31 @@ def test_control_workspace_refreshes_canvas_and_status_from_application_events(q
     assert "1 component(s)" in status_label.text()
 
     workspace.dispose()
+
+
+def test_external_workbench_selection_clears_stale_control_inspector(qapp, monkeypatch):
+    application = create_application(Network())
+    selection_manager = SelectionManager()
+    workspace = ControlWorkspace(
+        application=application,
+        selection_manager=selection_manager,
+    )
+    model = SimpleNamespace(
+        rungs=(SimpleNamespace(rung_id="rung-local", order=0, enabled=True, component_ids=()),),
+        components=(SimpleNamespace(component_id="control-local", rung_id="rung-local"),),
+    )
+    monkeypatch.setattr(application, "read_control", lambda: model)
+
+    workspace._interaction._selected_rung_id = "rung-local"
+    workspace._interaction._selected_component_id = "control-local"
+    workspace._interaction._selected_connection = (
+        "control-local", "Q", "control-other", "IN"
+    )
+    workspace._on_canonical_selection(("sld-bus-1",))
+
+    assert workspace._interaction.selected_rung_id is None
+    assert workspace._interaction.selected_component_id is None
+    assert workspace._interaction._selected_connection is None
+    assert workspace._inspector._selected_id is None
+
+    workspace.dispose()
