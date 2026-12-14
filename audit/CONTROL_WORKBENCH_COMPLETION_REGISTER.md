@@ -248,3 +248,13 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - Upstream PR #1696 has advanced independently; no upstream files were overwritten and no contribution was made in this cycle.
 - Remaining: define a trusted solver-result provenance envelope and authorization policy distinct from physical acquisition attestations; define atomic mapping coverage/completeness for each frame; then connect the resulting authenticated/authorized engineering result snapshot to Control and Protection at the same barrier.
 - Verification boundary: source fetch-back only. No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance runs were performed.
+
+## 2026-12-14 — trusted solver-result provenance authorization boundary
+
+- Added immutable `SolverMeasurementResultAttestation`, distinct from physical `MeasurementSampleAttestation`. Its signed envelope identifies provider, solver instance, project activation, committed frame epoch/time, topology revision, binding, producer, channel, quantity, unit, phase, payload digest and signature.
+- Added immutable `AuthorizedSolverMeasurementResult` as an Application authorization result. It explicitly represents a solver-derived engineering value, not a physical sensor sample.
+- `MeasurementChannelService` now accepts an optional independent `solver_result_verifier` trust adapter. The new `authorize_solver_measurement_result()` path fails closed when that verifier is absent, validates the active binding and exact project/frame/topology/result identity, checks finite numeric values, and requires the verifier to return literal `True`.
+- The solver authorization path does not update MeasurementChannel sample state, does not issue physical acquisition attestations, and does not trigger Protection as if a sensor had published. No implicit trust is granted to `ElectricalExchangeFrame.channels` or `plugin_outputs`.
+- Exported the new provenance and authorization types through the Application service and Application package boundaries.
+- Remaining: deployment must provide and configure a cryptographic solver-result verifier; define canonical serialization/digest coverage for the signed payload and a provider/instance registry check; establish complete binding coverage and frame atomicity; only then add a separate same-barrier Control/Protection snapshot path.
+- Verification boundary: source fetch-back only. No tests, CI, imports, syntax checks, GUI/runtime checks or acceptance runs were performed.
