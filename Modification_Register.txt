@@ -15322,3 +15322,11 @@ Date: 2026-12-10
 
 
 2026-12-10 | SLD canvas projection | Preserve explicitly supplied custom presentation layers while ensuring the implicit `default` layer is always present for physical instrumentation wiring projection. This aligns standalone projection with the SLD document invariant; does not weaken the wiring guard or mutate Core. Verification: targeted instrumentation wiring projection workflow pending.
+
+
+2026-12-14 | Control workbench — visible Ladder action and execution slice
+- Composed the existing ControlToolbar into ControlWorkspace and exposed the complete workspace widget as the Control editor surface consumed by ControlSurfaceHost.
+- Wired Add Rung, Remove Rung, Enable/Disable Rung, Move Rung Up and Execute Cycle to immutable Application commands or the existing Application.execute_control_cycle() boundary.
+- Added active-project gating and status feedback; execution reports evaluated simulation time and executed/failed/invalid/blocked decision counts. No UI-side Control/Core mutation was introduced.
+- Added Qt UI regression coverage for toolbar composition and fail-closed execution without an active project.
+- Static source implementation only at this point. Tests, GUI interaction, persistence/undo-redo, and full standards conformance remain unverified. Do not claim Control workbench acceptance.
