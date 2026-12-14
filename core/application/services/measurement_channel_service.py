@@ -76,6 +76,17 @@ class MeasurementSampleAttestation:
                 raise ValueError("payload_digest must be a lowercase SHA-256 hex digest.")
 
 
+@dataclass(frozen=True, slots=True)
+class MeasurementSamplePublication:
+    """One authenticated channel update belonging to a committed acquisition frame."""
+
+    channel_id: str
+    value: float | complex
+    attestation: MeasurementSampleAttestation
+    quality: MeasurementQuality
+    available: bool = True
+
+
 class MeasurementChannelService:
     """Own the active project's authoritative MeasurementChannel collection.
 
@@ -348,6 +359,125 @@ class MeasurementChannelService:
                     float(trusted_now),
                 )
             return None
+
+
+    def publish_samples(
+        self,
+        publications: Sequence[MeasurementSamplePublication],
+        *,
+        acquisition_frame_id: str,
+    ) -> tuple[Any, ...]:
+        """Atomically publish one complete, authenticated measurement frame.
+
+        Every publication is authenticated by the same verifier and trusted
+        clock as publish_sample(). All channel mutations complete before any
+        sample-published callback (including Protection evaluation) is invoked.
+        If validation or mutation fails, every channel sample is restored.
+        """
+        if not isinstance(publications, Sequence) or isinstance(publications, (str, bytes)):
+            raise TypeError("publications must be a sequence of MeasurementSamplePublication values.")
+        if not publications:
+            raise ValueError("A measurement publication frame cannot be empty.")
+        if (
+            not isinstance(acquisition_frame_id, str)
+            or not acquisition_frame_id.strip()
+            or acquisition_frame_id != acquisition_frame_id.strip()
+        ):
+            raise ValueError("acquisition_frame_id must be a canonical non-empty string.")
+        if any(not isinstance(item, MeasurementSamplePublication) for item in publications):
+            raise TypeError("Every publication must be a MeasurementSamplePublication.")
+        channel_ids = [item.channel_id for item in publications]
+        if len(set(channel_ids)) != len(channel_ids):
+            raise ValueError("A measurement publication frame cannot update one channel more than once.")
+
+        first = publications[0].attestation
+        if not isinstance(first, MeasurementSampleAttestation):
+            raise TypeError("Every publication requires a MeasurementSampleAttestation.")
+        frame_identity = (
+            first.project_id,
+            first.activation_generation,
+            first.timestamp,
+            first.timestamp_domain,
+            first.acquisition_frame_id,
+        )
+        if first.acquisition_frame_id != acquisition_frame_id:
+            raise ValueError("Measurement attestation frame identity does not match the committed frame.")
+        for item in publications:
+            attestation = item.attestation
+            if not isinstance(attestation, MeasurementSampleAttestation):
+                raise TypeError("Every publication requires a MeasurementSampleAttestation.")
+            if (
+                attestation.project_id,
+                attestation.activation_generation,
+                attestation.timestamp,
+                attestation.timestamp_domain,
+                attestation.acquisition_frame_id,
+            ) != frame_identity:
+                raise ValueError("All samples in a publication frame must share project, activation, time, clock domain and frame identity.")
+            if attestation.acquisition_frame_id != acquisition_frame_id:
+                raise ValueError("Every sample must attest the same committed acquisition frame.")
+
+        with self._execution_lock:
+            # Capture only mutable sample state; channel configuration and
+            # canonical channel object identity remain untouched.
+            channel_states: dict[str, tuple[Any, ...]] = {}
+            resolved: list[tuple[MeasurementSamplePublication, MeasurementChannel]] = []
+            for item in publications:
+                channel = self.require(item.channel_id)
+                channel_states[channel.id] = (
+                    channel.raw_value,
+                    channel.timestamp,
+                    channel.timestamp_domain,
+                    channel.quality,
+                    channel.available,
+                    channel.sample_sequence,
+                    channel.acquisition_frame_id,
+                )
+                resolved.append((item, channel))
+
+            handler = self._sample_published_handler
+            try:
+                # Suppress per-channel callbacks until the entire frame is
+                # committed. publish_sample still performs all attestation,
+                # producer, activation, clock, source and sequence checks.
+                self._sample_published_handler = None
+                for item, channel in resolved:
+                    self.publish_sample(
+                        channel.id,
+                        item.value,
+                        attestation=item.attestation,
+                        quality=item.quality,
+                        available=item.available,
+                    )
+            except BaseException:
+                for channel_id, state in channel_states.items():
+                    channel = self._channels.get(channel_id)
+                    if channel is not None:
+                        (
+                            channel.raw_value,
+                            channel.timestamp,
+                            channel.timestamp_domain,
+                            channel.quality,
+                            channel.available,
+                            channel.sample_sequence,
+                            channel.acquisition_frame_id,
+                        ) = state
+                raise
+            finally:
+                self._sample_published_handler = handler
+
+            if handler is None:
+                return ()
+            trusted_now = self._clock()
+            return tuple(
+                handler(
+                    channel.id,
+                    float(item.attestation.timestamp),
+                    float(trusted_now),
+                )
+                for item, channel in resolved
+            )
+
 
     def publish_unavailable(
         self,
