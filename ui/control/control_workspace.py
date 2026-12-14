@@ -293,10 +293,7 @@ class ControlWorkspace(QWidget):
             self._toolbar.set_editing_enabled(False)
             self._interaction.clear_project_state()
             self._canvas.reset_scene()
-            self._inspector.show_rung(
-                type("_Empty", (), {"rungs": ()})(),
-                None,
-            )
+            self._inspector.clear_project_state()
             self._status.set_status("Control: no active project")
 
     def _reconcile_selection(self, read_model: Any) -> None:
@@ -342,7 +339,7 @@ class ControlWorkspace(QWidget):
             self._interaction._select_component(None)
             self._interaction._select_rung(None)
             self._interaction._select_connection(None)
-            self._inspector.show_rung(type("_Empty", (), {"rungs": ()})(), None)
+            self._inspector.clear_project_state()
             return
         component_ids = {str(component.component_id) for component in model.components}
         component_id = next((value for value in selected if value in component_ids), None)
