@@ -78,6 +78,11 @@ def test_control_toolbar_actions_dispatch_application_commands(qapp, monkeypatch
     assert dispatched[-1].command_type == "control.remove_rung"
     assert dispatched[-1].payload["rung_id"] == "rung-2"
 
+    workspace._interaction._selected_component_id = "component-2"
+    buttons["Remove Component"].click()
+    assert dispatched[-1].command_type == "control.remove_component"
+    assert dispatched[-1].payload["component_id"] == "component-2"
+
     buttons["Enable / Disable"].click()
     assert dispatched[-1].payload["rung_id"] == "rung-2"
     assert dispatched[-1].payload["enabled"] is False
