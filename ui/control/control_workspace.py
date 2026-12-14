@@ -15,6 +15,7 @@ from uuid import uuid4
 from core.application.commands.control_commands import (
     AddLadderRung,
     MoveLadderRung,
+    RemoveControlComponent,
     RemoveLadderRung,
     SetLadderRungEnabled,
 )
@@ -84,6 +85,7 @@ class ControlWorkspace(QWidget):
             application=application,
             on_add_rung=self._add_rung,
             on_remove_rung=self._remove_selected_rung,
+            on_remove_component=self._remove_selected_component,
             on_toggle_rung=self._toggle_selected_rung,
             on_move_rung_up=self._move_selected_rung_up,
             on_cancel_tool=self._interaction_cancel,
@@ -204,6 +206,16 @@ class ControlWorkspace(QWidget):
         self._execute_command(
             RemoveLadderRung(rung_id=rung_id),
             f"Removed Ladder rung {rung_id}.",
+        )
+
+    def _remove_selected_component(self) -> None:
+        component_id = self._interaction.selected_component_id
+        if component_id is None:
+            self._status.set_status("Select a Ladder component before removing it.")
+            return
+        self._execute_command(
+            RemoveControlComponent(component_id=component_id),
+            f"Removed Ladder component {component_id}.",
         )
 
     def _toggle_selected_rung(self) -> None:
