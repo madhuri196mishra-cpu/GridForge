@@ -235,3 +235,34 @@ Madhuri `main` compared with the fetched Subhendu baseline: **5 commits ahead / 
 - Compared all 100 fork #257 changed-file patch entries against upstream PR #1622 (17 files), #1628 (78 files), and #1635 (5 files); inspected the focused Application instrumentation, physical source, transformer model and target-validation hunks.
 - Fetched current Subhendu main Transformer source and confirmed the existing `TransformerWinding` record but no explicit `windings` constructor argument or `configured_windings` API.
 - No source files were modified; no tests, CI, workflows, imports, runtime or GUI checks were run.
+
+## 14. Focused Madhuri #19 DWG export foundation audit — 2026-12-15
+
+### Current PR state
+- Madhuri #19 remains open Draft and GitHub currently reports mergeable; current head: `a75d55877b949bf8f8cd4fad79ac917acc88e759`. It reports 41 changed files, 462 commits, 8,368 additions and no deletions. Do not treat the mergeable flag as engineering approval.
+- The PR description's reconciliation narrative records a 42-path tree delta and an older reconciled-head SHA; current fetched PR metadata and patch report 41 changed files and the head above. Re-fetch before any future action.
+
+### Source inventory and architecture findings
+- The patch adds an optional `plugins/dwg_export` package with immutable DrawingPlan/entity contracts, deterministic serialization, strict validation, symbol registry/catalogue review metadata, Application snapshot adapters, separate SLD and Control entity builders/projections, explicit reviewed coordinate transforms, export workflow/service, and an ODA File Converter backend.
+- It adds `core/application/sld_export_snapshot.py` and `ui/canvas/sld_export_snapshot_adapter.py` as detached SLD export-boundary contracts/adapters. The current authoritative Subhendu default branch does not expose `core/application/sld_export_snapshot.py` or `plugins/dwg_export/plugin.py` at those paths (404 on direct fetch); these are not already present on that branch. The existing `pyproject.toml` already includes `plugins*` in package discovery, so the plugin package itself does not require a new package-discovery rule.
+- The implementation keeps CAD backend dependencies outside Core and UI, and separates SLD and Control drawings rather than inferring a shared physical geometry. These are useful architectural boundaries, but the new Application/UI snapshot seam must be reconciled with the current #1696 project/document lifecycle and canonical read-model ownership before integration.
+- Upstream #1624 is a distinct instrumentation wiring-schedule export workflow (16 changed files, open Draft); it does not provide DWG SLD/Control drawing export and is not a duplicate of #19.
+
+### Explicit gaps / release blockers retained from PR description
+- No production Drawing Manager or end-to-end GUI export action is wired.
+- Protection drawings are not implemented.
+- No complete standards-reviewed ANSI/IEEE and IEC 60617 industrial symbol catalogue is shipped; registry review metadata is not itself evidence that a catalogue has been independently approved.
+- Site-specific coordinate mappings and ODA executable configuration must be supplied by the host/deployment.
+- Same-tool conversion/round-trip checks do not establish independent AutoCAD/DWG interoperability certification.
+- DWG import back into GridForge is outside this foundation.
+
+### Disposition
+- **Preserve #19 as a separate draft foundation; do not merge the 41-file/462-commit branch wholesale and do not mark it contribution-ready.** No focused upstream DWG PR is created in this audit batch.
+- The detached snapshot contracts and backend-neutral plugin are potentially useful independent work, but first reconcile their Application lifecycle, SLD document authority, Control project/read-model integration and optional-dependency policy against the current #1696 head. Keep Drawing Manager/UI workflow, Protection drawings, standards catalogue completion and import as separately scoped follow-up contributions.
+- Do not fold DWG export into #1624 instrumentation schedule export. Keep the outputs and domain contracts separate.
+
+### Verification boundary
+- Fetched current Madhuri #19 metadata and all 41 patch entries; inventoried every changed path and inspected the plugin README, plugin package entrypoint, Application adapter, ODA backend, Control projection/builder, SLD/Control coordinate transforms, SLD projection adapter and UI SLD snapshot adapter excerpts.
+- Searched current Subhendu open PRs and fetched #1624/#1696 metadata. #1624 is a separate wiring-schedule export; #1696 remains open Draft at head `730e34885f4c673639f36eba28be175f6d78c13f` with 108 changed files.
+- Confirmed `pyproject.toml` already discovers `plugins*`; confirmed the new DWG plugin and SLD export snapshot paths are absent from current authoritative default-branch contents.
+- No source code changed. No tests, CI, imports, runtime, ODA conversion, CAD interoperability or GUI checks were run.
