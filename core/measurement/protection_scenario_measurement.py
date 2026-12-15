@@ -69,7 +69,16 @@ class ProtectionScenarioMeasurementSample:
             raise ValueError("Protection scenario samples must use canonical secondary units A, V or kV.")
         if not isinstance(self.provenance, Mapping):
             raise TypeError("provenance must be a mapping.")
-        object.__setattr__(self, "provenance", MappingProxyType(dict(self.provenance)))
+        provenance = dict(self.provenance)
+        recorded_scenario_id = provenance.get("scenario_id")
+        if recorded_scenario_id is not None and recorded_scenario_id != self.scenario_id:
+            raise ValueError(
+                "Scenario measurement provenance scenario_id must match the sample scenario_id."
+            )
+        # Preserve scenario identity in detached provenance as well as the typed
+        # field so flattened projections and exports retain scenario correlation.
+        provenance["scenario_id"] = self.scenario_id
+        object.__setattr__(self, "provenance", MappingProxyType(provenance))
 
 
 class ProtectionScenarioMeasurementAdapter:
