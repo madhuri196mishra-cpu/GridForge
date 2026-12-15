@@ -211,3 +211,27 @@ Madhuri `main` compared with the fetched Subhendu baseline: **5 commits ahead / 
 - Fetched Subhendu main and #1696 branch source for optional transient telemetry and symbol standard-reference normalization.
 - Confirmed #264 equivalent behavior exists in Subhendu main and #1696 branch; confirmed #262 production normalization exists in Subhendu main; confirmed #263 behavior is represented by Subhendu #1742.
 - No source-code changes, tests, CI, workflows, imports, runtime or GUI checks were performed in this inventory update.
+## 13. Focused Madhuri #257 instrumentation/winding reconciliation — 2026-12-15
+
+### Current PR state
+- Madhuri #257 remains open Draft; current head: 21dbb192cceddfc0aefcb672a1f2b37eec833783. No merge or close action taken.
+- Its patch contains 100 changed paths. It is a broad stacked branch and is not a safe contribution unit.
+
+### Source comparison findings
+- `core/application/instrumentation.py` in #257 overlaps the canonical ProjectInstrumentationCollection introduced in Subhendu #1622 and carried into #1628. The fork patch's generic `Transformer.winding(winding_id)` validation is not accepted as a contribution independently of the Core winding contract.
+- `core/measurement/measurement_source.py` and physical-source identity/provisioning work overlap Subhendu #1622/#1628. They are already represented by the authoritative focused upstream contribution lineage; do not duplicate from #257.
+- MeasurementChannel/application/persistence changes in #257 overlap the #1622/#1628 instrumentation lifecycle and persistence patches. The PR #257 aggregate branch combines these with unrelated DraftNetwork, solver, UI and plugin work, so it must not be merged as a unit.
+- `core/model/transformer.py` in #257 proposes a new explicit `TransformerWinding` collection, including additional winding identities beyond HV/LV and a `winding()` resolver. Current Subhendu main already contains a `TransformerWinding` record (`core/model/transformer.py`, blob SHA `16a4b6b00d337a2e5c4b98b49fd87dd9744960c8`), but does not yet expose the proposed collection constructor/`configured_windings` contract.
+- The focused authoritative Subhendu #1635 patch explicitly validates the current two-winding Core model and fails closed for identities other than canonical HV/LV. It also requires explicit phase-role inventory when phase-specific monitoring is requested. The broad #257 tertiary/higher-order winding expansion therefore conflicts with the current #1635 contract and cannot be ported without an explicit Core engineering decision and coordinated serializer/migration/API review.
+- Subhendu #1622 and #1628 both contain the project instrumentation collection, source identity, service, and persistence lineage. #1628 remains an inventory/review surface, while focused #1622/#1635 review remains authoritative for instrumentation target behavior.
+
+### Disposition
+- **No direct source contribution from #257 in this batch.** The physical-source and project-instrumentation portions are already represented by upstream #1622/#1628; target validation is being constrained by #1635.
+- Keep #257 open and preserve its branch. Do not cherry-pick the multi-winding expansion, serializer changes, or broad aggregate changes while the upstream Core contract remains HV/LV-only.
+- If multi-winding support is approved later, split it into a dedicated Core Transformer contract contribution with compatible update/rollback, DTO, serializer, migration, project-package validation, and instrumentation target resolution; only then consider wiring it into Application and UI.
+- Other unrelated #257 DraftNetwork, dynamics/plugin and UI deltas remain outside this focused instrumentation reconciliation and require separate source comparisons against their authoritative PRs.
+
+### Verification boundary
+- Compared all 100 fork #257 changed-file patch entries against upstream PR #1622 (17 files), #1628 (78 files), and #1635 (5 files); inspected the focused Application instrumentation, physical source, transformer model and target-validation hunks.
+- Fetched current Subhendu main Transformer source and confirmed the existing `TransformerWinding` record but no explicit `windings` constructor argument or `configured_windings` API.
+- No source files were modified; no tests, CI, workflows, imports, runtime or GUI checks were run.
