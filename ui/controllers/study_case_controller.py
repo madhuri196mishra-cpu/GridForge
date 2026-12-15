@@ -175,6 +175,11 @@ class StudyCaseController:
         fault_reactance_text: str,
         end_time_text: str,
         dt_text: str,
+        contingency_elements_text: str = "",
+        contingency_type: str = "N-1",
+        voltage_min_text: str = "0.95",
+        voltage_max_text: str = "1.05",
+        thermal_limit_text: str = "100.0",
     ) -> object | None:
         """Validate typed configuration and register it through Application."""
         try:
@@ -223,14 +228,47 @@ class StudyCaseController:
                     dt=dt,
                     power_flow_configuration=initial_pf,
                 )
+            elif study_type == "contingency":
+                slack_id, pv_ids = self._operating_point(bus_set, slack_bus_id, pv_bus_ids)
+                configuration = PowerFlowStudyConfiguration.from_mapping(
+                    {bus_id: "SLACK" if bus_id == slack_id else "PV" if bus_id in pv_ids else "PQ" for bus_id in bus_ids},
+                    base_mva=self._positive_finite(base_mva_text, "Contingency Power Flow system base MVA"),
+                )
+                contingency_type = str(contingency_type).strip().upper().replace(" ", "")
+                if not contingency_type.startswith("N-") or not contingency_type[2:].isdigit() or int(contingency_type[2:]) < 1:
+                    raise ValueError("Contingency order must be N-1 or a positive N-k value.")
+                elements = tuple(
+                    item.strip() for item in str(contingency_elements_text).split(",") if item.strip()
+                )
+                if len(elements) != len(set(elements)):
+                    raise ValueError("Duplicate contingency element IDs are not permitted.")
+                try:
+                    voltage_min = float(str(voltage_min_text).strip())
+                    voltage_max = float(str(voltage_max_text).strip())
+                    thermal_limit = float(str(thermal_limit_text).strip())
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Contingency voltage and thermal limits must be numeric.") from exc
+                if not all(math.isfinite(value) for value in (voltage_min, voltage_max, thermal_limit)):
+                    raise ValueError("Contingency voltage and thermal limits must be finite.")
+                if voltage_min < 0.0 or voltage_max <= voltage_min or thermal_limit < 0.0:
+                    raise ValueError("Contingency limits require 0 <= Vmin < Vmax and thermal limit >= 0.")
             else:
                 raise ValueError(f"Unsupported Study Case type: {study_type!r}.")
             create = getattr(self._application, "create_study_case", None)
             if not callable(create):
                 raise TypeError("Application must expose create_study_case().")
+            study_configuration = {"configuration": configuration}
+            if study_type == "contingency":
+                study_configuration.update({
+                    "elements": elements or None,
+                    "contingency_type": contingency_type,
+                    "voltage_min": voltage_min,
+                    "voltage_max": voltage_max,
+                    "thermal_limit": thermal_limit,
+                })
             return create(
                 study_type=study_type,
-                configuration={"configuration": configuration},
+                configuration=study_configuration,
                 display_name=str(display_name).strip(),
             )
         except Exception as exc:
