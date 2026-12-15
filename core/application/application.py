@@ -3478,7 +3478,96 @@ class Application:
             supervision=supervision if supervision is not None else {},
             metadata=context_metadata,
         )
-        decisions = runtime.system.evaluate(context)
+        decisions = tuple(runtime.system.evaluate(context))
+
+        # Preserve the exact validated input snapshots presented to each
+        # protection element. This is input evidence, not proof that a relay
+        # function causally read every listed input during its evaluation.
+        enriched_decisions = []
+        for decision in decisions:
+            element_snapshots = snapshots_by_element.get(
+                str(decision.element_id), {}
+            )
+            scenario_input_evidence = {}
+            for input_name, snapshot in element_snapshots.items():
+                source_binding_ids = tuple(
+                    snapshot.get("source_binding_ids", ()) or ()
+                )
+                direct_binding_id = snapshot.get("binding_id")
+                binding_ids = source_binding_ids or (
+                    (direct_binding_id,) if direct_binding_id else ()
+                )
+                source_samples = tuple(
+                    samples_by_binding[binding_id]
+                    for binding_id in binding_ids
+                    if binding_id in samples_by_binding
+                )
+                sample_provenance = tuple(
+                    MappingProxyType(dict(sample.provenance))
+                    for sample in source_samples
+                )
+                scenario_input_evidence[str(input_name)] = MappingProxyType({
+                    "scenario_id": scenario_id,
+                    "relay_input_id": str(input_name),
+                    "input_kind": snapshot.get(
+                        "input_kind", "DIRECT_MEASUREMENT"
+                    ),
+                    "binding_ids": binding_ids,
+                    "channel_ids": tuple(
+                        sample.channel_id for sample in source_samples
+                    ),
+                    "instrument_ids": tuple(
+                        sample.instrument_id for sample in source_samples
+                    ),
+                    "quantity_keys": tuple(
+                        sample.quantity_key for sample in source_samples
+                    ),
+                    "phase_or_sequences": tuple(
+                        sample.phase_or_sequence for sample in source_samples
+                    ),
+                    "sample_values": tuple(
+                        sample.value for sample in source_samples
+                    ),
+                    "sample_units": tuple(
+                        sample.unit for sample in source_samples
+                    ),
+                    "reference_basis_ids": tuple(
+                        sample.reference_basis_id for sample in source_samples
+                    ),
+                    "sample_provenance": sample_provenance,
+                    "presented_value": snapshot.get("value"),
+                    "presented_value_unit": (
+                        "A"
+                        if snapshot.get("input_kind") == "DERIVED_RESIDUAL_CURRENT"
+                        else (source_samples[0].unit if source_samples else None)
+                    ),
+                    "presented_reference_basis_id": snapshot.get(
+                        "reference_basis_id"
+                    ),
+                    "source_mode": snapshot.get("source_mode"),
+                    "measurement_point_id": snapshot.get(
+                        "measurement_point_id"
+                    ),
+                    "project_id": project.project_id,
+                    "activation_generation": lifecycle.activation_generation,
+                    "topology_revision": network_state.topology_revision,
+                })
+
+            decision_metadata = dict(decision.metadata)
+            decision_metadata["scenario_input_evidence"] = MappingProxyType(
+                scenario_input_evidence
+            )
+            decision_metadata["scenario_input_evidence_scope"] = (
+                "VALIDATED_INPUT_SNAPSHOTS_PRESENTED_TO_RELAY"
+            )
+            enriched_decisions.append(
+                replace(
+                    decision,
+                    metadata=MappingProxyType(decision_metadata),
+                )
+            )
+        decisions = tuple(enriched_decisions)
+
         current_lifecycle = self.project_lifecycle
         current_channels = self.measurement_channel_service
         current_channel_mapping = current_channels.channels
