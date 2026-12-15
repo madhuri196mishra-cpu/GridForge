@@ -20293,3 +20293,34 @@ Branch: contribute/protection-study-1696-reconciled-20261215
 Verification boundary: source edits and GitHub fetch-back only. No tests,
 imports, CI, runtime or GUI experiments were run.
 ======================================================================
+
+======================================================================
+GridForge V2 — Protection Study detached measurement evidence retention
+Date: 2026-12-15
+Target: PR #1696 Studies / Protection integration
+
+- ProtectionFaultScenarioResult now retains the immutable detached
+  ProtectionScenarioMeasurementSample collection used by its fault scenario.
+  The result validates sample type, scenario identity and unique binding IDs.
+- Application scenario evaluation now enriches each immutable ProtectionDecision
+  with per-input evidence for the validated snapshots presented to that
+  protection element. Evidence records direct or derived input kind, every
+  source binding, channel and instrument identities, quantity, phase/sequence,
+  source values/units, presented engineering value, reference basis and
+  project/activation/topology provenance.
+- Decision enrichment uses dataclasses.replace and detached scalar/tuple/
+  mapping values. Core relay behavior and decision state are not mutated.
+- Detailed Results now displays retained detached samples and per-decision
+  validated input evidence for live dataclasses and archived generic dataclass
+  mappings. Historical display reads the published archive payload; it does
+  not reconstruct old values from current live MeasurementChannels.
+- Evidence wording explicitly identifies snapshots presented to the relay;
+  it does not claim proof that the relay function causally read every input.
+- Archive encoder already recursively preserves dataclasses, tuples and
+  mappings; no archive schema bump or arbitrary class reconstruction added.
+
+Verification boundary:
+- Source edits committed to Madhuri working branch only.
+- No tests, CI, imports, runtime or GUI experiments were run.
+- Archive round-trip and current PR #1696 reconciliation remain pending.
+======================================================================
