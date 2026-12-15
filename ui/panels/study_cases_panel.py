@@ -47,6 +47,12 @@ class StudyCasesPanelWidget(QWidget):
         self._study_type.addItem("Short-Circuit", "short_circuit")
         self._study_type.addItem("Transient Stability", "transient_stability")
         self._study_type.addItem("Contingency (N-k)", "contingency")
+        self._study_type.addItem("Protection Study", "protection")
+        self._protection_evaluation_time = QLineEdit("0.0", self)
+        self._protection_evaluation_step = QLineEdit(self)
+        self._protection_evaluation_step.setPlaceholderText("Optional evaluation step (s)")
+        self._protection_scenario_id = QLineEdit(self)
+        self._protection_scenario_id.setPlaceholderText("Optional fault scenario ID; blank uses configured live snapshot")
         self._slack_bus = QComboBox(self)
         self._fault_bus = QComboBox(self)
         self._pv_buses = QLineEdit(self)
@@ -138,6 +144,9 @@ class StudyCasesPanelWidget(QWidget):
         form.addRow("Transient end time (s)", self._end_time)
         form.addRow("Transient step (s)", self._dt)
         form.addRow("Transient event scenario (JSON)", self._transient_events)
+        form.addRow("Protection evaluation time (s)", self._protection_evaluation_time)
+        form.addRow("Protection evaluation step (s)", self._protection_evaluation_step)
+        form.addRow("Protection fault scenario ID", self._protection_scenario_id)
         form.addRow("Contingency order", self._contingency_type)
         form.addRow("Outage element IDs", self._contingency_elements)
         form.addRow("Eligible equipment types", self._contingency_element_types)
@@ -1038,10 +1047,14 @@ class StudyCasesPanelWidget(QWidget):
             self._thermal_limit.text(),
             self._contingency_element_types.text(),
             self._transient_events.toPlainText(),
+            self._protection_evaluation_time.text(),
+            self._protection_evaluation_step.text(),
+            self._protection_scenario_id.text(),
         )
         if created is not None:
             self._case_name.clear()
             self._pv_buses.clear()
+            self._protection_scenario_id.clear()
 
     def _start_run(
         self,
