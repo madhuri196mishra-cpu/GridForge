@@ -1000,6 +1000,10 @@ class StudyCasesPanelWidget(QWidget):
         values = tuple(str(line) for line in lines)
         self._result_list.addItems(values if values else ("No numerical result payload is available.",))
 
+    def set_protection_study_result(self, selected_result: object) -> None:
+        """Display the canonical Application Protection Study result without recalculation."""
+        self._apply_selected_result(selected_result)
+
     def _apply_selected_result(self, selected_result: object) -> None:
         """Format Protection Study results from the canonical Application read model."""
         if selected_result is None or getattr(selected_result, "study_type", None) != "protection":
