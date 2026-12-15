@@ -242,6 +242,23 @@ class StudyCaseController:
                 )
                 if len(elements) != len(set(elements)):
                     raise ValueError("Duplicate contingency element IDs are not permitted.")
+                if elements:
+                    read_network = getattr(self._application, "read_network", None)
+                    if not callable(read_network):
+                        raise TypeError("Application must expose read_network() to validate contingency element identities.")
+                    network_snapshot = read_network()
+                    available_ids = {
+                        str(getattr(item, "object_id", "")).strip()
+                        for item in getattr(network_snapshot, "elements", ())
+                        if str(getattr(item, "object_id", "")).strip()
+                        and bool(getattr(item, "in_service", True))
+                    }
+                    unknown = tuple(item for item in elements if item not in available_ids)
+                    if unknown:
+                        raise ValueError(
+                            "Contingency outage element IDs must identify in-service equipment in the active project: "
+                            + ", ".join(unknown)
+                        )
                 try:
                     voltage_min = float(str(voltage_min_text).strip())
                     voltage_max = float(str(voltage_max_text).strip())
