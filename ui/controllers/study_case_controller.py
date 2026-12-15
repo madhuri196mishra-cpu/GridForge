@@ -210,6 +210,9 @@ class StudyCaseController:
         thermal_limit_text: str = "100.0",
         contingency_element_types_text: str = "",
         transient_events_text: str = "[]",
+        protection_evaluation_time_text: str = "0.0",
+        protection_timestep_text: str = "",
+        protection_scenario_id_text: str = "",
     ) -> object | None:
         """Validate typed configuration and register it through Application."""
         try:
@@ -218,6 +221,40 @@ class StudyCaseController:
             if not bus_ids:
                 raise ValueError("The active network has no Bus objects.")
             bus_set = set(bus_ids)
+            if study_type == "protection":
+                evaluation_time = self._nonnegative_finite(
+                    protection_evaluation_time_text, "Protection evaluation time"
+                )
+                timestep = (
+                    self._nonnegative_finite(protection_timestep_text, "Protection evaluation time step")
+                    if str(protection_timestep_text).strip() else None
+                )
+                scenario_id = str(protection_scenario_id_text).strip()
+                scenarios: tuple[ProtectionFaultScenario, ...] = ()
+                if scenario_id:
+                    fault_bus = str(fault_bus_id).strip()
+                    if fault_bus not in bus_set:
+                        raise ValueError("Select a valid Bus for the Protection fault scenario.")
+                    try:
+                        resistance = float(str(fault_resistance_text).strip())
+                        reactance = float(str(fault_reactance_text).strip())
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError("Protection fault resistance and reactance must be numeric.") from exc
+                    if not math.isfinite(resistance) or not math.isfinite(reactance) or resistance < 0.0:
+                        raise ValueError("Protection fault impedance must be finite with non-negative resistance.")
+                    short_circuit = ShortCircuitStudyConfiguration(
+                        fault_type=FaultType.from_value(fault_type),
+                        fault_bus_id=fault_bus,
+                        fault_impedance=complex(resistance, reactance),
+                        base_mva=self._positive_finite(base_mva_text, "Protection scenario system base MVA"),
+                    )
+                    scenarios = (ProtectionFaultScenario(scenario_id=scenario_id, configuration=short_circuit),)
+                return self.create_protection_study_case(
+                    display_name=display_name,
+                    evaluation_time=evaluation_time,
+                    timestep=timestep,
+                    fault_scenarios=scenarios,
+                )
             if study_type == "power_flow":
                 slack_id, pv_ids = self._operating_point(bus_set, slack_bus_id, pv_bus_ids)
                 configuration = PowerFlowStudyConfiguration.from_mapping(
