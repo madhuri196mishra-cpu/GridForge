@@ -19616,3 +19616,31 @@ Verification boundary:
 - No tests, imports, CI/workflows, application startup, Qt runtime or GUI
   acceptance checks were run, per current instruction.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Reconciled Study Authoring Enhancements
+Date: 2026-12-15
+Target: SubhenduMishra29/GridForge PR #1696
+Working branch: contribute/1696-study-authoring-reconciled-20261215
+
+- Contingency candidate filtering now consumes canonical_equipment_type from
+  the Application NetworkReadModel, matching the Core TYPE identity used by
+  ContingencyAnalysis. Plural presentation collection labels are not passed
+  to the solver. Existing in-service and explicit outage identity checks remain.
+- Transient Stability authoring now captures validated event scenarios in the
+  existing immutable TransientStabilityStudyConfiguration.metadata["events"]
+  contract. Supported intents are breaker_open, breaker_close, equipment_state,
+  fault_apply and fault_clear. The Application EventManager remains authoritative.
+- Short-Circuit authoring now explains the sequence-network requirements for
+  each fault type and permits signed reactance while rejecting negative
+  resistance. No sequence network or solver authority is duplicated.
+- Transient event identity, type, time interval, priority, target shape,
+  explicit conducting state, fault Bus and non-negative finite resistance
+  are validated before Study Case registration.
+- No Core mutation, alternate scheduler, candidate registry, or solver was added.
+
+Verification:
+- GitHub source fetch-back only. No tests, imports, CI, runtime or GUI checks
+  were run. No GUI acceptance is claimed.
+======================================================================
