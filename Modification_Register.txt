@@ -19360,3 +19360,10 @@ Remaining:
 - Inspect result presentation for critical cases, failed cases, violations,
   and outage provenance; preserve cancellation and revision freshness.
 - No test/CI/import/runtime/GUI verification was run.
+
+ 
+Follow-up refinement — 2026-12-15:
+- Explicit outage element IDs are now checked against the active Application
+  network read model before Study Case creation; unknown and out-of-service
+  identities fail closed. Empty selection intentionally means all eligible
+  in-service candidates as defined by the existing ContingencyAnalysis.
