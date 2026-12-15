@@ -166,3 +166,48 @@ Madhuri `main` compared with the fetched Subhendu baseline: **5 commits ahead / 
 ### Verification boundary
 - Repository/branch/PR inventories and source fetches only; no tests, CI, workflows, imports, application startup, Qt runtime or GUI checks were run.
 - Draft/Ready and mergeable statuses are not integration. No PR is recorded as merged unless authoritative GitHub confirms it.
+
+## 12. Live open-PR preservation inventory — 2026-12-15 12:50 IST
+
+### Inventory snapshot
+- Madhuri fork search returned 12 open PRs: #19, #231, #232, #257, #262–#267, #276 and #277.
+- Subhendu authoritative repository search returned 31 open PRs (31 returned from the current search). This includes #1696 and current workbench/Studies/Protection contributions #1736–#1743.
+- Open/Draft status and GitHub mergeability do not establish review, acceptance or merge completion.
+
+### Madhuri open-PR dispositions from source-level inspection
+| Fork PR | Observed scope/status | Preservation and contribution disposition |
+|---|---|---|
+| #263 | 1-file Application SLD history fallback; open Draft, mergeable | Same Application-owned SLDService document-scope correction is represented in Subhendu #1742. Keep fork branch/PR until upstream #1742 is accepted; do not create a duplicate PR. |
+| #277 | 1-file backlog register refresh; open Draft, mergeable | Audit-only refresh branch. Keep as the live preservation ledger; this section records the current inventory. |
+| #276 | 1-file earlier backlog register; open Draft, non-mergeable | Superseded by refreshed #277 register branch. Preserve branch/history; do not submit stale register as product code. |
+| #267 | Test-only Study comparison fixture/API contract updates; open Draft | No production-code delta in patch. Preserve branch; no tests/CI or test changes in this pass. |
+| #266 | Test-only transient stability fixture/topology correction; open Draft | No production-code delta in patch. Preserve branch; no test execution or port in this pass. |
+| #265 | Test-only transient network/event fixture updates; open Draft | No production-code delta in patch. Preserve branch; no test execution or port in this pass. |
+| #264 | 1-file Application transient read-model optional telemetry handling; open Draft | Equivalent optional-channel guards already exist in Subhendu main and #1696 branch, core/application/read_service.py. Main file SHA: 2b291747f9731c5ba79a0f9c314edfd54fea2234. No duplicate contribution required. |
+| #262 | Symbol standard-reference optional persistence normalization plus a test; open Draft | Production normalization already exists in Subhendu main, ui/equipment/symbol/symbol_base.py. Main file SHA: bdf05681dd66d6be28726b385c2636ced4fe1d92. Test-only addition remains on fork branch. |
+| #231 | 56 changed paths / 561 commits; open Draft, non-mergeable | Broad root-main synchronization branch. Do not merge wholesale; isolate unique source deltas only after current-head comparison. |
+| #232 | 88 changed paths / 516 commits; open Draft, non-mergeable | Protection CT phase-isolation branch. Hold overlapping protection behavior for authoritative Subhendu issue #839 owner; do not duplicate or merge monolithically. |
+| #257 | 100 changed paths / 537 commits; open Draft, non-mergeable | DraftNetwork revision/snapshot contracts already exist upstream. Remaining physical-source, TransformerWinding and MeasurementChannel diagnostic deltas require hunk-level comparison with #1622/#1628/#1635. |
+| #19 | 41 changed paths / 462 commits; open Draft | DWG export foundation is independent and broad. Preserve it; do not merge wholesale or claim DWG import/AutoCAD interoperability. |
+
+### Authoritative upstream contribution surfaces observed
+- #1696: Engineering Workbench Foundation, open Draft.
+- #1736–#1739: contingency/study authoring and Studies Workbench contributions, open Draft.
+- #1740: Protection dependency integrity reconciliation, open Draft.
+- #1741: Application-owned Protection Study authoring, open Draft.
+- #1742: headless SLD history scope correction recovered from Madhuri #263, open Draft.
+- #1743: selected live/archived Study result export, open Draft.
+- Earlier focused upstream work remains open in the #1621–#1635 dynamics/instrumentation family and Control/solver contributions. Reconcile by dependency and changed-file overlap, not as one batch.
+
+### Immediate next contribution queue
+1. Keep #1741 and #1742 as authoritative contribution paths for Protection authoring and SLD history; retain fork sources until upstream review/acceptance.
+2. Continue the focused #257 physical-source/TransformerWinding hunk audit against #1622/#1628/#1635. Do not move its 100-file branch as a unit.
+3. Preserve #265–#267 test-only work without executing tests under the current no-tests instruction; revisit when test changes/execution are authorized.
+4. Preserve #19 DWG work separately; perform dependency and source audit before creating any focused upstream PR.
+5. Do not close or delete any remaining fork branch solely to reduce open-PR counts. Mark a contribution complete only after the authoritative PR is fetched back and code is present in the intended upstream branch.
+
+### Verification boundary
+- Fetched fork PR metadata and patches for #262–#267; fetched metadata for #263, #276, #277, #231, #232, #257 and #19.
+- Fetched Subhendu main and #1696 branch source for optional transient telemetry and symbol standard-reference normalization.
+- Confirmed #264 equivalent behavior exists in Subhendu main and #1696 branch; confirmed #262 production normalization exists in Subhendu main; confirmed #263 behavior is represented by Subhendu #1742.
+- No source-code changes, tests, CI, workflows, imports, runtime or GUI checks were performed in this inventory update.
