@@ -1244,3 +1244,23 @@ After `ReconnectDraftConnectionCommand` reports success, SelectTool now reads th
 - Remaining: richer case-table interactions, plotting, and archive inspection.
 - Verification: source edit and fetch-back only. No tests, imports, CI,
   runtime or GUI checks were run.
+
+
+### Study authoring reconciliation — 2026-12-15
+
+- Contingency candidate type validation and filtering now use the canonical
+  Core equipment TYPE identity published as
+  NetworkReadModel.attributes["canonical_equipment_type"], matching the
+  existing ContingencyAnalysis contract.
+- Transient Stability Study Cases accept a validated JSON event scenario
+  through the existing immutable configuration metadata contract. Event
+  scheduling and detached-state execution remain Application-owned.
+- Short-Circuit Study authoring displays fault-type-specific sequence
+  requirements (3PH: Z1; LL: Z1/Z2; LG and LLG: Z1/Z2/Z0). Missing
+  zero-sequence data is not inferred. Fault resistance is non-negative;
+  reactance remains signed.
+- Acceptance remains open for read-model-backed target preflight, visual
+  transient timeline, per-equipment sequence-data coverage diagnostics,
+  tests, runtime and GUI workflows.
+- Source/fetch-back verification only; no tests, imports, CI, runtime or GUI
+  checks were run.
