@@ -165,6 +165,17 @@ def _protection_result_lines(value: Any) -> tuple[str, ...]:
     engineering_status = getattr(value, "status", None)
     if engineering_status is not None:
         lines.append(f"Protection evaluation status: {engineering_status}")
+    evaluation_scope = getattr(value, "evaluation_scope", None)
+    if evaluation_scope is not None:
+        lines.append(f"Protection evaluation scope: {evaluation_scope} (non-operating; no trip dispatch)")
+    dependency_status = getattr(value, "dependency_snapshot_status", None)
+    if dependency_status is not None:
+        lines.append(f"Protection dependency snapshot status: {dependency_status}")
+    dependency_fingerprints = getattr(value, "dependency_fingerprints", {}) or {}
+    if dependency_fingerprints:
+        lines.append(f"Protection dependency fingerprints: {len(dependency_fingerprints)}")
+        for element_id, fingerprint in sorted(dependency_fingerprints.items()):
+            lines.append(f"  {element_id}: {fingerprint}")
     execution = getattr(value, "execution", None)
     decisions = tuple(getattr(execution, "decisions", ()) or ())
     lines.append(f"Measurement-snapshot decisions: {len(decisions)}")
