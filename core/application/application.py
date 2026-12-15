@@ -1023,7 +1023,7 @@ class Application:
             }))
             return case
     
-        def study_case(self, study_id: UUID) -> StudyCaseDefinition:
+    def study_case(self, study_id: UUID) -> StudyCaseDefinition:
         """Resolve one structured Study Case without exposing Core state to UI."""
         if not isinstance(study_id, UUID):
             try:
@@ -6924,42 +6924,41 @@ class Application:
         coordination_pairs: tuple[Any, ...] = (),
     ) -> ProtectionStudyConfiguration:
         """Capture the active project's Protection configuration for a non-operating Study Case."""
-        with self._execution_lock:
-            lifecycle = self.project_lifecycle
-            project = lifecycle.context
-            if project is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
-                raise RuntimeError("Protection Study configuration requires an active project.")
-            generation = lifecycle.activation_generation
-            source_revision = self.revision
-            configuration_service = getattr(self, "protection_configuration_service", None)
-            project_configuration = (
-                getattr(configuration_service, "configuration", None)
-                if configuration_service is not None else None
+        lifecycle = self.project_lifecycle
+        project = lifecycle.context
+        if project is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+            raise RuntimeError("Protection Study configuration requires an active project.")
+        generation = lifecycle.activation_generation
+        source_revision = self.revision
+        configuration_service = getattr(self, "protection_configuration_service", None)
+        project_configuration = (
+            getattr(configuration_service, "configuration", None)
+            if configuration_service is not None else None
+        )
+        if project_configuration is None:
+            raise RuntimeError("The active project has no Protection configuration aggregate.")
+        if project_configuration.project_id != project.project_id:
+            raise RuntimeError("Protection configuration belongs to a different active project.")
+        study_configuration = ProtectionStudyConfiguration.from_project_configuration(
+            project_configuration,
+            evaluation_time=evaluation_time,
+            timestep=timestep,
+            fault_scenarios=fault_scenarios,
+            coordination_pairs=coordination_pairs,
+        )
+        current_lifecycle = self.project_lifecycle
+        if (
+            current_lifecycle.state != "ACTIVE"
+            or current_lifecycle.context is not project
+            or current_lifecycle.activation_generation != generation
+            or getattr(configuration_service, "configuration", None) is not project_configuration
+            or self.revision != source_revision
+        ):
+            raise RuntimeError(
+                "Project, Protection configuration, or source revision changed while capturing the Study configuration."
             )
-            if project_configuration is None:
-                raise RuntimeError("The active project has no Protection configuration aggregate.")
-            if project_configuration.project_id != project.project_id:
-                raise RuntimeError("Protection configuration belongs to a different active project.")
-            study_configuration = ProtectionStudyConfiguration.from_project_configuration(
-                project_configuration,
-                evaluation_time=evaluation_time,
-                timestep=timestep,
-                fault_scenarios=fault_scenarios,
-                coordination_pairs=coordination_pairs,
-            )
-            current_lifecycle = self.project_lifecycle
-            if (
-                current_lifecycle.state != "ACTIVE"
-                or current_lifecycle.context is not project
-                or current_lifecycle.activation_generation != generation
-                or getattr(configuration_service, "configuration", None) is not project_configuration
-                or self.revision != source_revision
-            ):
-                raise RuntimeError(
-                    "Project, Protection configuration, or source revision changed while capturing the Study configuration."
-                )
-            return study_configuration
-    
+        return study_configuration
+
     def read_protection(self) -> ProtectionReadModel:
         self._require_protection_read_service(); return self._protection_read_service.protection()  # type: ignore[union-attr]
     def read_protection_dependency_registry(self):
