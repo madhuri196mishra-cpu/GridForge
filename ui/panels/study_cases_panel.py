@@ -68,6 +68,7 @@ class StudyCasesPanelWidget(QWidget):
         self._protection_breaker_time.setPlaceholderText("Nominal downstream breaker clearing time (s)")
         self._protection_breaker_time_max = QLineEdit(self)
         self._protection_breaker_time_max.setPlaceholderText("Optional maximum downstream breaker clearing time (s)")
+        self._protection_breaker_time_max.setValidator(QDoubleValidator(0.0, 1e9, 8, self._protection_breaker_time_max))
         self._protection_cti = QLineEdit(self)
         self._protection_cti.setPlaceholderText("Required CTI (s)")
         self._protection_scenario_rows: list[tuple[str, str, str, str, str]] = []
@@ -188,7 +189,7 @@ class StudyCasesPanelWidget(QWidget):
         form.addRow("Upstream Protection function", self._protection_upstream)
         form.addRow("Upstream CT measurement binding", self._protection_upstream_binding)
         form.addRow("Nominal downstream breaker clearing time (s)", self._protection_breaker_time)
-        form.addRow("Maximum downstream breaker clearing time (s)", self._protection_breaker_time_max)
+        form.addRow("Maximum downstream breaker clearing time (s, optional)", self._protection_breaker_time_max)
         form.addRow("Required CTI (s)", self._protection_cti)
         form.addRow("Configured coordination pairs", self._protection_coordination_list)
         form.addRow(self._add_protection_pair, self._remove_protection_pair)
