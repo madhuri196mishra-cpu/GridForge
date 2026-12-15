@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import json
 import math
 from uuid import UUID
 from threading import RLock
@@ -181,6 +182,7 @@ class StudyCaseController:
         voltage_max_text: str = "1.05",
         thermal_limit_text: str = "100.0",
         contingency_element_types_text: str = "",
+        transient_events_text: str = "[]",
     ) -> object | None:
         """Validate typed configuration and register it through Application."""
         try:
@@ -206,6 +208,10 @@ class StudyCaseController:
                     raise ValueError("Fault resistance and reactance must be numbers.") from exc
                 if not math.isfinite(resistance) or not math.isfinite(reactance):
                     raise ValueError("Fault resistance and reactance must be finite.")
+                if resistance < 0.0:
+                    raise ValueError("Fault resistance cannot be negative.")
+                # Reactance is signed: negative values represent capacitive
+                # fault impedance and are valid in the complex Zf contract.
                 configuration = ShortCircuitStudyConfiguration(
                     fault_type=FaultType.from_value(fault_type),
                     fault_bus_id=fault_bus,
@@ -223,11 +229,110 @@ class StudyCaseController:
                     dt = float(str(dt_text).strip())
                 except (TypeError, ValueError) as exc:
                     raise ValueError("Transient end time and time step must be numbers.") from exc
+                if not math.isfinite(end_time) or end_time <= 0.0:
+                    raise ValueError("Transient end time must be finite and greater than zero.")
+                if not math.isfinite(dt) or dt <= 0.0 or dt > end_time:
+                    raise ValueError("Transient time step must be finite, positive, and no greater than end time.")
+                try:
+                    raw_events = json.loads(str(transient_events_text or "[]"))
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("Transient event scenario must be valid JSON.") from exc
+                if not isinstance(raw_events, list):
+                    raise ValueError("Transient event scenario must be a JSON array.")
+                events = []
+                event_ids = set()
+                supported_events = {
+                    "breaker_open", "breaker_close", "equipment_state",
+                    "fault_apply", "fault_clear",
+                }
+                for index, raw_event in enumerate(raw_events):
+                    if not isinstance(raw_event, dict):
+                        raise ValueError(f"Transient event {index + 1} must be a JSON object.")
+                    event_id = str(raw_event.get("event_id", "")).strip()
+                    kind = str(raw_event.get("type", "")).strip().lower()
+                    if not event_id:
+                        raise ValueError(f"Transient event {index + 1} requires event_id.")
+                    if event_id in event_ids:
+                        raise ValueError(f"Duplicate transient event ID: {event_id}.")
+                    event_ids.add(event_id)
+                    if kind not in supported_events:
+                        raise ValueError(
+                            f"Unsupported transient event type {kind!r}; expected one of "
+                            + ", ".join(sorted(supported_events))
+                            + "."
+                        )
+                    raw_time = raw_event.get("time")
+                    if isinstance(raw_time, bool):
+                        raise ValueError(f"Transient event {event_id!r} requires a numeric time.")
+                    try:
+                        event_time = float(raw_time)
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise ValueError(f"Transient event {event_id!r} requires a numeric time.") from exc
+                    if not math.isfinite(event_time) or not 0.0 <= event_time <= end_time:
+                        raise ValueError(
+                            f"Transient event {event_id!r} time must be within [0, {end_time}] seconds."
+                        )
+                    priority = raw_event.get("priority", 0)
+                    if isinstance(priority, bool) or not isinstance(priority, int):
+                        raise ValueError(f"Transient event {event_id!r} priority must be an integer.")
+                    normalized = dict(raw_event)
+                    normalized.update({"event_id": event_id, "type": kind, "time": event_time, "priority": priority})
+                    if kind in {"breaker_open", "breaker_close"}:
+                        breaker_id = normalized.get("breaker_id")
+                        if not isinstance(breaker_id, str) or not breaker_id.strip():
+                            raise ValueError(f"Transient event {event_id!r} requires breaker_id.")
+                        normalized["breaker_id"] = breaker_id.strip()
+                        affected = normalized.get("affected_equipment_ids")
+                        if not isinstance(affected, list) or not affected or any(
+                            not isinstance(item, str) or not item.strip() for item in affected
+                        ):
+                            raise ValueError(
+                                f"Transient event {event_id!r} requires non-empty affected_equipment_ids."
+                            )
+                        normalized_ids = tuple(item.strip() for item in affected)
+                        if len(normalized_ids) != len(set(normalized_ids)):
+                            raise ValueError(f"Transient event {event_id!r} has duplicate affected equipment IDs.")
+                        normalized["affected_equipment_ids"] = normalized_ids
+                    elif kind == "equipment_state":
+                        equipment_id = normalized.get("equipment_id")
+                        if not isinstance(equipment_id, str) or not equipment_id.strip():
+                            raise ValueError(f"Transient event {event_id!r} requires equipment_id.")
+                        normalized["equipment_id"] = equipment_id.strip()
+                        if type(normalized.get("conducting")) is not bool:
+                            raise ValueError(f"Transient event {event_id!r} requires boolean conducting.")
+                    elif kind == "fault_apply":
+                        bus_id = normalized.get("bus_id")
+                        if not isinstance(bus_id, str) or not bus_id.strip():
+                            raise ValueError(f"Transient event {event_id!r} requires bus_id.")
+                        normalized["bus_id"] = bus_id.strip()
+                        if normalized["bus_id"] not in bus_set:
+                            raise ValueError(
+                                f"Transient fault event {event_id!r} references an unknown Bus."
+                            )
+                        FaultType.from_value(normalized.get("fault_type"))
+                        impedance = normalized.get("impedance", 0.0)
+                        if isinstance(impedance, bool) or not isinstance(impedance, (int, float)):
+                            raise ValueError(
+                                f"Transient event {event_id!r} impedance must be a finite numeric resistance."
+                            )
+                        try:
+                            impedance = float(impedance)
+                        except (TypeError, ValueError, OverflowError) as exc:
+                            raise ValueError(
+                                f"Transient event {event_id!r} impedance must be finite and non-negative."
+                            ) from exc
+                        if not math.isfinite(impedance) or impedance < 0.0:
+                            raise ValueError(
+                                f"Transient event {event_id!r} impedance must be finite and non-negative."
+                            )
+                        normalized["impedance"] = impedance
+                    events.append(normalized)
                 configuration = TransientStabilityStudyConfiguration(
                     start_time=0.0,
                     end_time=end_time,
                     dt=dt,
                     power_flow_configuration=initial_pf,
+                    metadata={"events": tuple(events)},
                 )
             elif study_type == "contingency":
                 slack_id, pv_ids = self._operating_point(bus_set, slack_bus_id, pv_bus_ids)
@@ -246,10 +351,23 @@ class StudyCaseController:
                     raise TypeError("Application must expose read_network() to validate contingency candidates.")
                 network_snapshot = read_network()
                 network_elements = tuple(getattr(network_snapshot, "elements", ()))
+                # Match ContingencyAnalysis against canonical Core TYPE identity,
+                # not plural read-model collection labels such as "lines".
+                def canonical_candidate_type(item: object) -> str:
+                    attributes = getattr(item, "attributes", {})
+                    if not isinstance(attributes, dict):
+                        attributes = dict(attributes or {})
+                    value = str(attributes.get("canonical_equipment_type", "")).strip().lower()
+                    if not value:
+                        raise ValueError(
+                            "Contingency candidate validation requires the canonical_equipment_type "
+                            "published by Application read_network()."
+                        )
+                    return value
+
                 available_types = {
-                    str(getattr(item, "element_type", "")).strip().lower()
+                    canonical_candidate_type(item)
                     for item in network_elements
-                    if str(getattr(item, "element_type", "")).strip()
                 }
                 element_types = tuple(
                     item.strip().lower()
@@ -266,7 +384,7 @@ class StudyCaseController:
                     if bool(getattr(item, "attributes", {}).get("in_service", True))
                     and (
                         not element_types
-                        or str(getattr(item, "element_type", "")).strip().lower() in element_types
+                        or canonical_candidate_type(item) in element_types
                     )
                 )
                 available_ids = {
