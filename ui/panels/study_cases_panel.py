@@ -45,6 +45,7 @@ class StudyCasesPanelWidget(QWidget):
         self._study_type.addItem("Power Flow", "power_flow")
         self._study_type.addItem("Short-Circuit", "short_circuit")
         self._study_type.addItem("Transient Stability", "transient_stability")
+        self._study_type.addItem("Contingency (N-k)", "contingency")
         self._slack_bus = QComboBox(self)
         self._fault_bus = QComboBox(self)
         self._pv_buses = QLineEdit(self)
@@ -63,6 +64,23 @@ class StudyCasesPanelWidget(QWidget):
         self._end_time.setText("10.0")
         self._dt = QLineEdit(self)
         self._dt.setText("0.01")
+        self._contingency_elements = QLineEdit(self)
+        self._contingency_elements.setPlaceholderText("Optional outage element IDs, comma-separated")
+        self._contingency_type = QComboBox(self)
+        self._contingency_type.addItem("N-1", "N-1")
+        self._contingency_type.addItem("N-2", "N-2")
+        self._contingency_type.addItem("N-3", "N-3")
+        self._voltage_min = QLineEdit("0.95", self)
+        self._voltage_max = QLineEdit("1.05", self)
+        self._thermal_limit = QLineEdit("100.0", self)
+        for control, minimum, maximum, decimals, hint in (
+            (self._voltage_min, 0.0, 2.0, 6, "Minimum acceptable contingency bus voltage in per unit."),
+            (self._voltage_max, 0.0, 2.0, 6, "Maximum acceptable contingency bus voltage in per unit."),
+            (self._thermal_limit, 0.0, 100000.0, 4, "Maximum line thermal loading percentage."),
+        ):
+            control.setValidator(QDoubleValidator(minimum, maximum, decimals, control))
+            control.setMinimumWidth(150)
+            control.setToolTip(hint)
 
         # Keep numeric study inputs editable as text while rejecting non-numeric
         # keystrokes early. Application/StudyService validation remains authoritative.
@@ -95,6 +113,11 @@ class StudyCasesPanelWidget(QWidget):
         form.addRow("Fault reactance (Ω)", self._fault_x)
         form.addRow("Transient end time (s)", self._end_time)
         form.addRow("Transient step (s)", self._dt)
+        form.addRow("Contingency order", self._contingency_type)
+        form.addRow("Outage element IDs", self._contingency_elements)
+        form.addRow("Contingency voltage minimum (p.u.)", self._voltage_min)
+        form.addRow("Contingency voltage maximum (p.u.)", self._voltage_max)
+        form.addRow("Contingency thermal limit (%)", self._thermal_limit)
         self._create = QPushButton("Create Study Case", self)
         self._create.clicked.connect(self._create_study_case)
 
@@ -448,6 +471,11 @@ class StudyCasesPanelWidget(QWidget):
             self._fault_x.text().strip() or "0",
             self._end_time.text(),
             self._dt.text(),
+            self._contingency_elements.text(),
+            str(self._contingency_type.currentData()),
+            self._voltage_min.text(),
+            self._voltage_max.text(),
+            self._thermal_limit.text(),
         )
         if created is not None:
             self._case_name.clear()
