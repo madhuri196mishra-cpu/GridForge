@@ -1196,3 +1196,9 @@ After `ReconnectDraftConnectionCommand` reports success, SelectTool now reads th
 - Acceptance remains open for authoritative outage identity validation,
   candidate type filtering, contingency result inspection and provenance.
 - Static source edits only; no tests, CI, imports, runtime or GUI experiments.
+
+ 
+- Follow-up: explicit outage IDs are validated against the active Application
+  network read model; unknown/out-of-service identities are rejected before
+  Application Study Case creation. Empty outage selection retains the existing
+  analysis contract of selecting all eligible in-service candidates.
