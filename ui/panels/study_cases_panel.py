@@ -65,7 +65,7 @@ class StudyCasesPanelWidget(QWidget):
         self._dt = QLineEdit(self)
         self._dt.setText("0.01")
         self._contingency_elements = QLineEdit(self)
-        self._contingency_elements.setPlaceholderText("Optional outage element IDs, comma-separated")
+        self._contingency_elements.setPlaceholderText("Optional outage IDs; blank uses all eligible in-service equipment")
         self._contingency_type = QComboBox(self)
         self._contingency_type.addItem("N-1", "N-1")
         self._contingency_type.addItem("N-2", "N-2")
