@@ -1151,6 +1151,12 @@ class StudyProjection:
                     "Transient Stability Result",
                     ("The dedicated transient presentation view is unavailable; raw samples were not sent through the bounded text formatter.",),
                 )
+        elif str(getattr(result, "study_type", "")).strip().lower() == "protection":
+            protection_setter = getattr(self._panel, "set_protection_study_result", None)
+            if callable(protection_setter):
+                protection_setter(result)
+            else:
+                self._set_result_details("Protection Study Result", _result_lines(result))
         else:
             title = f"{result.study_type.replace('_', ' ').title()} Result"
             lines = _result_lines(result)
