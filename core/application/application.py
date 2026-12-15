@@ -6629,6 +6629,62 @@ class Application:
             return ()
         return tuple(configuration.elements)
 
+    def read_protection_study_snapshot(self) -> Mapping[str, Any]:
+        """Return a detached, activation-fenced Protection Study input snapshot.
+
+        The UI receives serialized configuration and the trusted MeasurementChannel
+        clock domain only. It never receives the mutable project configuration or
+        the live ProtectionRuntime.
+        """
+        lifecycle = self.project_lifecycle
+        project = lifecycle.context
+        if project is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+            raise RuntimeError("Protection Study authoring requires an active project.")
+
+        measurement_service = self.measurement_channel_service
+        timestamp_domain = measurement_service.clock_domain
+        if not isinstance(timestamp_domain, str) or not timestamp_domain.strip():
+            raise RuntimeError(
+                "Protection Study authoring requires a configured MeasurementChannel clock domain."
+            )
+
+        configuration_service = getattr(self, "protection_configuration_service", None)
+        configuration = getattr(configuration_service, "configuration", None)
+        if configuration is None:
+            raise RuntimeError("The active project has no Protection configuration to study.")
+        if getattr(configuration, "project_id", None) != project.project_id:
+            raise RuntimeError("Protection configuration belongs to a different project.")
+
+        runtime = getattr(self, "protection_runtime", None)
+        if (
+            runtime is None
+            or runtime.configuration is not configuration
+            or runtime.project_id != project.project_id
+            or runtime.activation_generation != lifecycle.activation_generation
+            or runtime.network is not lifecycle.network
+            or not runtime.configuration_matches_composition
+            or not runtime.equipment_state_matches_composition
+        ):
+            raise RuntimeError(
+                "Protection Study authoring is unavailable because the active Protection runtime is stale or uncomposed."
+            )
+
+        serializer = getattr(configuration, "to_dict", None)
+        if not callable(serializer):
+            raise TypeError("Active Protection configuration must support detached serialization.")
+        serialized_configuration = serializer()
+        if not isinstance(serialized_configuration, Mapping):
+            raise TypeError("Protection configuration serialization must return a mapping.")
+
+        return {
+            "project_id": str(project.project_id),
+            "activation_generation": lifecycle.activation_generation,
+            "timestamp_domain": timestamp_domain,
+            "configuration_revision": int(getattr(configuration, "revision", 0)),
+            "source_revision": self.revision,
+            "protection_configuration": dict(serialized_configuration),
+        }
+
 
     def read_protection_measurement_bindings(
         self, *, protection_element_id: str | None = None, relay_id: str | None = None
