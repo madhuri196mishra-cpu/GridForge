@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Callable, Iterable
 from uuid import UUID
 
@@ -16,6 +17,16 @@ from ui.core.qt import (
     QComboBox, QDoubleValidator, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QFileDialog, QMessageBox, QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QTimer, QVBoxLayout, QWidget,
 )
+
+
+def _result_field(value: object, name: str, default: object = None) -> object:
+    """Read a live dataclass field or a detached archive dataclass mapping."""
+    if isinstance(value, Mapping):
+        fields = value.get("fields")
+        if isinstance(fields, Mapping) and name in fields:
+            return fields[name]
+        return value.get(name, default)
+    return getattr(value, name, default)
 
 
 class StudyCasesPanelWidget(QWidget):
@@ -1536,84 +1547,135 @@ class StudyCasesPanelWidget(QWidget):
         self._result_list.addItems(values if values else ("No numerical result payload is available.",))
 
     def set_protection_study_result(self, selected_result: object, *, historical: bool = False) -> None:
-        """Render the canonical live or archived Application Protection result without recalculation."""
-        value = getattr(selected_result, "value", None)
+        """Render published live or archived Protection evidence without recalculation."""
+        value = _result_field(selected_result, "value")
         if value is None:
             self.set_result_details(
                 "Archived Protection Study Result" if historical else "Protection Study Result",
-                (f"Status: {getattr(selected_result, 'status', 'unknown')}",
-                 str(getattr(selected_result, "message", "") or "No published Protection result is available.")),
+                (
+                    f"Status: {_result_field(selected_result, 'status', 'unknown')}",
+                    str(_result_field(selected_result, "message", "") or
+                        "No published Protection result is available."),
+                ),
             )
             return
-        scenarios = tuple(getattr(value, "fault_scenarios", ()) or ())
-        dependency_fingerprints = getattr(value, "dependency_fingerprints", {}) or {}
+
+        scenarios = tuple(_result_field(value, "fault_scenarios", ()) or ())
+        dependency_fingerprints = _result_field(value, "dependency_fingerprints", {}) or {}
         lines = [
             f"Execution source: {'ARCHIVE' if historical else 'LIVE'}",
-            f"Study: {getattr(selected_result, 'study_id', 'unknown')}",
-            f"Project: {getattr(selected_result, 'project_id', 'unknown')}",
-            f"Overall status: {getattr(value, 'status', getattr(selected_result, 'status', 'unknown'))}",
-            f"Evaluation scope: {getattr(value, 'evaluation_scope', 'unknown')} (non-operating)",
-            f"Dependency snapshot: {getattr(value, 'dependency_snapshot_status', 'unavailable')}",
+            f"Study: {_result_field(selected_result, 'study_id', 'unknown')}",
+            f"Project: {_result_field(selected_result, 'project_id', 'unknown')}",
+            f"Overall status: {_result_field(value, 'status', _result_field(selected_result, 'status', 'unknown'))}",
+            f"Evaluation scope: {_result_field(value, 'evaluation_scope', 'unknown')} (non-operating)",
+            f"Dependency snapshot: {_result_field(value, 'dependency_snapshot_status', 'unavailable')}",
             f"Dependency fingerprints: {len(dependency_fingerprints)}",
-            f"Measurement snapshot evaluated: {bool(getattr(value, 'measurement_snapshot_evaluated', False))}",
+            f"Measurement snapshot evaluated: {bool(_result_field(value, 'measurement_snapshot_evaluated', False))}",
             f"Fault scenarios: {len(scenarios)}",
         ]
         if historical:
             lines.extend((
-                f"Archive record: {getattr(selected_result, 'record_id', 'unknown')}",
-                f"Saved at (UTC): {getattr(selected_result, 'saved_at', 'unknown')}",
-                f"Source revision: {getattr(selected_result, 'source_revision', 'unknown')}",
+                f"Archive record: {_result_field(selected_result, 'record_id', 'unknown')}",
+                f"Saved at (UTC): {_result_field(selected_result, 'saved_at', 'unknown')}",
+                f"Source revision: {_result_field(selected_result, 'source_revision', 'unknown')}",
             ))
+
         for index, scenario in enumerate(scenarios, start=1):
-            configuration = getattr(scenario, "configuration", None)
-            short_circuit = getattr(scenario, "short_circuit_result", None)
-            execution = getattr(scenario, "execution", None)
-            fault_type = getattr(configuration, "fault_type", "unknown")
-            fault_type = getattr(fault_type, "value", fault_type)
+            configuration = _result_field(scenario, "configuration")
+            short_circuit = _result_field(scenario, "short_circuit_result")
+            execution = _result_field(scenario, "execution")
+            fault_type = _result_field(configuration, "fault_type", "unknown")
+            fault_type = _result_field(fault_type, "value", fault_type)
             lines.extend((
                 "",
-                f"SCENARIO {index}: {getattr(scenario, 'scenario_id', 'unknown')}",
-                f"Fault: {fault_type} at Bus {getattr(configuration, 'fault_bus_id', 'unknown')}",
-                f"Impedance: {getattr(configuration, 'fault_impedance', None)!s} Ω",
-                f"Short-circuit status: {getattr(getattr(short_circuit, 'status', 'unknown'), 'value', getattr(short_circuit, 'status', 'unknown'))}",
-                f"Measurement complete: {bool(getattr(scenario, 'measurement_contributions_complete', False))}",
-                f"Relay evaluation complete: {bool(getattr(scenario, 'relay_evaluation_completed', False))}",
+                f"SCENARIO {index}: {_result_field(scenario, 'scenario_id', 'unknown')}",
+                f"Fault: {fault_type} at Bus {_result_field(configuration, 'fault_bus_id', 'unknown')}",
+                f"Impedance: {_result_field(configuration, 'fault_impedance', None)!s} Ω",
+                f"Short-circuit status: {_result_field(_result_field(short_circuit, 'status', 'unknown'), 'value', _result_field(short_circuit, 'status', 'unknown'))}",
+                f"Measurement complete: {bool(_result_field(scenario, 'measurement_contributions_complete', False))}",
+                f"Relay evaluation complete: {bool(_result_field(scenario, 'relay_evaluation_completed', False))}",
             ))
-            decisions = tuple(getattr(execution, "decisions", ()) or ())
+
+            samples = tuple(_result_field(scenario, "measurement_samples", ()) or ())
+            lines.append(f"Detached measurement samples retained: {len(samples)}")
+            for sample in samples:
+                provenance = _result_field(sample, "provenance", {})
+                lines.append(
+                    "  Sample "
+                    f"binding={_result_field(sample, 'binding_id', 'unknown')}; "
+                    f"element/input={_result_field(sample, 'protection_element_id', 'unknown')}/"
+                    f"{_result_field(sample, 'relay_input_id', 'unknown')}; "
+                    f"channel={_result_field(sample, 'channel_id', 'unknown')}; "
+                    f"instrument={_result_field(sample, 'instrument_id', 'unknown')}; "
+                    f"quantity={_result_field(sample, 'quantity_key', 'unknown')}; "
+                    f"phase/sequence={_result_field(sample, 'phase_or_sequence', 'unknown')}; "
+                    f"value={_result_field(sample, 'value', None)!s} "
+                    f"{_result_field(sample, 'unit', '')}; "
+                    f"reference basis={_result_field(sample, 'reference_basis_id', 'unknown')}"
+                )
+                lines.append(
+                    "    Sample provenance: "
+                    f"project={_result_field(provenance, 'project_id', 'unknown')}; "
+                    f"activation generation={_result_field(provenance, 'activation_generation', 'unknown')}; "
+                    f"topology revision={_result_field(provenance, 'topology_revision', 'unknown')}"
+                )
+
+            decisions = tuple(_result_field(execution, "decisions", ()) or ())
             lines.append(f"Relay decisions: {len(decisions)}")
             for decision in decisions:
                 lines.append(
-                    f"  {getattr(decision, 'element_id', 'unknown')} / Relay "
-                    f"{getattr(decision, 'relay_id', 'unknown')}: "
-                    f"pickup={bool(getattr(decision, 'pickup', False))}; "
-                    f"operate={bool(getattr(decision, 'operate', False))}; "
-                    f"trip request={bool(getattr(decision, 'trip_request', False))}; "
-                    f"blocked={bool(getattr(decision, 'blocked', False))}; "
-                    f"valid={bool(getattr(decision, 'valid', False))}; "
-                    f"operating time={getattr(decision, 'operating_time', None)!s} s"
+                    f"  {_result_field(decision, 'element_id', 'unknown')} / Relay "
+                    f"{_result_field(decision, 'relay_id', 'unknown')}: "
+                    f"pickup={bool(_result_field(decision, 'pickup', False))}; "
+                    f"operate={bool(_result_field(decision, 'operate', False))}; "
+                    f"trip request={bool(_result_field(decision, 'trip_request', False))}; "
+                    f"blocked={bool(_result_field(decision, 'blocked', False))}; "
+                    f"valid={bool(_result_field(decision, 'valid', False))}; "
+                    f"operating time={_result_field(decision, 'operating_time', None)!s} s"
                 )
-                metadata = getattr(decision, "metadata", {})
-                if isinstance(metadata, dict) or hasattr(metadata, "items"):
-                    for metadata_key, metadata_value in metadata.items():
-                        key = str(metadata_key).strip().lower()
-                        if key in {
-                            "scenario_id", "binding_id", "channel_id", "instrument_id",
-                            "relay_input_id", "measurement_type", "phase_or_sequence",
-                            "quantity_key", "unit", "reference_basis_id", "source_value",
-                            "engineering_value", "value", "provenance",
-                            "validated_measurement_snapshots_by_element",
-                        }:
-                            lines.append(f"    {metadata_key}: {metadata_value!s}")
-            coordination = getattr(scenario, "coordination_report", None)
-            for grade in tuple(getattr(coordination, "grades", ()) or ()):
+                metadata = _result_field(decision, "metadata", {})
+                evidence = _result_field(metadata, "scenario_input_evidence", {})
+                if isinstance(evidence, Mapping) and evidence:
+                    lines.append(
+                        "    Validated input snapshots presented to relay "
+                        "(not proof of causal reads):"
+                    )
+                    for input_id, item in evidence.items():
+                        lines.append(
+                            f"      {input_id}: kind={_result_field(item, 'input_kind', 'unknown')}; "
+                            f"bindings={_result_field(item, 'binding_ids', ())}; "
+                            f"channels={_result_field(item, 'channel_ids', ())}; "
+                            f"instruments={_result_field(item, 'instrument_ids', ())}; "
+                            f"quantities={_result_field(item, 'quantity_keys', ())}; "
+                            f"phases={_result_field(item, 'phase_or_sequences', ())}"
+                        )
+                        lines.append(
+                            f"        sample values={_result_field(item, 'sample_values', ())} "
+                            f"{_result_field(item, 'sample_units', ())}; "
+                            f"presented value={_result_field(item, 'presented_value', None)!s} "
+                            f"{_result_field(item, 'presented_value_unit', '')}; "
+                            f"reference basis={_result_field(item, 'presented_reference_basis_id', None)}"
+                        )
+                        lines.append(
+                            f"        project={_result_field(item, 'project_id', 'unknown')}; "
+                            f"activation generation={_result_field(item, 'activation_generation', 'unknown')}; "
+                            f"topology revision={_result_field(item, 'topology_revision', 'unknown')}"
+                        )
+
+            coordination = _result_field(scenario, "coordination_report")
+            for grade in tuple(_result_field(coordination, "grades", ()) or ()):
                 lines.append(
-                    f"  Coordination {getattr(grade, 'downstream_function_id', 'unknown')} → "
-                    f"{getattr(grade, 'upstream_function_id', 'unknown')}: "
-                    f"{getattr(grade, 'status', 'unknown')}; available CTI="
-                    f"{getattr(grade, 'available_cti_s', None)!s} s; required CTI="
-                    f"{getattr(grade, 'required_cti_s', None)!s} s"
+                    f"  Coordination {_result_field(grade, 'downstream_function_id', 'unknown')} → "
+                    f"{_result_field(grade, 'upstream_function_id', 'unknown')}: "
+                    f"{_result_field(grade, 'status', 'unknown')}; available CTI="
+                    f"{_result_field(grade, 'available_cti_s', None)!s} s; required CTI="
+                    f"{_result_field(grade, 'required_cti_s', None)!s} s"
                 )
-            lines.extend(f"  Diagnostic: {item}" for item in tuple(getattr(scenario, "diagnostics", ()) or ()))
+            lines.extend(
+                f"  Diagnostic: {item}"
+                for item in tuple(_result_field(scenario, "diagnostics", ()) or ())
+            )
+
         self.set_result_details(
             "Archived Protection Study — Scenario Results" if historical
             else "Protection Study — Scenario Results",

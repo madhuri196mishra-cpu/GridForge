@@ -20712,3 +20712,34 @@ Branch: feature/workbench-control-study-reconciliation-1696-20261215
   GUI checks were run, per instruction.
 - Functional acceptance and final upstream integration remain pending.
 ======================================================================
+
+======================================================================
+GridForge V2 — Protection Study detached measurement evidence retention
+Date: 2026-12-15
+Target: Engineering Workbench / PR #1696 Studies and Protection
+
+- ProtectionFaultScenarioResult retains the immutable detached
+  ProtectionScenarioMeasurementSample collection used by each fault scenario.
+  The result validates sample type, scenario identity and unique binding IDs.
+- Application scenario evaluation enriches each immutable ProtectionDecision
+  with evidence for the validated snapshots presented to each relay input:
+  direct/derived input kind, source binding IDs, channels, instruments,
+  quantities, phase/sequence, sample values and units, presented engineering
+  value, reference basis and project/activation/topology provenance.
+- Decision enrichment uses dataclasses.replace and detached immutable
+  mappings. Core relay behavior and runtime state are not mutated.
+- Detailed Results renders detached samples and per-decision validated input
+  evidence for live objects and archived generic dataclass mappings. Historical
+  display reads the published archive payload; it never reconstructs old
+  values from current live MeasurementChannels.
+- Evidence is explicitly labelled as validated snapshots presented to the
+  relay, not proof that relay code causally read every listed input.
+- Existing archive dataclass/mapping encoding is retained; no schema bump or
+  arbitrary class reconstruction is introduced.
+
+Verification boundary:
+- Source changes committed to the current Madhuri workbench reconciliation
+  branch; fetch-back inspection only.
+- No tests, CI, imports, runtime or GUI experiments were run.
+- Integration into Subhendu PR #1696 remains a separate contribution step.
+======================================================================
