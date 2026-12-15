@@ -20272,3 +20272,24 @@ Verification boundary: source updates and GitHub fetch-back only. No tests,
 imports, CI/workflows, application startup, Qt runtime, save/reopen execution
 or GUI acceptance checks were run, per current instruction.
 ======================================================================
+
+======================================================================
+GridForge V2 — Protection Study snapshot and scenario provenance consistency
+Date: 2026-12-15
+Target: SubhenduMishra29/GridForge PR #1696
+Branch: contribute/protection-study-1696-reconciled-20261215
+
+- Application.build_protection_study_configuration now captures the active
+  project, activation generation, Protection configuration aggregate and
+  source revision while holding Application._execution_lock. The existing
+  post-capture identity/revision checks remain in place.
+- ProtectionScenarioMeasurementSample rejects a conflicting provenance
+  scenario_id and always stores the canonical typed scenario_id in immutable
+  detached provenance, preserving correlation through projections and exports.
+- The rest of the Protection Study authoring, persistence, controller, panel
+  and projection implementation is already present in the latest #1696 source;
+  this contribution intentionally limits itself to these two missing contracts.
+
+Verification boundary: source edits and GitHub fetch-back only. No tests,
+imports, CI, runtime or GUI experiments were run.
+======================================================================
