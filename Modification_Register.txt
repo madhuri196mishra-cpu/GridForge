@@ -15848,3 +15848,35 @@ Verification boundary:
 - Source fetched back for content verification only.
 - No tests, imports, CI, Qt runtime, application startup or GUI interaction.
 ======================================================================
+
+======================================================================
+
+GridForge V2 — Application-owned Protection Study authoring snapshot
+Date: 2026-12-15
+Issue: Studies / Protection authoring integration (follow-up to #1711)
+
+Correction:
+- Added an Application read boundary that returns a detached serialized
+  Protection configuration snapshot together with project activation,
+  configuration revision, source revision and trusted MeasurementChannel
+  timestamp domain.
+- Rejects inactive/cross-project projects, missing configuration or clock
+  domain, and stale/uncomposed Protection runtime composition.
+- Does not expose the live ProtectionProjectConfiguration or
+  ProtectionRuntime to UI/controller consumers.
+- Does not invent an evaluation timestamp; Study authoring must supply an
+  explicit timestamp in the trusted domain.
+
+Remaining:
+- Connect the controller's typed ProtectionStudyConfiguration creation
+  path and the Study Cases authoring surface.
+- Support detached fault-scenario and coordination-pair authoring through
+  the existing ProtectionStudyConfiguration contract.
+- Keep Protection Studies non-operating; no trip dispatch or breaker
+  mutation is permitted.
+- Do not include Protection Study in the initial #1711 authoring choices
+  until its complete authoring and execution path is connected.
+
+Verification: source fetch-back only. No tests, imports, CI, runtime or GUI
+checks were run. This is not Study Workbench or Protection commissioning
+acceptance.
