@@ -251,7 +251,7 @@ class StudyCaseController:
                         str(getattr(item, "object_id", "")).strip()
                         for item in getattr(network_snapshot, "elements", ())
                         if str(getattr(item, "object_id", "")).strip()
-                        and bool(getattr(item, "in_service", True))
+                        and bool(getattr(item, "attributes", {}).get("in_service", True))
                     }
                     unknown = tuple(item for item in elements if item not in available_ids)
                     if unknown:
