@@ -26,7 +26,10 @@ from core.analysis.short_circuit_configuration import ShortCircuitStudyConfigura
 from core.analysis.short_circuit_preparation import ShortCircuitPreparation
 from core.solver.short_circuit.result import ContributionStatus, ShortCircuitResult, ShortCircuitStatus
 from core.application.services.ct_measurement_association_service import CTMeasurementAssociationService
-from core.measurement.protection_scenario_measurement import ProtectionScenarioMeasurementAdapter
+from core.measurement.protection_scenario_measurement import (
+    ProtectionScenarioMeasurementAdapter,
+    ProtectionScenarioMeasurementSample,
+)
 
 from core.application.protection_execution import ProtectionExecutionResult
 from core.application.revision import ProjectRevision
@@ -245,6 +248,7 @@ class ProtectionFaultScenarioResult:
     coordination_diagnostics: tuple[str, ...] = ()
     transient_coordination_report: TransientCoordinationReport | None = None
     transient_coordination_diagnostics: tuple[str, ...] = ()
+    measurement_samples: tuple[ProtectionScenarioMeasurementSample, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.scenario_id, str) or not self.scenario_id.strip():
@@ -266,6 +270,14 @@ class ProtectionFaultScenarioResult:
             raise TypeError("transient_coordination_report must be TransientCoordinationReport or None.")
         transient_diagnostics = tuple(str(item) for item in self.transient_coordination_diagnostics)
         object.__setattr__(self, "transient_coordination_diagnostics", transient_diagnostics)
+        measurement_samples = tuple(self.measurement_samples)
+        if any(not isinstance(item, ProtectionScenarioMeasurementSample) for item in measurement_samples):
+            raise TypeError("measurement_samples must contain ProtectionScenarioMeasurementSample values.")
+        if any(item.scenario_id != self.scenario_id for item in measurement_samples):
+            raise ValueError("Every detached measurement sample must match its Protection fault scenario.")
+        if len({item.binding_id for item in measurement_samples}) != len(measurement_samples):
+            raise ValueError("Protection fault scenario measurement samples must have unique binding identities.")
+        object.__setattr__(self, "measurement_samples", measurement_samples)
         if self.short_circuit_result.fault_type is not self.configuration.fault_type:
             raise ValueError("Short-circuit result fault type does not match its scenario configuration.")
         if str(self.short_circuit_result.fault_bus_id) != self.configuration.fault_bus_id:
@@ -954,6 +966,7 @@ class ProtectionStudyHandler:
                 coordination_diagnostics=tuple(coordination_diagnostics),
                 transient_coordination_report=transient_report,
                 transient_coordination_diagnostics=tuple(transient_diagnostics),
+                measurement_samples=tuple(scenario_samples),
             ))
             if cancellation.cancelled:
                 return None
