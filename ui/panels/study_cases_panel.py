@@ -47,6 +47,12 @@ class StudyCasesPanelWidget(QWidget):
         self._study_type.addItem("Short-Circuit", "short_circuit")
         self._study_type.addItem("Transient Stability", "transient_stability")
         self._study_type.addItem("Contingency (N-k)", "contingency")
+        self._study_type.addItem("Protection Study", "protection")
+        self._protection_evaluation_time = QLineEdit("0.0", self)
+        self._protection_evaluation_step = QLineEdit(self)
+        self._protection_evaluation_step.setPlaceholderText("Optional evaluation step (s)")
+        self._protection_scenario_id = QLineEdit(self)
+        self._protection_scenario_id.setPlaceholderText("Optional fault scenario ID; blank uses configured live snapshot")
         self._slack_bus = QComboBox(self)
         self._fault_bus = QComboBox(self)
         self._pv_buses = QLineEdit(self)
@@ -138,6 +144,9 @@ class StudyCasesPanelWidget(QWidget):
         form.addRow("Transient end time (s)", self._end_time)
         form.addRow("Transient step (s)", self._dt)
         form.addRow("Transient event scenario (JSON)", self._transient_events)
+        form.addRow("Protection evaluation time (s)", self._protection_evaluation_time)
+        form.addRow("Protection evaluation step (s)", self._protection_evaluation_step)
+        form.addRow("Protection fault scenario ID", self._protection_scenario_id)
         form.addRow("Contingency order", self._contingency_type)
         form.addRow("Outage element IDs", self._contingency_elements)
         form.addRow("Eligible equipment types", self._contingency_element_types)
@@ -399,7 +408,7 @@ class StudyCasesPanelWidget(QWidget):
     def set_result_selection_handler(self, handler: Callable[[UUID | None], object] | None) -> None:
         self._result_selection_handler = handler
         if handler is not None:
-            handler(self.selected_case_id())
+            self._apply_selected_result(handler(self.selected_case_id()))
 
     def set_archive_search_handler(
         self, handler: Callable[[str], object] | None
@@ -991,6 +1000,61 @@ class StudyCasesPanelWidget(QWidget):
         values = tuple(str(line) for line in lines)
         self._result_list.addItems(values if values else ("No numerical result payload is available.",))
 
+    def _apply_selected_result(self, selected_result: object) -> None:
+        """Format Protection Study results from the canonical Application read model."""
+        if selected_result is None or getattr(selected_result, "study_type", None) != "protection":
+            return
+        value = getattr(selected_result, "value", None)
+        if value is None:
+            self.set_result_details(
+                "Protection Study Result",
+                (f"Status: {getattr(selected_result, 'status', 'unknown')}",
+                 str(getattr(selected_result, "message", "") or "No published Protection result is available.")),
+            )
+            return
+        scenarios = tuple(getattr(value, "fault_scenarios", ()) or ())
+        lines = [
+            f"Study: {getattr(selected_result, 'study_id', 'unknown')}",
+            f"Project: {getattr(selected_result, 'project_id', 'unknown')}",
+            f"Overall status: {getattr(value, 'status', getattr(selected_result, 'status', 'unknown'))}",
+            f"Fault scenarios: {len(scenarios)}",
+        ]
+        for index, scenario in enumerate(scenarios, start=1):
+            configuration = getattr(scenario, "configuration", None)
+            short_circuit = getattr(scenario, "short_circuit_result", None)
+            execution = getattr(scenario, "execution", None)
+            fault_type = getattr(configuration, "fault_type", "unknown")
+            fault_type = getattr(fault_type, "value", fault_type)
+            lines.extend((
+                "",
+                f"SCENARIO {index}: {getattr(scenario, 'scenario_id', 'unknown')}",
+                f"Fault: {fault_type} at Bus {getattr(configuration, 'fault_bus_id', 'unknown')}",
+                f"Impedance: {getattr(configuration, 'fault_impedance', None)!s} Ω",
+                f"Short-circuit status: {getattr(getattr(short_circuit, 'status', 'unknown'), 'value', getattr(short_circuit, 'status', 'unknown'))}",
+                f"Measurement complete: {bool(getattr(scenario, 'measurement_contributions_complete', False))}",
+                f"Relay evaluation complete: {bool(getattr(scenario, 'relay_evaluation_completed', False))}",
+            ))
+            decisions = tuple(getattr(execution, "decisions", ()) or ())
+            lines.append(f"Relay decisions: {len(decisions)}")
+            for decision in decisions:
+                lines.append(
+                    f"  {getattr(decision, 'element_id', 'unknown')} / Relay "
+                    f"{getattr(decision, 'relay_id', 'unknown')}: "
+                    f"{getattr(decision, 'operation', getattr(decision, 'status', 'recorded'))}; "
+                    f"actionable={bool(getattr(decision, 'actionable', False))}"
+                )
+            coordination = getattr(scenario, "coordination_report", None)
+            for grade in tuple(getattr(coordination, "grades", ()) or ()):
+                lines.append(
+                    f"  Coordination {getattr(grade, 'downstream_function_id', 'unknown')} → "
+                    f"{getattr(grade, 'upstream_function_id', 'unknown')}: "
+                    f"{getattr(grade, 'status', 'unknown')}; available CTI="
+                    f"{getattr(grade, 'available_cti_s', None)!s} s; required CTI="
+                    f"{getattr(grade, 'required_cti_s', None)!s} s"
+                )
+            lines.extend(f"  Diagnostic: {item}" for item in tuple(getattr(scenario, "diagnostics", ()) or ()))
+        self.set_result_details("Protection Study — Scenario Results", lines)
+
     def select_case(self, study_id: UUID) -> None:
         index = next((i for i, row in enumerate(self._case_rows)
                       if getattr(row, "study_id", None) == study_id), -1)
@@ -1016,7 +1080,7 @@ class StudyCasesPanelWidget(QWidget):
         if self._selection_changed_handler is not None:
             self._selection_changed_handler(self.selected_case())
         if self._result_selection_handler is not None:
-            self._result_selection_handler(self.selected_case_id())
+            self._apply_selected_result(self._result_selection_handler(self.selected_case_id()))
 
     def _update_draft_run_enabled(self) -> None:
         row = self.selected_case()
@@ -1066,10 +1130,14 @@ class StudyCasesPanelWidget(QWidget):
             self._thermal_limit.text(),
             self._contingency_element_types.text(),
             self._transient_events.toPlainText(),
+            self._protection_evaluation_time.text(),
+            self._protection_evaluation_step.text(),
+            self._protection_scenario_id.text(),
         )
         if created is not None:
             self._case_name.clear()
             self._pv_buses.clear()
+            self._protection_scenario_id.clear()
 
     def _start_run(
         self,
