@@ -19969,3 +19969,44 @@ Corrections:
 - Protection Inspector UI projection reconciliation follows as a separate change.
 
 Verification boundary: source fetch-back only; no tests, imports, CI, startup or GUI checks run per current instruction.
+
+======================================================================
+GridForge V2 — Protection Study authoring integrated with Engineering Workbench
+Date: 2026-12-15
+Target: SubhenduMishra29/GridForge PR #1696
+Branch: integration/protection-study-1696-r2
+
+Implementation:
+- Added an Application-owned ProtectionStudyConfiguration snapshot factory.
+  It captures the active project Protection aggregate and rejects project,
+  activation-generation, configuration-identity, or source-revision changes
+  during capture.
+- Added a StudyCaseController authoring boundary that registers a non-operating
+  Protection Study Case through Application.create_study_case and the existing
+  StudyService. Fault scenarios use typed ProtectionFaultScenario and
+  ShortCircuitStudyConfiguration contracts; duplicate IDs and unknown active
+  project Bus identities are rejected.
+- Added Protection Study type, evaluation time/step and optional explicit
+  fault-scenario authoring fields to the existing Studies panel. Existing
+  Power Flow, Short-Circuit, Transient Stability and Contingency inputs remain
+  on their current paths.
+- Added a Protection-specific result projection from the Application
+  StudyResultReadModel into scenario-grouped result presentation, including
+  short-circuit status, measurement completeness, relay decisions,
+  coordination grades/CTI and scenario diagnostics.
+- No breaker trip, live Protection setting mutation, or operational
+  dispatch path was added. Protection decisions remain Study results only.
+
+Integration notes:
+- Based on the then-current #1696 head 1d2eaded9cfa78183b2557d8fbebbc7a2c8c2387;
+  later head movement must be reconciled before merge.
+- Existing Application Protection function and measurement-binding read models
+  were reused; no duplicate catalog authority was added.
+- The original PR #1741 remains open as preserved source history. This branch
+  is the isolated #1696-baseline reconciliation candidate.
+
+Verification:
+- Source edits and GitHub fetch-back inspection only.
+- No tests, imports, CI, runtime, GUI, solver execution or numerical study
+  execution performed, per instruction.
+- PR remains draft pending source review and integration reconciliation.
