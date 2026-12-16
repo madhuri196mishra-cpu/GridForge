@@ -473,8 +473,8 @@ class ProtectionStudyResult:
     measurement_snapshot_evaluated: bool = True
     dependency_fingerprints: Mapping[str, str] = field(default_factory=dict)
     dependency_snapshot_status: str = "unavailable"
-    dependency_diagnostics: tuple[str, ...] = ()
     evaluation_scope: str = "NON_OPERATING_STUDY"
+    dependency_diagnostics: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.study_id, UUID):
