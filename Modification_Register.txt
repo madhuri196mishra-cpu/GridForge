@@ -1,3 +1,58 @@
+GridForge V2 — Derived Protection relay-input evidence provenance
+Date: 2026-12-16
+Branch: work/1696-protection-input-evidence-reconciled-20261215
+
+Correction:
+- Application relay-input evidence now records the number of validated source
+  samples and source bindings for each presented relay input.
+- The evidence record now includes the presented snapshot's own provenance,
+  separately from the provenance of its underlying CT/PT/CVT samples.
+- This is especially important for derived residual-current inputs: CBCT direct
+  residual samples and three-phase CT sums retain source mode, measurement
+  point, reference basis, source binding identities and the derived snapshot
+  provenance alongside their contributing sample records.
+- Existing source validation remains authoritative: CBCT must declare the
+  configured CBCT mode and RESIDUAL sample phase; three-phase sums require
+  three distinct in-service CTs monitoring the same canonical terminal.
+- Reports projection recursively displays the added mapping fields for both
+  live dataclass results and detached archive mappings.
+
+Verification:
+- Source updated and fetched back; no tests, imports, CI, GUI or numerical
+  execution performed.
+- Archived export preservation is supported by the generic dataclass/mapping
+  serializer, but end-to-end export acceptance remains pending.
+- No PR closed and no authoritative repository branch changed.
+
+======================================================================
+
+GridForge V2 — Protection archived-evidence projection continuity
+Date: 2026-12-16
+Branch: work/1696-protection-input-evidence-reconciled-20261215
+
+Correction:
+- The archive decoder intentionally restores non-solver dataclasses as detached
+  {$dataclass, fields} mappings. The Protection result formatter previously
+  used attribute-only access, so archived Protection result/scenario fields
+  were displayed as unknown or omitted even though the archive retained them.
+- Added a read-only field accessor supporting live dataclasses and detached
+  archive mappings.
+- Protection Reports details now include each scenario's immutable calculated
+  CT/PT/CVT measurement sample records, including binding/channel/instrument,
+  quantity, phase/sequence, value, unit, reference basis and provenance.
+- Scenario relay decisions remain rendered with their validated input evidence
+  metadata. Coordination reports and their diagnostics remain visible.
+- Explicitly label the samples as calculated scenario evidence; do not describe
+  them as live telemetry or causal reads by relay implementation.
+
+Verification:
+- Source update and fetch-back required; no tests, imports, CI, Qt runtime,
+  GUI acceptance or numerical execution performed.
+- Archive-to-Reports runtime acceptance remains pending.
+- No issue or PR closed.
+
+======================================================================
+
 GridForge V2 — Terminal mutation rollback registration
 
 - ElectricalConnectionService now registers the terminal endpoint inverse
