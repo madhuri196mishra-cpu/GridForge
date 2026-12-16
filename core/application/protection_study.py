@@ -473,6 +473,7 @@ class ProtectionStudyResult:
     measurement_snapshot_evaluated: bool = True
     dependency_fingerprints: Mapping[str, str] = field(default_factory=dict)
     dependency_snapshot_status: str = "unavailable"
+    dependency_diagnostics: tuple[str, ...] = ()
     evaluation_scope: str = "NON_OPERATING_STUDY"
 
     def __post_init__(self) -> None:
@@ -504,6 +505,10 @@ class ProtectionStudyResult:
         object.__setattr__(self, "dependency_fingerprints", MappingProxyType(fingerprints))
         if self.dependency_snapshot_status not in {"complete", "incomplete", "unavailable"}:
             raise ValueError("dependency_snapshot_status must be complete, incomplete or unavailable.")
+        dependency_diagnostics = tuple(str(item).strip() for item in self.dependency_diagnostics)
+        if any(not item for item in dependency_diagnostics):
+            raise ValueError("dependency_diagnostics entries must be non-empty strings.")
+        object.__setattr__(self, "dependency_diagnostics", dependency_diagnostics)
         if self.evaluation_scope != "NON_OPERATING_STUDY":
             raise ValueError("Protection Study dependency evidence must remain explicitly non-operating.")
         scenarios = tuple(self.fault_scenarios)
@@ -552,7 +557,12 @@ class ProtectionStudyResult:
             for scenario in self.fault_scenarios
             for message in (*scenario.diagnostics, *scenario.execution.diagnostics)
         )
-        return self.execution.diagnostics + element_diagnostics + scenario_diagnostics
+        return (
+            self.execution.diagnostics
+            + element_diagnostics
+            + scenario_diagnostics
+            + tuple(f"dependency: {item}" for item in self.dependency_diagnostics)
+        )
 
     @property
     def status(self) -> str:
@@ -645,6 +655,14 @@ class ProtectionStudyHandler:
             for element_id, descriptor in dependency_registry.descriptors.items()
         }
         dependency_snapshot_status = "complete" if dependency_registry.complete else "incomplete"
+        dependency_diagnostics = tuple(
+            [f"registry: {item}" for item in dependency_registry.diagnostics]
+            + [
+                f"element={element_id!r}: {message}"
+                for element_id, descriptor in sorted(dependency_registry.descriptors.items())
+                for message in descriptor.diagnostics
+            ]
+        )
 
         fault_scenario_results: list[ProtectionFaultScenarioResult] = []
         detached_network = execution_context.project_snapshot.network
@@ -1065,6 +1083,7 @@ class ProtectionStudyHandler:
             measurement_snapshot_evaluated=measurement_snapshot_evaluated,
             dependency_fingerprints=dependency_fingerprints,
             dependency_snapshot_status=dependency_snapshot_status,
+            dependency_diagnostics=dependency_diagnostics,
             evaluation_scope="NON_OPERATING_STUDY",
         )
 
