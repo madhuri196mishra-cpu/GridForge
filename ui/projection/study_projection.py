@@ -231,6 +231,10 @@ def _protection_result_lines(value: Any) -> tuple[str, ...]:
         # records; do not label calculated scenario values as live telemetry.
         samples = tuple(_result_record_field(scenario, "measurement_samples", ()) or ())
         lines.append(f"{prefix}.calculated_measurement_samples: {len(samples)}")
+        if not samples:
+            lines.append(
+                f"{prefix}.measurement_evidence_status: no calculated scenario samples recorded"
+            )
         for sample_index, sample in enumerate(samples):
             lines.extend(_flatten_result_value(
                 sample,
@@ -244,6 +248,10 @@ def _protection_result_lines(value: Any) -> tuple[str, ...]:
             _result_record_field(scenario_execution, "decisions", ()) or ()
         )
         lines.append(f"{prefix}.relay_decisions: {len(scenario_decisions)}")
+        if not scenario_decisions:
+            lines.append(
+                f"{prefix}.relay_evidence_status: no relay decisions recorded for this scenario"
+            )
         for decision_index, decision in enumerate(scenario_decisions):
             lines.extend(_flatten_result_value(
                 decision,
