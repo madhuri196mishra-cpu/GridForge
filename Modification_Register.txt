@@ -20715,3 +20715,30 @@ were run, per current instruction.
 [2026-12-16] Reports-to-host export identity handoff — `ui/workspace/engineering_workspace_tabs.py` and `ui/control/control_surface_host.py`: the canonical Reports callback now passes its active-page execution identity tuple into `ControlSurfaceHost.export_selected_study_comparison()`. The host consumes that supplied tuple instead of rereading a potentially different/stale selection, validates each live/archive identity, and resolves one-record exports or two-record comparisons through the existing Application/runtime path. Empty selections are rejected at the Reports boundary; the host no longer falls back to an unrelated current result. Export file serialization and atomic destination handling remain host/Application-owned. Static GitHub fetch-back only; no tests, runtime, GUI or CI checks were run, per instruction.
 
 [2026-12-16] Study Results export cardinality guard — `ui/workspace/engineering_workspace_tabs.py`: the Study Results page's “Export Selected Result” control is enabled only for exactly one selected live execution, and its request path rejects zero or multiple identities. Transient Runs and Execution Archive retain their one-record export / two-record comparison behaviour. This prevents a multi-selected live Results list from accidentally dispatching a comparison through a single-result action. Static GitHub fetch-back only; no tests, runtime, GUI or CI checks were run, per instruction.
+
+
+======================================================================
+GridForge V2 — Preserve Protection dependency diagnostics in Study Results
+Date: 2026-12-16
+Base: SubhenduMishra29/GridForge PR #1696 head a4b876461ed0b4e3dadf0b0ae13258b8a5be8d38
+Branch: fix/protection-study-dependency-diagnostics
+
+- ProtectionStudyResult now retains the dependency registry's global capture
+  diagnostics and each element descriptor's completeness diagnostics.
+- The immutable result diagnostics property includes those dependency reasons,
+  so the existing Study Results projection can display them alongside the
+  incomplete dependency snapshot status and fingerprints.
+- The field defaults to an empty tuple for compatibility with older archived
+  dataclass records; the existing generic archive encoder/decoder preserves
+  dataclass fields without importing arbitrary archive classes.
+- No change to dependency fingerprinting, Study numerical evaluation,
+  non-operating scope, relay decisions, or trip/dispatch behavior.
+
+Changed files:
+- core/application/protection_study.py
+- Modification_Register.txt
+
+Verification boundary: source edits and GitHub fetch-back/static inspection
+only. No tests, imports, CI/workflows, application startup, runtime or GUI
+checks were run.
+======================================================================
