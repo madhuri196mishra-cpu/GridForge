@@ -3680,11 +3680,19 @@ class Application:
                         sample.value for sample in source_samples
                     ),
                     "sample_units": sample_units,
+                    "source_sample_count": len(source_samples),
+                    "source_binding_count": len(binding_ids),
                     "sample_provenance": tuple(
                         MappingProxyType(dict(sample.provenance))
                         for sample in source_samples
                     ),
+                    # Derived residual-current inputs (including CBCT and
+                    # three-phase sums) retain their own derivation provenance
+                    # alongside the individual CT source sample records.
                     "presented_value": snapshot.get("value"),
+                    "presented_provenance": MappingProxyType(
+                        dict(snapshot.get("provenance", {}) or {})
+                    ),
                     "presented_value_unit": presented_unit,
                     "presented_reference_basis_id": snapshot.get(
                         "reference_basis_id"
