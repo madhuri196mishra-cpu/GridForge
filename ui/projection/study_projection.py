@@ -197,6 +197,13 @@ def _protection_result_lines(value: Any) -> tuple[str, ...]:
         ))
 
     diagnostics = tuple(_result_record_field(value, "diagnostics", ()) or ())
+    if not diagnostics:
+        # Archived generic dataclass records retain fields, not computed
+        # properties; surface dependency reasons from the persisted field.
+        diagnostics = tuple(
+            f"dependency: {item}"
+            for item in (_result_record_field(value, "dependency_diagnostics", ()) or ())
+        )
     lines.append(f"Protection diagnostics: {len(diagnostics)}")
     lines.extend(f"protection.diagnostic: {item}" for item in diagnostics[:40])
 
