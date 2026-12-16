@@ -1,3 +1,29 @@
+GridForge V2 — Explicit absent Protection scenario evidence status
+Date: 2026-12-16
+Branch: work/1696-protection-input-evidence-reconciled-20261215
+
+Correction:
+- Study Reports now explicitly state when a fault scenario contains no
+  calculated measurement samples.
+- Study Reports now explicitly state when a fault scenario contains no relay
+  decisions.
+- These are absence indicators only; the projection does not infer a cause,
+  mark the scenario invalid, or manufacture diagnostics. Existing Application
+  validation diagnostics remain the authority for missing, mismatched or
+  invalid evidence.
+- Live and archive rendering share the same field accessor and presentation
+  path.
+
+Verification:
+- Source updated and fetched back; no tests, imports, CI, GUI or numerical
+  execution performed.
+- Archive JSON/CSV serialization path inspected: nested Mapping values and
+  dataclass fields are recursively serialized, and CSV recursively flattens
+  nested result mappings. No serializer change was required by this source
+  audit; end-to-end export acceptance remains pending.
+
+======================================================================
+
 GridForge V2 — Derived Protection relay-input evidence provenance
 Date: 2026-12-16
 Branch: work/1696-protection-input-evidence-reconciled-20261215
