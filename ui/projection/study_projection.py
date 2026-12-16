@@ -159,117 +159,127 @@ def _flatten_result_value(
     return [f"{prefix}: {value!r}"]
 
 
+def _result_record_field(value: Any, name: str, default: Any = None) -> Any:
+    """Read live dataclass fields and detached archive dataclass mappings uniformly."""
+    if isinstance(value, Mapping):
+        archived_fields = value.get("fields")
+        if isinstance(archived_fields, Mapping):
+            return archived_fields.get(name, default)
+        return value.get(name, default)
+    return getattr(value, name, default)
+
+
 def _protection_result_lines(value: Any) -> tuple[str, ...]:
-    """Expose protection coordination, transient grades and diagnostics explicitly."""
+    """Present live and archived Protection evidence without reinterpreting samples."""
     lines = ["Protection engineering detail:"]
-    engineering_status = getattr(value, "status", None)
+    engineering_status = _result_record_field(value, "status")
     if engineering_status is not None:
         lines.append(f"Protection evaluation status: {engineering_status}")
-    evaluation_scope = getattr(value, "evaluation_scope", None)
+    evaluation_scope = _result_record_field(value, "evaluation_scope")
     if evaluation_scope is not None:
         lines.append(f"Protection evaluation scope: {evaluation_scope} (non-operating; no trip dispatch)")
-    dependency_status = getattr(value, "dependency_snapshot_status", None)
-    if dependency_status is not None:
-        lines.append(f"Protection dependency snapshot status: {dependency_status}")
-    dependency_fingerprints = getattr(value, "dependency_fingerprints", {}) or {}
-    if dependency_fingerprints:
+    dependency_status = _result_record_field(value, "dependency_snapshot_status")
+    lines.append(f"Protection dependency snapshot status: {dependency_status or 'unavailable'}")
+    dependency_fingerprints = _result_record_field(value, "dependency_fingerprints", {}) or {}
+    if isinstance(dependency_fingerprints, Mapping) and dependency_fingerprints:
         lines.append(f"Protection dependency fingerprints: {len(dependency_fingerprints)}")
         for element_id, fingerprint in sorted(dependency_fingerprints.items()):
             lines.append(f"  {element_id}: {fingerprint}")
-    execution = getattr(value, "execution", None)
-    decisions = tuple(getattr(execution, "decisions", ()) or ())
+
+    execution = _result_record_field(value, "execution")
+    decisions = tuple(_result_record_field(execution, "decisions", ()) or ())
     lines.append(f"Measurement-snapshot decisions: {len(decisions)}")
     for index, decision in enumerate(decisions):
         lines.extend(_flatten_result_value(
             decision,
             prefix=f"protection.execution.decisions[{index}]",
-            max_depth=5,
-            budget=[24],
+            max_depth=6,
+            budget=[40],
         ))
-    diagnostics = tuple(getattr(value, "diagnostics", ()) or ())
+
+    diagnostics = tuple(_result_record_field(value, "diagnostics", ()) or ())
     lines.append(f"Protection diagnostics: {len(diagnostics)}")
     lines.extend(f"protection.diagnostic: {item}" for item in diagnostics[:40])
 
-    scenarios = tuple(getattr(value, "fault_scenarios", ()) or ())
+    scenarios = tuple(_result_record_field(value, "fault_scenarios", ()) or ())
     lines.append(f"Fault scenarios: {len(scenarios)}")
     for index, scenario in enumerate(scenarios):
         prefix = f"protection.fault_scenarios[{index}]"
-        lines.append(f"{prefix}.scenario_id: {getattr(scenario, 'scenario_id', 'unknown')}")
-        scenario_configuration = getattr(scenario, "configuration", None)
+        scenario_id = _result_record_field(scenario, "scenario_id", "unknown")
+        lines.append(f"{prefix}.scenario_id: {scenario_id}")
+        scenario_configuration = _result_record_field(scenario, "configuration")
         lines.append(
-            f"{prefix}.fault_bus_id: {getattr(scenario_configuration, 'fault_bus_id', 'unknown')}"
-        )
-        lines.append(
-            f"{prefix}.fault_type: {getattr(scenario_configuration, 'fault_type', 'unknown')}"
-        )
-        lines.append(f"{prefix}.short_circuit_status: {getattr(scenario, 'status', 'unknown')}")
-        lines.append(
-            f"{prefix}.measurement_contributions_complete: "
-            f"{getattr(scenario, 'measurement_contributions_complete', 'unknown')}"
+            f"{prefix}.fault_bus_id: "
+            f"{_result_record_field(scenario_configuration, 'fault_bus_id', 'unknown')}"
         )
         lines.append(
-            f"{prefix}.relay_evaluation_completed: "
-            f"{getattr(scenario, 'relay_evaluation_completed', 'unknown')}"
+            f"{prefix}.fault_type: "
+            f"{_result_record_field(scenario_configuration, 'fault_type', 'unknown')}"
         )
-        delta_loop_currents = tuple(
-            getattr(scenario, "transformer_delta_loop_currents", ()) or ()
+        short_circuit_result = _result_record_field(scenario, "short_circuit_result")
+        lines.append(
+            f"{prefix}.short_circuit_status: "
+            f"{_result_record_field(short_circuit_result, 'status', 'unknown')}"
         )
-        if delta_loop_currents:
-            lines.append(
-                f"{prefix}.internal_transformer_delta_loop_currents: "
-                "diagnostic only; not CT/CBCT measurements"
-            )
+        lines.append(
+            f"{prefix}.short_circuit_success: "
+            f"{_result_record_field(short_circuit_result, 'success', 'unknown')}"
+        )
+
+        # Samples are the immutable calculated CT/PT/CVT evidence. Keep every
+        # binding identity and provenance field visible for both live and archive
+        # records; do not label calculated scenario values as live telemetry.
+        samples = tuple(_result_record_field(scenario, "measurement_samples", ()) or ())
+        lines.append(f"{prefix}.calculated_measurement_samples: {len(samples)}")
+        for sample_index, sample in enumerate(samples):
             lines.extend(_flatten_result_value(
-                delta_loop_currents,
-                prefix=f"{prefix}.transformer_delta_loop_currents",
-                max_depth=4,
-                budget=[24],
+                sample,
+                prefix=f"{prefix}.measurement_samples[{sample_index}]",
+                max_depth=5,
+                budget=[32],
             ))
-        scenario_execution = getattr(scenario, "execution", None)
-        scenario_decisions = tuple(getattr(scenario_execution, "decisions", ()) or ())
+
+        scenario_execution = _result_record_field(scenario, "execution")
+        scenario_decisions = tuple(
+            _result_record_field(scenario_execution, "decisions", ()) or ()
+        )
         lines.append(f"{prefix}.relay_decisions: {len(scenario_decisions)}")
         for decision_index, decision in enumerate(scenario_decisions):
             lines.extend(_flatten_result_value(
                 decision,
                 prefix=f"{prefix}.relay_decisions[{decision_index}]",
-                max_depth=5,
-                budget=[32],
+                max_depth=6,
+                budget=[48],
             ))
-        scenario_diagnostics = tuple(getattr(scenario, "diagnostics", ()) or ())
-        scenario_diagnostics += tuple(getattr(scenario_execution, "diagnostics", ()) or ())
+
+        scenario_diagnostics = tuple(
+            _result_record_field(scenario, "diagnostics", ()) or ()
+        ) + tuple(_result_record_field(scenario_execution, "diagnostics", ()) or ())
         lines.append(f"{prefix}.diagnostics_count: {len(scenario_diagnostics)}")
         lines.extend(f"{prefix}.diagnostic: {item}" for item in scenario_diagnostics[:30])
 
-        coordination = getattr(scenario, "coordination_report", None)
-        if coordination is None:
-            lines.append(f"{prefix}.static_coordination: not produced")
-        else:
-            lines.append(f"{prefix}.static_coordination: report available")
-            lines.extend(_flatten_result_value(
-                coordination,
-                prefix=f"{prefix}.static_coordination",
-                max_depth=6,
-                budget=[100],
-            ))
+        for field_name, label in (
+            ("coordination_report", "static_coordination"),
+            ("transient_coordination_report", "transient_coordination"),
+        ):
+            report = _result_record_field(scenario, field_name)
+            if report is None:
+                lines.append(f"{prefix}.{label}: not produced")
+            else:
+                lines.append(f"{prefix}.{label}: report available")
+                lines.extend(_flatten_result_value(
+                    report,
+                    prefix=f"{prefix}.{label}",
+                    max_depth=6,
+                    budget=[100],
+                ))
+        for field_name, label in (
+            ("coordination_diagnostics", "coordination_diagnostic"),
+            ("transient_coordination_diagnostics", "transient_diagnostic"),
+        ):
+            report_diagnostics = tuple(_result_record_field(scenario, field_name, ()) or ())
+            lines.extend(f"{prefix}.{label}: {item}" for item in report_diagnostics[:30])
 
-        transient = getattr(scenario, "transient_coordination_report", None)
-        if transient is None:
-            lines.append(f"{prefix}.transient_coordination: not produced")
-        else:
-            lines.append(f"{prefix}.transient_coordination: report available")
-            lines.extend(_flatten_result_value(
-                transient,
-                prefix=f"{prefix}.transient_coordination",
-                max_depth=6,
-                budget=[100],
-            ))
-        transient_diagnostics = tuple(
-            getattr(scenario, "transient_coordination_diagnostics", ()) or ()
-        )
-        lines.extend(
-            f"{prefix}.transient_diagnostic: {item}"
-            for item in transient_diagnostics[:30]
-        )
     return tuple(lines)
 
 
