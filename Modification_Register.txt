@@ -20736,6 +20736,7 @@ Branch: fix/protection-study-dependency-diagnostics
 
 Changed files:
 - core/application/protection_study.py
+- ui/projection/study_projection.py
 - Modification_Register.txt
 
 Verification boundary: source edits and GitHub fetch-back/static inspection
