@@ -21224,3 +21224,9 @@ Verification boundary: GitHub source fetch-back and static content inspection on
 - Extended PhaseDomainConductorNetwork with require_unique_topology_conductor(reference, conductor_id=...). It resolves a stable physical conductor identity only at the exact canonical SLD topology endpoint; it does not infer phase, role, or cross-equipment mapping.
 - Added source-only regression coverage for successful exact endpoint/conductor resolution and fail-closed handling of unknown conductor IDs and wrong equipment endpoints.
 - Existing bundle-level Simple Wire schema and persisted endpoint identities remain unchanged. Tests not executed; no imports, CI/workflows, startup, runtime, GUI or numerical checks run.
+
+2026-12-17 — SLD committed Bus reconnect identity scoping
+- Reused the canonical BusItem.sld_node_kind -> CanvasHitTarget.node_kind="bus" presentation contract; no parallel hit marker or endpoint identity was introduced.
+- SelectTool reconnect routes an explicit committed Bus-body hit only through SnapSystem.snap_bus_attachment(bus_id=...). It validates the returned attachment belongs to the same Bus and fails closed for missing, ambiguous, mismatched or out-of-tolerance results; no global nearest-object fallback is allowed.
+- Added source regressions for exact Bus resolver dispatch, unresolved-attachment fail-closed behavior and mismatched Bus identity rejection.
+- Static source inspection only; tests/imports/CI/runtime/GUI and undo/redo/save-reopen acceptance were not run.
