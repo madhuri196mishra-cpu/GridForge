@@ -421,9 +421,11 @@ def test_integrity_verification_reports_symlinked_json_record_without_following_
     report = archive.verify(original.project_id, activation_generation=original.activation_generation)
 
     assert report.scanned_count == 2
-    assert report.valid_record_ids == (next(iter([archive.load_latest(
+    restored = archive.load_latest(
         original.project_id, original.activation_generation, original.study_id
-    )])).record_id,)
+    )
+    assert restored is not None
+    assert report.valid_record_ids == (restored.record_id,)
     assert report.status == "partial"
     assert any(
         name == alias.name and "symbolic link" in message
