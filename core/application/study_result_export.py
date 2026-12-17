@@ -112,6 +112,52 @@ class StudyResultExportService:
                 yield ("metadata", path or "metadata", json.dumps(value, ensure_ascii=False))
         yield from flatten_metadata(document.get("metadata", {}), "metadata")
         payload = document.get("result")
+        if isinstance(payload, dict) and isinstance(payload.get("fault_scenarios"), list):
+            # Protection scenarios are engineering cases in their own right.
+            # Preserve one outcome row even when a scenario produced no samples
+            # or relay decisions; emit evidence rows separately without rerunning
+            # the study or flattening away the scenario identity.
+            for scenario in payload["fault_scenarios"]:
+                if not isinstance(scenario, dict):
+                    continue
+                scenario_id = str(scenario.get("scenario_id", "unknown"))
+                short_circuit = scenario.get("short_circuit_result")
+                short_circuit = short_circuit if isinstance(short_circuit, dict) else {}
+                execution = scenario.get("execution")
+                execution = execution if isinstance(execution, dict) else {}
+                samples = scenario.get("measurement_samples")
+                samples = samples if isinstance(samples, list) else []
+                decisions = execution.get("decisions")
+                decisions = decisions if isinstance(decisions, list) else []
+                diagnostics = list(scenario.get("coordination_diagnostics") or [])
+                diagnostics.extend(scenario.get("transient_coordination_diagnostics") or [])
+                diagnostics.extend(scenario.get("diagnostics") or [])
+                diagnostics.extend(execution.get("diagnostics") or [])
+                configuration = scenario.get("configuration")
+                configuration = configuration if isinstance(configuration, dict) else {}
+                outcome = {
+                    "fault_bus_id": configuration.get("fault_bus_id"),
+                    "fault_type": configuration.get("fault_type"),
+                    "short_circuit_status": short_circuit.get("status"),
+                    "short_circuit_success": short_circuit.get("success"),
+                    "relay_evaluation_completed": scenario.get("relay_evaluation_completed"),
+                    "measurement_sample_count": len(samples),
+                    "relay_decision_count": len(decisions),
+                    "coordination_report_available": scenario.get("coordination_report") is not None,
+                    "transient_coordination_report_available": scenario.get("transient_coordination_report") is not None,
+                    "diagnostic_count": len(diagnostics),
+                }
+                yield ("protection_scenario", scenario_id, json.dumps(outcome, ensure_ascii=False))
+                for index, sample in enumerate(samples):
+                    identity = str(sample.get("binding_id", index)) if isinstance(sample, dict) else str(index)
+                    yield ("protection_measurement_sample", f"{scenario_id}:{identity}", json.dumps(sample, ensure_ascii=False))
+                for index, decision in enumerate(decisions):
+                    identity = str(decision.get("element_id", index)) if isinstance(decision, dict) else str(index)
+                    yield ("protection_decision", f"{scenario_id}:{identity}", json.dumps(decision, ensure_ascii=False))
+                for index, diagnostic in enumerate(diagnostics):
+                    yield ("protection_diagnostic", f"{scenario_id}:{index}", json.dumps(diagnostic, ensure_ascii=False))
+            return
+
         if isinstance(payload, dict) and isinstance(payload.get("cases"), list):
             for case in payload["cases"]:
                 if not isinstance(case, dict):
