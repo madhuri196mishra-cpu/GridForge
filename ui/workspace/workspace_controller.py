@@ -126,11 +126,17 @@ class WorkspaceController:
         workspace_id = self._manager.active_workspace_id
         candidate = self._manager.prepare_reset_active()
         self._disconnect_visibility_signal()
-        self._realizer.realize(
-            candidate.layout,
-            workspace_id=candidate.workspace_id,
-            reset_preferences=True,
-        )
+        try:
+            self._realizer.realize(
+                candidate.layout,
+                workspace_id=candidate.workspace_id,
+                reset_preferences=True,
+            )
+        except BaseException:
+            # The realizer has restored the previous editor state; restore its
+            # persistence notification binding as part of controller rollback.
+            self._bind_visibility_signal()
+            raise
         state = self._manager.commit(candidate)
         if workspace_id is not None and self._preference_store is not None:
             self._preference_store.reset(workspace_id)
