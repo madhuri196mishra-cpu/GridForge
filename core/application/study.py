@@ -239,12 +239,14 @@ class StudyExecutionManifest:
             raise TypeError("manifest source_revision must be ProjectRevision.")
         if not isinstance(self.topology_revision, int) or isinstance(self.topology_revision, bool) or self.topology_revision < 0:
             raise ValueError("manifest topology_revision must be non-negative.")
-        if self.manifest_version != 1:
+        if isinstance(self.manifest_version, bool) or not isinstance(self.manifest_version, int) or self.manifest_version != 1:
             raise ValueError("unsupported StudyExecutionManifest version.")
         if self.solver_provenance_status not in {"not_reported", "recorded"}:
             raise ValueError("invalid solver provenance status.")
         if not isinstance(self.solver_resolutions, tuple):
             raise TypeError("solver_resolutions must be a tuple.")
+        if any(not isinstance(item, Mapping) for item in self.solver_resolutions):
+            raise TypeError("each solver resolution must be a mapping.")
         if self.solver_provenance_status == "not_reported" and self.solver_resolutions:
             raise ValueError("unreported solver provenance cannot contain resolutions.")
         if self.solver_provenance_status == "recorded" and not self.solver_resolutions:
