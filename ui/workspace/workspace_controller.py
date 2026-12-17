@@ -206,6 +206,8 @@ class WorkspaceController:
         widget = self._realizer.editor_host.widget(main.editor.editor_id)
         signal = getattr(widget, "workspace_preferences_changed", None)
         if signal is None:
+            signal = getattr(widget, "workspace_preferences_changed", None)
+        if signal is None:
             signal = getattr(widget, "region_visibility_changed", None)
         if signal is not None and callable(getattr(signal, "connect", None)):
             callback = lambda *_args: self._persist_active_preferences()
