@@ -20,6 +20,7 @@ from ui.core.qt import QDockWidget, Qt
 
 from .workspace_layout import WorkspaceLayout
 from .engineering_context import EditorContext, EngineeringContext
+from .workspace_preference_store import WorkspacePreferences
 
 
 class WorkspaceRealizationError(RuntimeError):
@@ -47,6 +48,7 @@ class WorkspaceRealizer:
         self._focused_area_id: str | None = None
         self._context_factory = context_factory
         self._realized_workspace_id: str | None = None
+        self._realized_preferences: WorkspacePreferences | None = None
 
     @property
     def editor_host(self) -> Any:
@@ -103,7 +105,14 @@ class WorkspaceRealizer:
     # Canonical realization
     # ------------------------------------------------------------------
 
-    def realize(self, layout: WorkspaceLayout, *, workspace_id: str | None = None) -> None:
+    def realize(
+        self,
+        layout: WorkspaceLayout,
+        *,
+        workspace_id: str | None = None,
+        preferences: WorkspacePreferences | None = None,
+        reset_preferences: bool = False,
+    ) -> None:
         if not isinstance(layout, WorkspaceLayout):
             raise TypeError("layout must be a WorkspaceLayout.")
         if not layout.areas:
@@ -111,15 +120,22 @@ class WorkspaceRealizer:
         if workspace_id is None or not isinstance(workspace_id, str) or not workspace_id.strip():
             raise WorkspaceRealizationError("Workspace realization requires a non-empty workspace_id.")
 
+        if preferences is not None:
+            if not isinstance(preferences, WorkspacePreferences):
+                raise TypeError("preferences must be WorkspacePreferences or None.")
+            if preferences.workspace_id != workspace_id:
+                raise ValueError("Workspace preferences do not match the realization target.")
+
         previous = self._realized_layout
         previous_workspace_id = self._realized_workspace_id
         previous_focused_area_id = self._focused_area_id
+        previous_preferences = self.capture_preferences(previous_workspace_id) if previous_workspace_id else self._realized_preferences
         try:
-            self._realize_areas(layout, workspace_id=workspace_id)
+            self._realize_areas(layout, workspace_id=workspace_id, preferences=preferences, reset_preferences=reset_preferences)
         except BaseException:
             if previous is not None and previous_workspace_id is not None:
                 try:
-                    self._realize_areas(previous, workspace_id=previous_workspace_id)
+                    self._realize_areas(previous, workspace_id=previous_workspace_id, preferences=previous_preferences)
                 except BaseException as restore_exc:
                     self._realized_layout = previous
                     self._realized_workspace_id = previous_workspace_id
@@ -134,12 +150,21 @@ class WorkspaceRealizer:
                 self._realized_layout = None
                 self._realized_workspace_id = None
                 self._focused_area_id = None
+                self._realized_preferences = None
             raise
 
         self._realized_layout = layout
         self._realized_workspace_id = workspace_id
+        self._realized_preferences = preferences
 
-    def _realize_areas(self, layout: WorkspaceLayout, *, workspace_id: str | None = None) -> None:
+    def _realize_areas(
+        self,
+        layout: WorkspaceLayout,
+        *,
+        workspace_id: str | None = None,
+        preferences: WorkspacePreferences | None = None,
+        reset_preferences: bool = False,
+    ) -> None:
         main_areas = [
             area for area in layout.areas
             if area.visible and area.metadata.get("role") == "main"
@@ -158,6 +183,12 @@ class WorkspaceRealizer:
                     region_id = next((region.region_id for region in editor.regions if region.visible), None)
                 if region_id is None:
                     raise WorkspaceRealizationError(f"Editor {editor_id!r} has no visible Region.")
+                widget_getter = getattr(self._editor_host, "editor_widget", None)
+                widget = widget_getter(editor_id) if callable(widget_getter) else None
+                if reset_preferences:
+                    reset_editor_preferences = getattr(widget, "reset_workspace_preferences", None)
+                    if callable(reset_editor_preferences):
+                        reset_editor_preferences()
                 activate = getattr(self._editor_host, "activate", None)
                 if not callable(activate):
                     raise WorkspaceRealizationError("Editor host does not expose activate().")
@@ -167,6 +198,17 @@ class WorkspaceRealizer:
                     else EditorContext(workspace=workspace_id, area=area, editor=editor, region=next(region for region in editor.regions if region.region_id == region_id), engineering=EngineeringContext(discipline=editor.editor_type))
                 )
                 activate(editor_id, area=area, region_id=region_id, context=context)
+                if preferences is not None:
+                    widget_getter = getattr(self._editor_host, "editor_widget", None)
+                    widget = widget_getter(editor_id) if callable(widget_getter) else None
+                    apply_preferences = getattr(widget, "apply_workspace_preferences", None)
+                    has_splitter_preferences = bool(preferences.splitter_sizes or preferences.splitter_proportions)
+                    if callable(apply_preferences):
+                        apply_preferences(preferences)
+                    elif has_splitter_preferences:
+                        raise WorkspaceRealizationError(
+                            f"Editor {editor_id!r} does not support persisted splitter preferences."
+                        )
                 self._focused_area_id = area.area_id
 
     def focus_area(self, area_id: str) -> None:
@@ -229,6 +271,31 @@ class WorkspaceRealizer:
         self._realized_layout = None
         self._realized_workspace_id = None
         self._focused_area_id = None
+        self._realized_preferences = None
+
+    def capture_preferences(self, workspace_id: str | None = None) -> WorkspacePreferences | None:
+        """Capture presentation preferences from the currently active editor, if supported."""
+        target_workspace = workspace_id or self._realized_workspace_id
+        editor_id = getattr(self._editor_host, "active_editor_id", None)
+        if not target_workspace or not editor_id:
+            return None
+        widget_getter = getattr(self._editor_host, "editor_widget", None)
+        widget = widget_getter(editor_id) if callable(widget_getter) else None
+        capture = getattr(widget, "capture_workspace_preferences", None)
+        if not callable(capture):
+            return None
+        values = capture()
+        if not isinstance(values, Mapping):
+            raise WorkspaceRealizationError("Editor preference capture must return a mapping.")
+        try:
+            return WorkspacePreferences(
+                workspace_id=target_workspace,
+                region_visibility=values.get("region_visibility", {}),
+                splitter_sizes=values.get("splitter_sizes", {}),
+                splitter_proportions=values.get("splitter_proportions", {}),
+            )
+        except (TypeError, ValueError) as exc:
+            raise WorkspaceRealizationError("Active editor returned invalid workspace preferences.") from exc
 
 
 __all__ = ["DockBinding", "WorkspaceRealizationError", "WorkspaceRealizer"]
