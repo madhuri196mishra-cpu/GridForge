@@ -75,7 +75,14 @@ def _freeze_mapping(value: Any, field_name: str) -> Any:
 
 @dataclass(frozen=True, slots=True)
 class ProtectionCoordinationTimingEnvelopeConfiguration:
-    """Manufacturer/test timing bounds tied to one function and exact scenario current."""
+    """Manufacturer/test timing bounds at one function exact scenario current.
+
+    current_a must use the configured function pickup basis and exactly match
+    its resolved scenario current: CT-secondary amperes for ANSI 51, and primary
+    amperes for ANSI 51N after explicit NEUTRAL_CT/CBCT conversion. This
+    Application adapter preserves the supplied evidence current; Core performs
+    no implicit CT scaling, tolerance matching, or interpolation.
+    """
 
     function_id: str
     current_a: float
