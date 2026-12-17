@@ -144,6 +144,20 @@ class StudyResultExportService:
                 diagnostics.extend(execution.get("diagnostics") or [])
                 configuration = scenario.get("configuration")
                 configuration = configuration if isinstance(configuration, dict) else {}
+                coordination_report = scenario.get("coordination_report")
+                coordination_report_fields = (
+                    coordination_report.get("fields")
+                    if isinstance(coordination_report, dict)
+                    and isinstance(coordination_report.get("fields"), dict)
+                    else coordination_report
+                )
+                coordination_grades = (
+                    coordination_report_fields.get("grades", [])
+                    if isinstance(coordination_report_fields, dict)
+                    else []
+                )
+                if not isinstance(coordination_grades, list):
+                    coordination_grades = []
                 outcome = {
                     "fault_bus_id": configuration.get("fault_bus_id"),
                     "fault_type": configuration.get("fault_type"),
@@ -153,10 +167,26 @@ class StudyResultExportService:
                     "measurement_sample_count": len(samples),
                     "relay_decision_count": len(decisions),
                     "coordination_report_available": scenario.get("coordination_report") is not None,
+                    "coordination_grade_count": len(coordination_grades),
                     "transient_coordination_report_available": scenario.get("transient_coordination_report") is not None,
                     "diagnostic_count": len(diagnostics),
                 }
                 yield ("protection_scenario", scenario_id, json.dumps(outcome, ensure_ascii=False))
+                for index, grade in enumerate(coordination_grades):
+                    if not isinstance(grade, dict):
+                        grade = {"value": grade}
+                    grade_fields = grade.get("fields")
+                    if not isinstance(grade_fields, dict):
+                        grade_fields = grade
+                    pair_identity = (
+                        f"{grade_fields.get('downstream_function_id', 'downstream')}"
+                        f"->{grade_fields.get('upstream_function_id', 'upstream')}"
+                    )
+                    grade_scenario = str(grade_fields.get("scenario_id", scenario_id))
+                    grade_identity = f"{scenario_id}:{grade_scenario}:{pair_identity}:{index}"
+                    # Preserve nominal and tolerance CTI, status/reasons, exact
+                    # timing envelopes, evidence references and maximum clearing time.
+                    yield ("protection_coordination_grade", grade_identity, json.dumps(grade, ensure_ascii=False))
                 for index, sample in enumerate(samples):
                     if not isinstance(sample, dict):
                         sample = {"value": sample}
