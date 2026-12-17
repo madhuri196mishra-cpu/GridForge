@@ -24,7 +24,6 @@ from plugins.generator_dynamics.solver_plugin import GeneratorSolverProviderPlug
 from plugins.load_dynamics.solver_plugin import LoadSolverProviderPlugin
 from plugins.motor_dynamics.dashboard import MotorTelemetryDashboardWidget
 from core.network.network import Network
-from core.model import EndpointReference
 
 from ui.canvas.canvas_composition import CanvasComposer, CanvasComposition, ReadOnlySLDViewport
 from ui.control.control_surface_host import ControlSurfaceHost
@@ -61,6 +60,7 @@ from ui.projection.project_hierarchy_projection import ProjectHierarchyProjectio
 from ui.projection.study_projection import StudyProjection
 from ui.projection.ui_projection_coordinator import UIProjectionCoordinator
 from ui.projection.validation_projection import ValidationProjection
+from ui.projection.diagnostic_navigation import focus_sld_diagnostic_target
 from ui.sld.sld_controller import SLDController
 from ui.sld.sld_layer_manager_widget import SLDLayerManagerWidget
 from ui.sld.sld_document import SLDDocument
@@ -2186,56 +2186,14 @@ def _build_application_impl(
     canvas_composer.bind_selection_projection(composition=canvas_composition, properties_panel=properties_panel); selection_projection = canvas_composition.selection_projection
     if selection_projection is None: raise RuntimeError("CanvasComposer did not create the canonical SelectionProjectionCoordinator.")
     def _focus_draft_diagnostic_target(identity: object, domain: str) -> bool | tuple[str, str]:
-        """Focus a canonical SLD object or exact Bus attachment anchor."""
-        scene = canvas_composition.view.graphics_scene()
-        if isinstance(identity, EndpointReference) and identity.is_bus and domain == "bus_attachment":
-            item = canvas_composition.selection_manager.get_item_for_id(
-                identity.object_id,
-                scene=scene,
-            )
-            if item is None:
-                return False
-            attachment_position = getattr(item, "attachment_position", None)
-            if not callable(attachment_position):
-                return False
-            try:
-                anchor = attachment_position(identity.attachment_id)
-            except (TypeError, ValueError, RuntimeError):
-                return False
-            if anchor is None:
-                return False
-            visible_to = getattr(item, "isVisibleTo", None)
-            if callable(visible_to):
-                try:
-                    if not visible_to(None):
-                        return False
-                except TypeError:
-                    is_visible = getattr(item, "isVisible", None)
-                    if callable(is_visible) and not is_visible():
-                        return False
-            canvas_composition.view.centerOn(anchor)
-            canvas_composition.view.setFocus()
-            return identity.object_id, "node"
-
-        items = canvas_composition.selection_manager.get_items_for_ids(
-            (identity,),
-            scene=scene,
+        """Focus a canonical SLD object or its exact electrical endpoint anchor."""
+        return focus_sld_diagnostic_target(
+            identity,
+            domain,
+            selection_manager=canvas_composition.selection_manager,
+            scene=canvas_composition.view.graphics_scene(),
+            view=canvas_composition.view,
         )
-        if not items:
-            return False
-        item = items[0]
-        visible_to = getattr(item, "isVisibleTo", None)
-        if callable(visible_to):
-            try:
-                if not visible_to(None):
-                    return False
-            except TypeError:
-                is_visible = getattr(item, "isVisible", None)
-                if callable(is_visible) and not is_visible():
-                    return False
-        canvas_composition.view.centerOn(item)
-        canvas_composition.view.setFocus()
-        return True
 
     properties_panel.bind_diagnostic_locator(_focus_draft_diagnostic_target)
     messages_panel.bind_diagnostic_navigation(
