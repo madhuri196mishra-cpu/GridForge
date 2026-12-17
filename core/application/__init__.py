@@ -129,7 +129,7 @@ from .read_service import (
     StudyResultNumericDeltaReadModel,
 )
 from .revision import ProjectRevision
-from .study import StudyCaseDefinition, StudyRequest, StudyResult
+from .study import StudyCaseDefinition, StudyExecutionManifest, StudyRequest, StudyResult
 from .transient_playback import (
     TransientPlaybackFrame,
     TransientPlaybackSignalSample,
@@ -267,6 +267,7 @@ __all__ = [
     "StudyResultNumericDeltaReadModel",
     "StudyReadService",
     "StudyCaseDefinition",
+    "StudyExecutionManifest",
     "StudyRequest",
     "StudyResult",
     "TransientPlaybackFrame",
