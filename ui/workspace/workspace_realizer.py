@@ -26,6 +26,10 @@ class WorkspaceRealizationError(RuntimeError):
     """Raised when a canonical workspace cannot be realized."""
 
 
+class WorkspacePreferenceRealizationError(WorkspaceRealizationError):
+    """Raised when stored workspace preferences cannot be applied safely."""
+
+
 @dataclass(frozen=True, slots=True)
 class DockBinding:
     """Legacy panel/dock binding isolated from canonical workspace state."""
@@ -180,7 +184,19 @@ class WorkspaceRealizer:
                                 raise WorkspaceRealizationError('Workspace preferences do not match the target workspace.')
                             visibility = dict(preferences.region_visibility)
                             splitter_sizes = dict(preferences.splitter_sizes)
-                        apply_preferences(region_visibility=visibility, splitter_sizes=splitter_sizes)
+                        try:
+                            apply_preferences(
+                                region_visibility=visibility,
+                                splitter_sizes=splitter_sizes,
+                            )
+                        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                            raise WorkspacePreferenceRealizationError(
+                                f"Stored preferences are incompatible with editor {editor_id!r}."
+                            ) from exc
+                    elif preferences:
+                        raise WorkspacePreferenceRealizationError(
+                            f"Editor {editor_id!r} does not support workspace preferences."
+                        )
                 self._focused_area_id = area.area_id
 
     def capture_workspace_preferences(self) -> dict[str, object]:
@@ -263,4 +279,4 @@ class WorkspaceRealizer:
         self._focused_area_id = None
 
 
-__all__ = ["DockBinding", "WorkspaceRealizationError", "WorkspaceRealizer"]
+__all__ = ["DockBinding", "WorkspaceRealizationError", "WorkspacePreferenceRealizationError", "WorkspaceRealizer"]
