@@ -698,3 +698,69 @@ def test_pt_cvt_shunt_rejection_uses_selected_terminal_when_error_has_no_termina
     assert targeted == [
         ("PT/CVT shunt attachment failed.", ("PT-010", "H1"), "terminal")
     ]
+
+
+def test_pt_cvt_shunt_rejection_targets_canonical_bus_attachment(qapp):
+    from core.model import EndpointReference
+
+    targeted = []
+    messages = []
+    tool = ElectricalInsertionTool(
+        controller=SimpleNamespace(
+            show_status_message=messages.append,
+            show_targeted_diagnostic=lambda message, identity, domain: targeted.append(
+                (message, identity, domain)
+            ),
+        ),
+        application=object(),
+        selection_manager=object(),
+        snap_system=object(),
+    )
+    endpoint = EndpointReference.bus("BUS-021", "attachment-3")
+
+    tool._report_shunt_rejection(
+        "PT/CVT shunt attachment failed at the selected Bus endpoint.",
+        endpoint,
+    )
+
+    assert targeted == [
+        (
+            "PT/CVT shunt attachment failed at the selected Bus endpoint.",
+            endpoint,
+            "bus_attachment",
+        )
+    ]
+    assert messages == []
+
+
+def test_pt_cvt_shunt_rejection_prefers_structured_bus_attachment_details(qapp):
+    from core.model import EndpointReference
+
+    targeted = []
+    tool = ElectricalInsertionTool(
+        controller=SimpleNamespace(
+            show_targeted_diagnostic=lambda message, identity, domain: targeted.append(
+                (message, identity, domain)
+            ),
+        ),
+        application=object(),
+        selection_manager=object(),
+        snap_system=object(),
+    )
+
+    tool._report_shunt_rejection(
+        "PT/CVT shunt attachment rejected.",
+        EndpointReference.bus("BUS-021", "attachment-1"),
+        error=SimpleNamespace(details={
+            "bus_id": "BUS-044",
+            "attachment_id": "attachment-5",
+        }),
+    )
+
+    assert targeted == [
+        (
+            "PT/CVT shunt attachment rejected.",
+            EndpointReference.bus("BUS-044", "attachment-5"),
+            "bus_attachment",
+        )
+    ]
