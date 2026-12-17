@@ -34,6 +34,10 @@ class EngineeringEditorHost(QWidget):
     def editor_ids(self) -> tuple[str, ...]:
         return tuple(self._editors)
 
+    def editor_widget(self, editor_id: str) -> QWidget | None:
+        """Return a registered presentation editor by its canonical editor ID."""
+        return self._editors.get(editor_id)
+
     @property
     def active_editor_id(self) -> str | None:
         return self._active_editor_id
