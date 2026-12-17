@@ -688,6 +688,8 @@ class SLDEditor(QWidget):
                 self._restore_visibility[region_id] = visible
             self._sync_panel_buttons()
             self.region_visibility_changed.emit(region_id, bool(self.region_visibility(region_id)))
+            if user:
+                self.workspace_preferences_changed.emit()
             return
         was_visible = not frame.isHidden()
         if was_visible and not visible:
@@ -824,6 +826,14 @@ class SLDEditor(QWidget):
                     sizes[-1] = max(0, extent - sum(sizes[:-1]))
             if any(type(value) is not int or value < 0 for value in sizes) or sum(sizes) <= 0:
                 raise ValueError(f"Splitter {splitter_id!r} has infeasible dimensions.")
+            horizontal = splitter.orientation() == Qt.Orientation.Horizontal
+            for index, value in enumerate(sizes):
+                child = splitter.widget(index)
+                minimum = child.minimumWidth() if horizontal else child.minimumHeight()
+                if value > 0 and value < minimum:
+                    raise ValueError(
+                        f"Splitter {splitter_id!r} child {index} is below its minimum extent."
+                    )
             splitter.setSizes(sizes)
 
         self._sync_panel_buttons()
