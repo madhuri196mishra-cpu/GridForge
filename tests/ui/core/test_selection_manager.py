@@ -97,7 +97,7 @@ def test_lookup_uses_presentation_scene_only():
     manager = SelectionManager(FakeScene([first, second]))
     assert manager.get_item_for_id("line-1") is second
     assert manager.get_item_for_id("missing") is None
-    assert manager.get_items_for_ids(["line-1", "bus-1"]) == (first, second)
+    assert manager.get_items_for_ids(["line-1", "bus-1"]) == (second, first)
 
 
 def test_scene_can_be_bound_after_construction():

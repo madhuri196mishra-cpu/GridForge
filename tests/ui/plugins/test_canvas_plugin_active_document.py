@@ -40,7 +40,14 @@ def _composition(application):
     class _Surface:
         last_wiring_projection = None
 
+        def __init__(self):
+            self.document_id = None
+
+        def reset_document_state(self):
+            self.document_id = None
+
         def present_composite_document(self, document, draft_snapshot, *, instrumentation_wiring=None):
+            self.document_id = document.document_id
             self.last_wiring_projection = instrumentation_wiring
             committed = projection.project(
                 document.model, document.annotation_blocks,

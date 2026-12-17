@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import math
 from typing import Any, Optional
 
-from ui.core.qt import QGraphicsItem, QPointF, Qt
+from ui.core.qt import QGraphicsItem, QPoint, QPointF, Qt
 from ui.canvas.canvas_hit import CanvasHitKind, CanvasHitTarget
 
 
@@ -161,10 +161,11 @@ class MouseEventAdapter:
         mapper = getattr(self._view, "mapToScene", None)
         if not callable(mapper):
             raise TypeError("view must provide viewportTransform() or mapToScene().")
-        to_point = getattr(position, "toPoint", None)
-        if callable(to_point):
-            return mapper(to_point())
-        return mapper(position)
+        # Legacy mapToScene adapters accept integer viewport coordinates.
+        # Use explicit truncation rather than QPointF.toPoint(), which rounds
+        # fractional coordinates and can shift a pointer by one pixel.
+        point = self._point(position)
+        return mapper(QPoint(int(point.x()), int(point.y())))
 
     def _scene_radius_for_viewport_pixels(self, position: Any, pixels: float) -> float:
         """Convert a device-independent viewport-pixel radius to scene units."""

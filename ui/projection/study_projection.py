@@ -45,6 +45,7 @@ class StudyCaseRow:
     status: str
     current: bool = True
     message: str = ""
+    details: tuple[str, ...] = ()
 
 
 def _flatten_result_value(
@@ -260,6 +261,46 @@ def _protection_result_lines(value: Any) -> tuple[str, ...]:
     return tuple(lines)
 
 
+def _power_flow_result_lines(value: Any) -> tuple[str, ...]:
+    """Present canonical Power Flow solver and per-Bus engineering quantities."""
+    numerical = getattr(value, "numerical_result", value)
+    lines = [
+        "Power Flow engineering summary:",
+        f"Solver success: {getattr(numerical, 'success', 'unknown')}",
+        f"Iterations: {getattr(numerical, 'iterations', 'unknown')}",
+        f"Final solver error: {getattr(numerical, 'error', 'unknown')}",
+    ]
+    snapshot_id = getattr(numerical, "snapshot_id", None)
+    if snapshot_id is not None:
+        lines.append(f"Numerical input snapshot: {snapshot_id}")
+    message = getattr(numerical, "message", "")
+    if message:
+        lines.append(f"Solver message: {message}")
+
+    buses = getattr(value, "buses", ())
+    try:
+        bus_rows = tuple(buses)
+    except TypeError:
+        bus_rows = ()
+    if not bus_rows:
+        lines.append("Per-Bus engineering quantities: unavailable in this result payload")
+        lines.extend(_flatten_result_value(value, prefix="power_flow", budget=[48]))
+        return tuple(lines)
+
+    lines.append(f"Per-Bus voltage results: {len(bus_rows)}")
+    lines.append("Bus ID | Voltage (pu) | Voltage (kV) | Angle (deg)")
+    for bus in bus_rows[:100]:
+        lines.append(
+            f"{getattr(bus, 'bus_id', 'unknown')} | "
+            f"{getattr(bus, 'voltage_pu', 'unknown')} | "
+            f"{getattr(bus, 'voltage_kv', 'unknown')} | "
+            f"{getattr(bus, 'angle_deg', 'unknown')}"
+        )
+    if len(bus_rows) > 100:
+        lines.append(f"{len(bus_rows) - 100} additional Bus rows omitted")
+    return tuple(lines)
+
+
 def _result_lines(result: Any) -> tuple[str, ...]:
     """Build a bounded read-only summary for the selected Study Result."""
     lines = [
@@ -285,6 +326,8 @@ def _result_lines(result: Any) -> tuple[str, ...]:
         lines.append("value: no numerical payload was published")
     elif str(result.study_type).strip().lower() == "protection":
         lines.extend(_protection_result_lines(result.value))
+    elif str(result.study_type).strip().lower() == "power_flow":
+        lines.extend(_power_flow_result_lines(result.value))
     else:
         lines.extend(_flatten_result_value(result.value))
     return tuple(lines)
@@ -313,6 +356,95 @@ def _study_event_matches_active_project(application: Any, payload: Any) -> bool:
     except (AttributeError, RuntimeError, TypeError, ValueError):
         return False
 
+def _short_circuit_result_lines(value: Any) -> tuple[str, ...]:
+    """Present bounded Short-Circuit fault, contribution and provenance data."""
+    lines = [
+        "Short-Circuit fault summary:",
+        f"Calculation success: {getattr(value, 'success', 'unknown')}",
+        f"Calculation status: {getattr(value, 'status', 'unknown')}",
+        f"Fault type: {getattr(value, 'fault_type', 'unknown')}",
+        f"Faulted Bus: {getattr(value, 'fault_bus_id', 'unknown')}",
+        f"Fault Bus index: {getattr(value, 'fault_bus_index', 'unknown')}",
+    ]
+    magnitude = getattr(value, "fault_current_magnitude", None)
+    angle = getattr(value, "fault_current_angle_deg", None)
+    current = getattr(value, "fault_current", None)
+    if magnitude is not None:
+        lines.append(f"Fault current magnitude: {magnitude}")
+    elif current is not None:
+        lines.append(f"Fault current (complex): {current}")
+    if angle is not None:
+        lines.append(f"Fault current angle (deg): {angle}")
+    ground_magnitude = getattr(value, "ground_current_magnitude", None)
+    if ground_magnitude is not None:
+        lines.append(f"Ground current magnitude: {ground_magnitude}")
+    elif getattr(value, "ground_current", None) is not None:
+        lines.append(f"Ground current (complex): {value.ground_current}")
+
+    for title, attribute, status_attribute, diagnostics_attribute in (
+        ("Source contributions", "source_contributions", "contribution_status", "diagnostics"),
+        ("Terminal currents", "terminal_currents", "terminal_current_status", "terminal_current_diagnostics"),
+        ("Physical conductor currents", "conductor_currents", "conductor_current_status", "conductor_current_diagnostics"),
+    ):
+        records = getattr(value, attribute, {}) or {}
+        lines.append(f"{title}: {len(records)}")
+        lines.append(f"{title} status: {getattr(value, status_attribute, 'unknown')}")
+        for key, record in tuple(records.items())[:50]:
+            identity = (
+                getattr(record, "source_id", None)
+                or getattr(record, "equipment_id", None)
+                or getattr(record, "record_id", None)
+                or key
+            )
+            bus_id = getattr(record, "bus_id", None)
+            magnitude_value = getattr(record, "magnitude", None)
+            angle_value = getattr(record, "angle_deg", None)
+            details = [f"id={identity}"]
+            if bus_id is not None:
+                details.append(f"bus={bus_id}")
+            if magnitude_value is not None:
+                details.append(f"|I|={magnitude_value}")
+            if angle_value is not None:
+                details.append(f"angle={angle_value} deg")
+            lines.append("  " + ", ".join(details))
+        if len(records) > 50:
+            lines.append(f"  {len(records) - 50} additional records omitted")
+        diagnostics = getattr(value, diagnostics_attribute, ()) or ()
+        for diagnostic in tuple(diagnostics)[:20]:
+            lines.append(f"  Diagnostic: {diagnostic}")
+
+    branches = getattr(value, "branch_currents", {}) or {}
+    lines.append(f"Branch current records: {len(branches)}")
+    for key, record in tuple(branches.items())[:50]:
+        lines.append(
+            f"  {getattr(record, 'branch_id', key)}: "
+            f"{getattr(record, 'from_bus_id', '?')} -> {getattr(record, 'to_bus_id', '?')}, "
+            f"|I|={getattr(record, 'magnitude', 'unknown')}, "
+            f"angle={getattr(record, 'angle_deg', 'unknown')} deg"
+        )
+    if len(branches) > 50:
+        lines.append(f"  {len(branches) - 50} additional branch records omitted")
+
+    for label, mapping_name in (
+        ("Sequence currents", "sequence_currents"),
+        ("Phase currents", "phase_currents"),
+    ):
+        currents = getattr(value, mapping_name, {}) or {}
+        lines.append(f"{label}:")
+        for key, item in tuple(currents.items())[:12]:
+            lines.append(f"  {key}: {item}")
+        if len(currents) > 12:
+            lines.append(f"  {len(currents) - 12} additional entries omitted")
+
+    diagnostics = tuple(getattr(value, "diagnostics", ()) or ())
+    for diagnostic in diagnostics[:20]:
+        lines.append(f"Diagnostic: {diagnostic}")
+    provenance = getattr(value, "provenance", {}) or {}
+    if provenance:
+        lines.extend(_flatten_result_value(provenance, prefix="provenance", budget=[24]))
+    return tuple(lines)
+
+
 def _result_lines(result: Any) -> tuple[str, ...]:
     """Build a bounded read-only summary for the selected Study Result."""
     lines = [
@@ -338,9 +470,18 @@ def _result_lines(result: Any) -> tuple[str, ...]:
         lines.append("value: no numerical payload was published")
     elif str(result.study_type).strip().lower() == "protection":
         lines.extend(_protection_result_lines(result.value))
+    elif str(result.study_type).strip().lower() == "power_flow":
+        lines.extend(_power_flow_result_lines(result.value))
+    elif str(result.study_type).strip().lower() in {"short_circuit", "short-circuit"}:
+        lines.extend(_short_circuit_result_lines(result.value))
     else:
         lines.extend(_flatten_result_value(result.value))
     return tuple(lines)
+
+
+def study_result_detail_lines(result: Any) -> tuple[str, ...]:
+    """Return the bounded, read-only engineering summary used by Study views."""
+    return _result_lines(result)
 
 
 class StudyProjection:
@@ -370,6 +511,7 @@ class StudyProjection:
         application: Any,
         panel: Any,
         result_changed: Callable[[Any | None], object] | None = None,
+        results_changed: Callable[[], object] | None = None,
     ) -> None:
         if application is None or not callable(getattr(application, "read_study_result", None)):
             raise TypeError("application must provide read_study_result().")
@@ -377,12 +519,17 @@ class StudyProjection:
             raise TypeError("panel must provide set_cases().")
         if result_changed is not None and not callable(result_changed):
             raise TypeError("result_changed must be callable or None.")
+        if results_changed is not None and not callable(results_changed):
+            raise TypeError("results_changed must be callable or None.")
         self._application = application
         self._panel = panel
         self._result_changed = result_changed
+        self._results_changed = results_changed
         self._cases: tuple[StudyCaseRow, ...] = ()
         self._active: dict[str, dict[str, str]] = {}
         self._results: dict[UUID, Any] = {}
+        # Retain the latest terminal execution separately while a rerun is active.
+        self._last_results: dict[UUID, Any] = {}
         self._selected_study_id: UUID | None = None
         self._disposed = False
         bind_selection = getattr(panel, "set_result_selection_handler", None)
@@ -400,6 +547,10 @@ class StudyProjection:
         self._refresh_all_results()
         self._render()
 
+    def _notify_results_changed(self) -> None:
+        if self._results_changed is not None:
+            self._results_changed()
+
     @property
     def cases(self) -> tuple[StudyCaseRow, ...]:
         return self._cases
@@ -410,20 +561,24 @@ class StudyProjection:
         if isinstance(event, ProjectClosed):
             self._active.clear()
             self._results.clear()
+            self._last_results.clear()
             self._cases = ()
             self._selected_study_id = None
             self._panel.set_cases(())
             self._show_empty_result()
+            self._notify_results_changed()
             return
 
         if isinstance(event, ProjectLoaded):
             self._active.clear()
             self._results.clear()
+            self._last_results.clear()
             self._selected_study_id = None
             self._refresh_all_results()
             self._render()
             if not self._cases:
                 self._show_empty_result()
+            self._notify_results_changed()
             return
 
         if isinstance(event, StudyCaseCreated):
@@ -502,6 +657,7 @@ class StudyProjection:
             if result is not None:
                 result_id = result.study_id
                 self._results[result_id] = result
+                self._last_results[result_id] = result
                 entry["study_type"] = str(result.study_type)
                 entry["status"] = str(result.status)
                 entry["current"] = "true" if bool(getattr(result, "current", False)) else "false"
@@ -509,6 +665,7 @@ class StudyProjection:
                     entry["message"] = str(result.message)
         self._active[str(study_id)] = entry
         self._render()
+        self._notify_results_changed()
         if status == "started" and self._selected_study_id == UUID(str(study_id)):
             self.select_result(self._selected_study_id)
             return
@@ -580,6 +737,7 @@ class StudyProjection:
             if not isinstance(result_id, UUID):
                 continue
             self._results[result_id] = result
+            self._last_results[result_id] = result
             # A refresh during a rerun may still read the previous completed
             # result from Application storage. Preserve the in-flight state
             # until this execution publishes its terminal lifecycle event.
@@ -603,6 +761,7 @@ class StudyProjection:
                 archive_setter(tuple(archive_reader()))
             except Exception:
                 _LOGGER.exception("Archived Study Result history refresh failed")
+        self._notify_results_changed()
 
     def search_archived_results(self, query: str) -> None:
         """Apply the Study Cases panel's text filter to durable execution history."""
@@ -678,7 +837,11 @@ class StudyProjection:
             if delta_loops:
                 lines.append(f"{label} internal delta-loop currents (diagnostic only; not CT/CBCT measurements):")
                 lines.extend(_flatten_result_value(delta_loops, prefix=f"{label.lower()}.delta_loop"))
-        self._set_result_details("Study Result Comparison", tuple(lines))
+        structured_setter = getattr(self._panel, "set_archive_comparison_result", None)
+        if callable(structured_setter):
+            structured_setter(result)
+        else:
+            self._set_result_details("Study Result Comparison", tuple(lines))
         self._notify_result_changed(None)
 
     def select_archived_result(self, record_id: UUID | None) -> None:
@@ -843,6 +1006,30 @@ class StudyProjection:
             # failure must not hide the result details already shown in-panel.
             _LOGGER.exception("Study result overlay refresh failed")
 
+    def _last_execution_detail_lines(self, result: Any | None) -> tuple[str, ...]:
+        """Return bounded provenance for the latest terminal execution of a case."""
+        if result is None:
+            return ("last_execution: no completed execution recorded",)
+        lines = [
+            f"last_execution.status: {getattr(result, 'status', 'unknown')}",
+            f"last_execution.project_id: {getattr(result, 'project_id', 'unknown')}",
+            f"last_execution.activation_generation: {getattr(result, 'activation_generation', 'unknown')}",
+        ]
+        lines.extend(_flatten_result_value(
+            getattr(result, "source_revision", None),
+            prefix="last_execution.source_revision",
+            max_depth=3,
+            budget=[16],
+        ))
+        for name in ("draft_document_id", "draft_snapshot_id", "draft_revision"):
+            value = getattr(result, name, None)
+            if value is not None:
+                lines.append(f"last_execution.{name}: {value}")
+        message = str(getattr(result, "message", "") or "").strip()
+        if message:
+            lines.append(f"last_execution.message: {message}")
+        return tuple(lines)
+
     def _render(self) -> None:
         rows: list[StudyCaseRow] = []
         for entry in self._active.values():
@@ -864,6 +1051,24 @@ class StudyProjection:
                     status=str(entry["status"]),
                     current=entry.get("current", "true") == "true",
                     message=str(entry.get("message") or ""),
+                    details=(
+                        (
+                            tuple(_flatten_result_value(
+                                case.configuration,
+                                prefix="configuration",
+                                max_depth=5,
+                                budget=[32],
+                            ))
+                            + tuple(_flatten_result_value(
+                                case.source_revision,
+                                prefix="case_source_revision",
+                                max_depth=3,
+                                budget=[16],
+                            ))
+                            if case is not None else ()
+                        )
+                        + self._last_execution_detail_lines(self._last_results.get(study_id))
+                    ),
                 )
             )
         self._cases = tuple(rows)
@@ -874,6 +1079,7 @@ class StudyProjection:
             return
         self._active.clear()
         self._results.clear()
+        self._last_results.clear()
         self._cases = ()
         self._selected_study_id = None
         self._panel.set_cases(())
@@ -881,4 +1087,4 @@ class StudyProjection:
         self._disposed = True
 
 
-__all__ = ["StudyCaseRow", "StudyProjection"]
+__all__ = ["StudyCaseRow", "StudyProjection", "study_result_detail_lines"]

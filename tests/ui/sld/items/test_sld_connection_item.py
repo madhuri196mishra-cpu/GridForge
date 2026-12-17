@@ -39,6 +39,6 @@ def test_orphan_connection_route_edit_is_non_interactive() -> None:
     try:
         item.set_bend(0, 6.0, 6.0)
     except RuntimeError as exc:
-        assert "explicit Core connection identity" in str(exc)
+        assert "explicit Core, DraftNetwork or physical carrier identity" in str(exc)
     else:
         raise AssertionError("orphan SLD connection must not permit route editing")

@@ -496,3 +496,114 @@ def test_draft_equipment_rotation_survives_project_package_save_and_reopen(tmp_p
     assert restored.presentation["rotation"] == 270.0
     assert restored.presentation["symbol_id"] == "breaker"
     assert restored.placement == (120.0, 80.0)
+
+
+@pytest.mark.parametrize("saved_generation", [1, 2, 7])
+def test_draft_network_save_reopen_rebases_runtime_generation_and_preserves_sld_draft(
+    tmp_path, saved_generation
+):
+    from core.application.draft.network import (
+        DraftConnection,
+        DraftEndpointReference,
+        DraftEquipment,
+        DraftNetwork,
+    )
+
+    service = ProjectPersistenceService()
+    context = ProjectContext("PROJECT-001", "Draft Generation Persistence", None)
+    draft = DraftNetwork.empty("PROJECT-001", saved_generation)
+    for draft_id, x in (("draft-bus-a", 100.0), ("draft-bus-b", 400.0)):
+        draft.add_equipment(DraftEquipment(
+            draft_id=draft_id,
+            equipment_type="bus",
+            display_name=draft_id,
+            terminal_contract=("bus",),
+            engineering_data={"nominal_voltage_kv": 132.0},
+            placement=(x, 200.0),
+            presentation={"rotation": 0.0},
+            command_type="model.create_bus",
+            id_field="bus_id",
+        ))
+    route = {
+        "routing_mode": "orthogonal",
+        "ownership": "engineer",
+        "points": [[220.0, 200.0], [300.0, 200.0]],
+    }
+    draft.add_connection(DraftConnection(
+        connection_id="draft-link-a-b",
+        source=DraftEndpointReference.bus(
+            bus_id="draft-bus-a", attachment_id="attachment-0"
+        ),
+        target=DraftEndpointReference.bus(
+            bus_id="draft-bus-b", attachment_id="attachment-0"
+        ),
+        route=route,
+        layer_id="default",
+    ))
+    path = tmp_path / f"draft-generation-{saved_generation}.gridforge"
+
+    service.save(
+        context,
+        _network(),
+        _sld().to_dict(),
+        path,
+        draft_network=draft,
+    )
+    loaded = service.load(path)
+
+    assert loaded.draft_network is not None
+    assert loaded.draft_network.activation_generation == 1
+    assert {
+        item.draft_id for item in loaded.draft_network.equipment
+    } == {"draft-bus-a", "draft-bus-b"}
+    restored_connection = next(
+        item for item in loaded.draft_network.connections
+        if item.connection_id == "draft-link-a-b"
+    )
+    assert restored_connection.to_dict()["route"]["points"] == route["points"]
+    assert restored_connection.source == DraftEndpointReference.bus(
+        bus_id="draft-bus-a", attachment_id="attachment-0"
+    )
+    assert restored_connection.target == DraftEndpointReference.bus(
+        bus_id="draft-bus-b", attachment_id="attachment-0"
+    )
+
+
+def test_draft_network_collection_rebases_all_documents_and_rejects_generation_mismatch():
+    from core.application.draft.collection import DraftNetworkCollection
+
+    source = DraftNetworkCollection("PROJECT-001", 5)
+    source.ensure_documents(("SLD-001", "SLD-002"))
+    restored = DraftNetworkCollection.from_dict(
+        source.to_dict(),
+        project_id="PROJECT-001",
+        activation_generation=1,
+        document_ids=("SLD-001", "SLD-002"),
+    )
+
+    assert restored.activation_generation == 1
+    assert restored.require("SLD-001").activation_generation == 1
+    assert restored.require("SLD-002").activation_generation == 1
+
+    malformed = source.to_dict()
+    malformed["documents"][0]["draft_network"]["activation_generation"] = 4
+    with pytest.raises(ValueError, match="does not match its collection metadata"):
+        DraftNetworkCollection.from_dict(
+            malformed,
+            project_id="PROJECT-001",
+            activation_generation=1,
+            document_ids=("SLD-001", "SLD-002"),
+        )
+
+
+def test_draft_network_rejects_malformed_persisted_activation_generation():
+    from core.application.draft.network import DraftNetwork
+
+    payload = DraftNetwork.empty("PROJECT-001", 2).to_dict()
+    payload["activation_generation"] = True
+    with pytest.raises(ValueError, match="positive integer"):
+        DraftNetwork.from_dict(
+            payload,
+            project_id="PROJECT-001",
+            activation_generation=1,
+        )

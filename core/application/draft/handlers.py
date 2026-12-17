@@ -112,10 +112,17 @@ class DraftCommandHandlers:
 
     def update_equipment(self, command, context, transaction):
         draft = self._draft(command)
-        _record_draft_undo(draft, transaction)
+        snapshot = draft.snapshot_state()
         equipment = draft.update_equipment(
             str(command.payload["draft_id"]),
             **_thaw_payload(command.payload["changes"]),
+        )
+        transaction.record_undo(
+            lambda snapshot=snapshot, equipment=equipment, draft=draft:
+                draft.restore_state(
+                    snapshot,
+                    expected_equipment_replacements={equipment.draft_id: equipment},
+                )
         )
         return ApplicationResult.success_result(value={"draft_id": equipment.draft_id})
 

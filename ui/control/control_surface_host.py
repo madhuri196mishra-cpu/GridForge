@@ -275,15 +275,17 @@ class ControlSurfaceHost(QWidget):
             if isinstance(widget, TopologyWorkspaceView):
                 widget.refresh()
         elif canonical_id == "study-editor":
-            editor = self._host.widget("study-editor")
-            if editor is not None:
-                reports = editor.findChild(ReportsWorkspaceView)
-                if reports is not None:
-                    reports.refresh()
+            self.refresh_study_results()
         elif canonical_id == "map":
             widget = self._host.widget("map")
             if isinstance(widget, MapWorkspaceView):
                 widget.set_document(self._sld_document)
+
+    def refresh_study_results(self) -> None:
+        """Refresh the Study Results projection from the Application read model."""
+        reports = self._study_reports_view
+        if reports is not None:
+            reports.refresh()
 
     def set_editor_context(self, context: object | None) -> None:
         self._host.set_editor_context(context)

@@ -14,7 +14,7 @@ from core.application.read_models import TransientResultPresentationReadModel
 
 from ui.core.qt import (
     QComboBox, QDoubleValidator, QFormLayout, QLabel, QLineEdit, QListWidget,
-    QPushButton, QTimer, QVBoxLayout, QWidget,
+    QPushButton, QTableWidget, QTableWidgetItem, QTimer, QVBoxLayout, QWidget,
 )
 
 
@@ -100,6 +100,12 @@ class StudyCasesPanelWidget(QWidget):
 
         self._result_heading = QLabel("Study Results", self)
         self._result_list = QListWidget(self)
+        self._comparison_table = QTableWidget(self)
+        self._comparison_table.setColumnCount(5)
+        self._comparison_table.setHorizontalHeaderLabels(("Electrical Quantity", "Left", "Right", "Delta (R-L)", "Unit / Base"))
+        self._comparison_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._comparison_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._comparison_table.setVisible(False)
         self._transient_result_view = TransientResultViewWidget(self)
         self._archive_heading = QLabel("Archived Executions", self)
         self._archive_search = QLineEdit(self)
@@ -112,6 +118,7 @@ class StudyCasesPanelWidget(QWidget):
         self._archive_rows: tuple[object, ...] = ()
         self._compare_archive = QPushButton("Compare Selected Executions", self)
         self._compare_archive.clicked.connect(self._compare_selected_archives)
+        self._compare_archive.setEnabled(False)
         self._run = QPushButton("Run Study", self)
         self._run.clicked.connect(self._run_selected)
         self._run_draft = QPushButton("Run Draft Study", self)
@@ -135,12 +142,14 @@ class StudyCasesPanelWidget(QWidget):
         layout.addWidget(self._cancel)
         layout.addWidget(self._result_heading)
         layout.addWidget(self._result_list)
+        layout.addWidget(self._comparison_table)
         layout.addWidget(self._transient_result_view)
         layout.addWidget(self._archive_heading)
         layout.addWidget(self._archive_search)
         layout.addWidget(self._archive_list)
         layout.addWidget(self._compare_archive)
         self._archive_list.currentRowChanged.connect(self._on_archive_selected)
+        self._archive_list.itemSelectionChanged.connect(self._update_archive_comparison_enabled)
         self._archive_search.textChanged.connect(self._on_archive_search_changed)
         self.set_result_details("Select a completed study to inspect its results.", ())
 
@@ -168,12 +177,26 @@ class StudyCasesPanelWidget(QWidget):
             for row in self._case_rows:
                 study_type = str(getattr(row, "study_type", "study"))
                 status = str(getattr(row, "status", "unknown"))
+                status_label = {"started": "running", "ready": "ready"}.get(status, status)
                 freshness = "" if bool(getattr(row, "current", True)) else " [STALE]"
                 display_name = str(getattr(row, "display_name", study_type))
                 message = str(getattr(row, "message", "") or "")
                 suffix = f" — {message}" if message else ""
-                labels.append(f"{display_name} [{status}]{freshness}{suffix}")
+                labels.append(f"{display_name} [{status_label}]{freshness}{suffix}")
             self._list.addItems(tuple(labels))
+            for index, row in enumerate(self._case_rows):
+                details = tuple(getattr(row, "details", ()) or ())
+                message = str(getattr(row, "message", "") or "")
+                tooltip_lines = [
+                    f"Study Case: {getattr(row, 'display_name', 'Study')}",
+                    f"Type: {getattr(row, 'study_type', 'unknown')}",
+                    f"Status: { {'started': 'running', 'ready': 'ready'}.get(str(getattr(row, 'status', 'unknown')), str(getattr(row, 'status', 'unknown'))) }",
+                    f"Revision freshness: {'CURRENT' if bool(getattr(row, 'current', True)) else 'STALE'}",
+                ]
+                if message:
+                    tooltip_lines.append(f"Status detail: {message}")
+                tooltip_lines.extend(details)
+                self._list.item(index).setToolTip("\n".join(tooltip_lines))
             restored_index = next((i for i, row in enumerate(self._case_rows)
                                    if getattr(row, "study_id", None) == previous_id), -1)
             if restored_index >= 0:
@@ -233,9 +256,21 @@ class StudyCasesPanelWidget(QWidget):
                     f"{str(getattr(row, 'record_id', ''))[:8]}"
                 )
                 self._archive_list.addItem(label)
-                self._archive_list.item(self._archive_list.count() - 1).setData(
-                    32, getattr(row, "record_id", None)
-                )
+                item = self._archive_list.item(self._archive_list.count() - 1)
+                item.setData(32, getattr(row, "record_id", None))
+                tooltip = [
+                    f"Archive record: {getattr(row, 'record_id', 'unknown')}",
+                    f"Saved at (UTC): {getattr(row, 'saved_at', 'unknown')}",
+                    f"Study Case: {getattr(row, 'study_id', 'unknown')}",
+                    f"Project: {getattr(row, 'project_id', 'unknown')}",
+                    f"Activation generation: {getattr(row, 'activation_generation', 'unknown')}",
+                    f"Source revision: {getattr(row, 'source_revision', 'unknown')}",
+                    f"Study type/status: {getattr(row, 'study_type', 'unknown')} / {getattr(row, 'status', 'unknown')}",
+                ]
+                message = str(getattr(row, "message", "") or "").strip()
+                if message:
+                    tooltip.append(f"Message: {message}")
+                item.setToolTip("\n".join(tooltip))
             restored = next((
                 index for index, row in enumerate(self._archive_rows)
                 if getattr(row, "record_id", None) == previous_id
@@ -244,6 +279,7 @@ class StudyCasesPanelWidget(QWidget):
                 self._archive_list.setCurrentRow(restored)
         finally:
             self._archive_list.blockSignals(blocked)
+        self._update_archive_comparison_enabled()
 
     def set_archive_selection_handler(
         self, handler: Callable[[UUID | None], object] | None
@@ -256,6 +292,18 @@ class StudyCasesPanelWidget(QWidget):
         self, handler: Callable[[tuple[UUID, ...]], object] | None
     ) -> None:
         self._archive_comparison_handler = handler
+        self._update_archive_comparison_enabled()
+
+    def _update_archive_comparison_enabled(self) -> None:
+        selected_count = len(self.selected_archived_record_ids())
+        self._compare_archive.setEnabled(
+            self._archive_comparison_handler is not None and selected_count == 2
+        )
+        self._compare_archive.setToolTip(
+            "Select exactly two archived executions to compare their provenance and compatible numerical values."
+            if selected_count == 2
+            else "Select exactly two archived executions to enable comparison."
+        )
 
     def selected_archived_record_ids(self) -> tuple[UUID, ...]:
         values = []
@@ -275,6 +323,7 @@ class StudyCasesPanelWidget(QWidget):
         return value if isinstance(value, UUID) else None
 
     def _on_archive_selected(self, _index: int) -> None:
+        self._update_archive_comparison_enabled()
         if self._archive_selection_handler is not None:
             self._archive_selection_handler(self.selected_archived_record_id())
 
@@ -284,6 +333,8 @@ class StudyCasesPanelWidget(QWidget):
 
     def set_transient_result(self, result: TransientResultPresentationReadModel) -> None:
         """Display complete aligned transient samples and their event timeline."""
+        self._comparison_table.setRowCount(0)
+        self._comparison_table.setVisible(False)
         self._result_heading.setText(
             "Archived Transient Stability Result"
             if result.historical
@@ -296,7 +347,52 @@ class StudyCasesPanelWidget(QWidget):
         self._transient_result_view.set_result(result)
         self._transient_result_view.setVisible(True)
 
+
+    def set_archive_comparison_result(self, result: object) -> None:
+        """Render the Application comparison read model without recalculating values."""
+        self._transient_result_view.clear_result()
+        self._result_heading.setText("Archived Study Execution Comparison")
+        self._result_list.clear()
+        left = getattr(result, "left", None)
+        right = getattr(result, "right", None)
+        summary = (
+            f"Compatibility: {'COMPATIBLE' if getattr(result, 'compatible', False) else 'INCOMPATIBLE'}",
+            str(getattr(result, "compatibility_message", "")),
+            f"Same source revision: {getattr(result, 'same_source_revision', 'unknown')}",
+            f"Same activation generation: {getattr(result, 'same_activation_generation', 'unknown')}",
+            f"Numerical comparison: {getattr(result, 'numeric_comparison_status', 'unknown')}",
+        )
+        for line in summary:
+            self._result_list.addItem(line)
+        for label, record in (("LEFT", left), ("RIGHT", right)):
+            if record is None:
+                continue
+            for line in (
+                f"{label} — Study Case: {getattr(record, 'study_id', 'unknown')}",
+                f"{label} — Project: {getattr(record, 'project_id', 'unknown')}",
+                f"{label} — Record / saved: {getattr(record, 'record_id', 'unknown')} / {getattr(record, 'saved_at', 'unknown')}",
+                f"{label} — Type / status: {getattr(record, 'study_type', 'unknown')} / {getattr(record, 'status', 'unknown')}",
+                f"{label} — Activation / source revision: {getattr(record, 'activation_generation', 'unknown')} / {getattr(record, 'source_revision', 'unknown')}",
+            ):
+                self._result_list.addItem(line)
+        deltas = tuple(getattr(result, "numeric_deltas", ()) or ())
+        self._comparison_table.setRowCount(len(deltas))
+        for row_index, delta in enumerate(deltas):
+            values = (
+                getattr(delta, "path", "—"),
+                getattr(delta, "left_value", "—"),
+                getattr(delta, "right_value", "—"),
+                getattr(delta, "delta", "—"),
+                " / ".join(str(value) for value in (getattr(delta, "unit", None), getattr(delta, "base", None)) if value not in (None, "")) or "—",
+            )
+            for column, value in enumerate(values):
+                self._comparison_table.setItem(row_index, column, QTableWidgetItem(str(value)))
+        self._comparison_table.setVisible(bool(deltas))
+        self._comparison_table.resizeColumnsToContents()
+
     def set_result_details(self, title: str, lines: Iterable[str]) -> None:
+        self._comparison_table.setRowCount(0)
+        self._comparison_table.setVisible(False)
         self._transient_result_view.clear_result()
         self._result_heading.setText(str(title))
         self._result_list.clear()

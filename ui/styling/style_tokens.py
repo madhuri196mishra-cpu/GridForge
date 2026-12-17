@@ -51,9 +51,9 @@ class StyleTokens:
     state_disabled: str = "#5B6570"
 
     engineering_bus: str = "#E6C35A"
-    engineering_connection: str = "#AEB8C4"
-    engineering_line: str = "#7DB7E8"
-    engineering_cable: str = "#B58BE8"
+    engineering_connection: str = "#52606D"
+    engineering_line: str = "#28658F"
+    engineering_cable: str = "#6E4B91"
     engineering_terminal: str = "#6CC5A0"
     engineering_protection: str = "#E08A72"
     engineering_control: str = "#7CC4C9"

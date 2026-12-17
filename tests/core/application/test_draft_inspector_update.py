@@ -106,7 +106,12 @@ def test_draft_engineering_update_reaches_draft_network_and_emits_event():
     assert application.read_network().elements == ()
     assert len(events) == 1
     assert events[0].payload["operation"] == "execute"
-    assert application.revision == before_revision
+    # DraftNetwork is persisted inside the project package, so authoring
+    # mutations advance project dirty-state revision without changing the
+    # committed electrical topology or SLD presentation revision.
+    assert application.revision.model_revision == before_revision.model_revision + 1
+    assert application.revision.topology_revision == before_revision.topology_revision
+    assert application.revision.presentation_revision == before_revision.presentation_revision
 
 
 def test_draft_engineering_update_rejects_wrong_identity_scope():

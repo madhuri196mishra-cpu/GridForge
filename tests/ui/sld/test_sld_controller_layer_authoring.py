@@ -251,7 +251,7 @@ def test_delete_selection_fails_closed_for_unsupported_core_equipment_type():
         simple_wires=(),
     )
 
-    with pytest.raises(ValueError, match="not yet supported"):
+    with pytest.raises(ValueError, match="Semantic deletion is not available"):
         controller.delete_selection()
 
     assert controller._application.commands == []

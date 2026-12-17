@@ -11,7 +11,7 @@ from ui.equipment.symbol.symbol_registry import SymbolRegistry
 
 
 def test_draft_projection_and_terminal_snap_anchors_share_persisted_rotation():
-    equipment = EquipmentRegistry()
+    equipment = EquipmentRegistry.create_default()
     symbols = SymbolRegistry()
     register_builtin_symbols(symbols)
     factory = DraftPresentationFactory(equipment, symbols)
@@ -19,7 +19,7 @@ def test_draft_projection_and_terminal_snap_anchors_share_persisted_rotation():
         "draft_id": "draft-transformer-1",
         "equipment_type": "transformer",
         "display_name": "Draft Transformer",
-        "terminal_contract": ("HV", "LV"),
+        "terminal_contract": ("FROM", "TO"),
         "placement": (120.0, 80.0),
         "presentation": {"rotation": 90.0},
         "validation_state": {},
@@ -39,7 +39,7 @@ def test_draft_projection_and_terminal_snap_anchors_share_persisted_rotation():
     item = factory.create_node(projected.nodes[0])
     anchors = item.snap_points()
     assert len(anchors) == 2
-    definition_anchor = item._definition.get_terminal_anchor("HV")
+    definition_anchor = item._definition.get_terminal_anchor("FROM")
     expected = item.mapToScene(
         QPointF(float(definition_anchor[0]), float(definition_anchor[1]))
     )
@@ -53,7 +53,7 @@ def test_draft_projection_and_terminal_snap_anchors_share_persisted_rotation():
             x=120.0,
             y=80.0,
             rotation=0.0,
-            terminal_roles=("HV", "LV"),
+            terminal_roles=("FROM", "TO"),
             presentation={},
             validation_state={},
         )

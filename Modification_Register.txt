@@ -15322,3 +15322,529 @@ Date: 2026-12-10
 
 
 2026-12-10 | SLD canvas projection | Preserve explicitly supplied custom presentation layers while ensuring the implicit `default` layer is always present for physical instrumentation wiring projection. This aligns standalone projection with the SLD document invariant; does not weaken the wiring guard or mutate Core. Verification: targeted instrumentation wiring projection workflow pending.
+
+======================================================================
+
+GridForge V2 — Align unsupported SLD deletion regression with canonical error
+Date: 2026-12-10
+
+- Retained the unsupported Core equipment fixture introduced in the prior
+  correction, and aligned its expected error text with the current typed
+  semantic-deletion boundary ("Semantic deletion is not available").
+- This is a regression assertion correction only; production deletion
+  behavior and fail-closed semantics are unchanged.
+- Targeted SLD layer-authoring verification pending; no issue closed.
+
+======================================================================
+
+GridForge V2 — SLD layer command result metadata correction
+Date: 2026-12-10
+
+- Corrected the layer creation/update result metadata to read the typed
+  SLDPresentationLayer.layer_id attribute rather than treating the layer
+  dataclass as a dictionary.
+- The exception occurred after the document layer-state replacement, causing
+  CommandManager to roll back an otherwise valid layer mutation. The corrected
+  accessor lets the transaction complete and preserves undo/redo history.
+- Verification pending; no issue closed.
+
+
+======================================================================
+
+GridForge V2 — SLD orphan-route regression wording aligned with identity boundary
+Date: 2026-12-10
+
+- Updated the orphan SLD route-edit regression to assert the production
+  boundary: route editing requires an explicit Core, DraftNetwork or
+  physical carrier identity.
+- The presentation-only connection intentionally has no semantic identity;
+  route editing remains rejected. This corrects stale test wording only and
+  does not relax route-edit eligibility or synthesize an identity.
+- Targeted SLD connection-item verification pending; no issue closed.
+
+
+======================================================================
+
+GridForge V2 — SLD mixed-selection rollback regression aligned with typed validation boundary
+Date: 2026-12-10
+
+- Updated the mixed SLD/Core Simple Wire selection rollback test to expect
+  ValidationError for an invalid canonical endpoint-B removal request.
+- ValidationError is an ApplicationError and is intentionally propagated
+  unchanged by CommandManager after rolling back the active transaction.
+  The test continues to verify that the earlier SLD removal is restored and
+  no undo/redo history is recorded.
+- This is a regression expectation correction only; endpoint identity checks,
+  transaction rollback and public error typing are unchanged.
+- Targeted SLD lifecycle verification pending; no issue closed.
+
+
+======================================================================
+
+GridForge V2 — PR #1630 reconciliation against current main
+Date: 2026-12-10
+
+- Reconciled PR #1630 (head b68f0f7) against current authoritative main.
+- The breaker.phase_domain_pole_states and
+  disconnector.phase_domain_conductor_roles later_configuration
+  dispositions proposed by the PR are already present in
+  core/application/creation_schema.py on current main; no duplicate
+  production change was applied.
+- The PR's undo_project()/redo_project() test edits do not match the
+  current Application history API. Current main retains the canonical
+  undo(scope_kind="project") / redo(scope_kind="project") contract.
+- The PR's DraftConnection fixture adjustment was not transplanted
+  without need: current-main DraftNetwork commit-boundary workflow
+  48500594668 passed all 26 focused tests (job 148993661300).
+- The old PR workflow failures are therefore stale-baseline failures,
+  not evidence for applying the old branch's test/API changes to main.
+- Current-main full suite remains independently failing (102 failed,
+  1922 passed, 32 skipped) in unrelated UI regressions; this is not
+  represented as a clean full-suite verification.
+- Disposition: superseded by current main; do not merge or cherry-pick
+  stale PR commits. PR closure is administrative reconciliation only.
+- No engineering issue closed by this entry.
+
+======================================================================
+
+
+======================================================================
+
+GridForge V2 — Draft SLD rotation projection test fixture correction
+Date: 2026-12-10
+
+- Corrected the draft rotation projection regression fixture to compose
+  EquipmentRegistry.create_default() rather than an empty EquipmentRegistry.
+- The test creates a transformer DraftSLDCanvasNode and passes it through
+  DraftPresentationFactory; the factory correctly requires the canonical
+  equipment definition and symbol identity. Registering only built-in
+  symbols does not populate the equipment-definition registry.
+- Production projection/factory behavior is unchanged. The correction
+  aligns the test composition with the actual UI equipment catalogue.
+- Source/test commit: bdd7796ccd907563a629b963ee8df536296272b6.
+- Targeted verification pending; no issue closed.
+
+======================================================================
+
+
+======================================================================
+
+GridForge V2 — SLD canvas regression fixture contract corrections
+Date: 2026-12-10
+
+1. Draft transformer rotation projection fixture
+- The canonical transformer symbol declares terminal anchors FROM/TO.
+  The test fixture incorrectly supplied HV/LV, so terminal-anchor lookup
+  failed before the rotation/snap invariant could be evaluated.
+- Corrected the draft terminal contract and expected anchor to FROM/TO.
+- Commit: 25910d5420ac3c4141755cb85b10048c59329a73.
+
+2. CanvasPlugin project-close synchronization fixture
+- Production SLDCanvasSurface exposes reset_document_state() and
+  CanvasPlugin correctly requires that contract when Application has no
+  active presentation document.
+- The test's fake _Surface omitted the method; added a minimal fake
+  implementation and document identity tracking to model the production
+  surface contract. Production behavior unchanged.
+- Commit: a8e6350b183e36e63eddcbdbca370e2ef4e0e73a.
+
+Verification: the prior run 48508254795 passed startup, runtime smoke,
+startup regressions, relevant regressions and all DraftNetwork boundary
+tests; full suite reported 102 failures, 1922 passes, 32 skips. These two
+fixture corrections were committed after that run; fresh targeted
+verification is pending. No issue closed.
+
+======================================================================
+
+
+======================================================================
+
+GridForge V2 — Draft equipment presentation update undo/redo correction
+Date: 2026-12-10
+
+- Corrected a production undo defect in DraftNetwork equipment updates.
+- Root cause: DraftNetwork.update_equipment() replaces the immutable
+  DraftEquipment object at its stable draft_id. The generic snapshot undo
+  inverse then called restore_state() without identifying that exact
+  transaction-created replacement, so restore_state() correctly rejected
+  the occupied identity as an unexpected collision.
+- Added an explicit expected_equipment_replacements guard to restore_state(),
+  mirroring the existing exact expected connection replacement contract.
+  The guard validates the captured identity and exact replacement object;
+  unrelated concurrent identity replacement remains rejected.
+- Updated DraftCommandHandlers.update_equipment() to capture the snapshot,
+  perform the immutable update, and register an inverse that authorizes only
+  the exact returned replacement object. Redo re-executes the same command
+  and registers a fresh inverse.
+- Commits: 537976b830f3f5f2f586b2deee8dd1aaf97aa6ee
+  and 2e625ab4e6b0872151c0e2cbbea54af0f195b168.
+- Targeted verification pending; no issue closed.
+
+======================================================================
+
+
+======================================================================
+
+GridForge V2 — SLD mouse coordinate fallback correction
+Date: 2026-12-10
+
+- Corrected MouseEventAdapter._map_to_scene() legacy-view fallback.
+- QPointF.toPoint() rounds fractional viewport coordinates. The fallback
+  contract/test requires deterministic integer truncation for legacy
+  mapToScene(QPoint) adapters; rounding 20.75 to 21 shifted the mapped
+  scene coordinate by one pixel.
+- The adapter now explicitly constructs QPoint(int(x), int(y)) after
+  normalizing to QPointF. The inverse viewport-transform path remains
+  fractional and unchanged.
+- Commit: d07544f486efd7455dd85e683c7354ffc640b1a2.
+- Targeted verification pending; no issue closed.
+
+======================================================================
+
+
+======================================================================
+
+GridForge V2 — Selection lookup ordering regression fixture correction
+Date: 2026-12-10
+
+- Corrected tests/ui/core/test_selection_manager.py to assert the documented
+  deterministic requested-identity order from get_items_for_ids().
+- The test requested ["line-1", "bus-1"] but expected (first bus, second line),
+  contradicting SelectionManager's explicit ordering by the input identity list.
+  Correct expectation is (second line, first bus). Production code unchanged.
+- Commit: 967e627c75cdbd84b8159b0fb6d408c3bb93ead1.
+- Targeted verification pending; no issue closed.
+
+======================================================================
+
+
+======================================================================
+
+GridForge V2 — Draft dirty-state revision test contract correction
+Date: 2026-12-10
+
+- Updated test_draft_engineering_update_reaches_draft_network_and_emits_event
+  to match the explicit RevisionService contract: DraftNetwork authoring is
+  serialized in the project package and draft.* commands participate in
+  project dirty-state tracking.
+- The test now asserts model_revision advances by one while topology_revision
+  and presentation_revision remain unchanged. This preserves the distinction
+  between persisted project authoring state and committed electrical topology.
+- Production revision tracking was unchanged.
+- Commit: 4c9971da44882609f715e461cc326ba4af9e7bc8.
+- Targeted verification pending; no issue closed.
+
+======================================================================
+
+
+======================================================================
+
+GridForge V2 — Instrumentation wiring SLD hover fixture correction
+Date: 2026-12-10
+
+- Added the missing canonical carrier_id (core-1) to the CABLE_CORE
+  instrumentation wiring projection fixture in
+  tests/test_sld_graphics_item_factory.py.
+- SLDGraphicsItemFactory requires carrier_kind, carrier_id and segment_index
+  to establish stable physical-carrier route identity. The fixture tested
+  tooltip presentation but omitted the required carrier identity.
+- Production behavior unchanged; no fallback identity is fabricated.
+- Commit: d2bad1bb99b2c72865a3a45f7976225b6461106c.
+- Targeted verification pending; no issue closed.
+
+======================================================================
+
+
+======================================================================
+
+GridForge V2 — SLD wire contrast correction
+Date: 2026-12-10
+
+- Corrected the default engineering_connection, engineering_line and
+  engineering_cable stroke colours for the white SLD canvas.
+- Previous normal-state stroke contrast against white was approximately
+  2.01:1, 2.14:1 and 2.68:1 respectively. Those pale 2px routes were
+  difficult to distinguish and could appear missing at normal zoom.
+- New colours provide approximately 6.46:1, 6.27:1 and 6.82:1 contrast
+  against white while retaining separate neutral, line and cable hues.
+- This is a presentation-only correction; endpoint identity, topology,
+  routing and connection ownership are unchanged.
+- Commit: c1ecd1135a2aafecb3cc61acdd23aa0c7d375483.
+- Verification: pending visual GUI acceptance and focused rendering checks.
+  No issue closed.
+
+======================================================================
+
+
+======================================================================
+
+GridForge V2 — DraftNetwork persistence generation rebasing
+Date: 2026-12-10
+
+- Corrected DraftNetwork deserialization so activation_generation is treated
+  as a runtime fencing token, not a durable generation that must match the
+  next project activation. Saved generation metadata is still type/range
+  validated before the draft is rebound to the active runtime generation.
+- DraftNetworkCollection validates its own saved generation and checks that
+  child DraftNetwork generation metadata agrees with the collection.
+- Added save/reopen regression coverage for saved generations 1, 2 and 7,
+  including draft Bus identities, endpoint attachments and engineer-authored
+  route bends; added multi-document rebasing and malformed metadata checks.
+- Source commit: 2b081db33b721f1398b0a451cfdd957704a06d17.
+- Verification: focused pytest execution pending; GUI save/reopen acceptance
+  remains unverified. Issue #1586 remains open pending verification.
+
+======================================================================
+
+
+======================================================================
+GridForge V2 — Studies workbench Power Flow result presentation
+Date: 2026-12-14
+Branch: studies/workspace-foundation-2026-12-14
+
+Corrections:
+- Preserved the specialized Power Flow engineering formatter in the active
+  Study Result formatting path. A later duplicate _result_lines definition
+  had shadowed the formatter and reduced Power Flow details to generic values.
+- Added a read-only Power Flow Bus Voltage table to the Study Results view.
+  The table is populated only from the published EngineeringPowerFlowResult
+  bus records and displays Bus ID, voltage pu, voltage kV and angle degrees.
+- Kept execution summary/provenance separate from structured Bus quantities.
+- Non-Power-Flow results leave the Bus table empty; no branch loading, losses,
+  limits or other unsupported quantities are inferred.
+
+Files:
+- ui/projection/study_projection.py
+- ui/workspace/engineering_workspace_tabs.py
+- Modification_Register.txt
+
+Verification boundary:
+- GitHub source fetch-back confirmed the formatter dispatch and Bus table
+  implementation on the Studies branch.
+- No tests, imports, CI, Qt runtime, application startup, GUI interaction,
+  solver execution or numerical engineering validation were run.
+- The Study Results workspace remains source-implemented, not GUI-accepted.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Studies workbench Short-Circuit result presentation
+Date: 2026-12-14
+Branch: studies/workspace-foundation-2026-12-14
+
+Corrections:
+- Added a dedicated bounded Short-Circuit result formatter using the
+  published ShortCircuitResult contract.
+- Present fault classification, faulted Bus identity, calculation status,
+  fault-current magnitude/angle, ground-current magnitude, sequence and
+  phase currents, source contributions, branch currents, terminal-current
+  status, conductor-current status, diagnostics and provenance when supplied.
+- Added a read-only contribution table for source and branch records,
+  retaining engineering identities, endpoints and published magnitude/angle.
+- Kept current units unspecified in the table because the displayed
+  contribution contracts do not provide one shared declared unit field.
+- Kept the Power Flow Bus Voltage table independent; switching result type
+  clears both structured tables before populating the applicable one.
+
+Files:
+- ui/projection/study_projection.py
+- ui/workspace/engineering_workspace_tabs.py
+- Modification_Register.txt
+
+Verification boundary:
+- Source edits committed and fetched back from the Studies branch.
+- No tests, imports, CI, Qt runtime, GUI interaction, solver execution,
+  scenario comparison or numerical engineering validation were run.
+- Short-Circuit result presentation is source-implemented, not GUI-accepted.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Studies editor region composition guard
+Date: 2026-12-14
+Branch: studies/workspace-foundation-2026-12-14
+
+Corrections:
+- Made the Studies editor production composition explicitly validate its
+  injected Study Cases Explorer and contextual Inspector regions.
+- The Study Cases panel remains the single authoring/execution surface
+  bound to StudyCaseController; no duplicate case lifecycle was introduced.
+- Retained the Motor Dynamics dashboard as the contextual transient-study
+  inspector. Published Study Results remains the central canvas.
+- The composition root now fails early if either required Studies region is
+  missing or left as a construction placeholder.
+
+Files:
+- main.py
+- Modification_Register.txt
+
+Verification boundary:
+- Source change committed; fetch-back verification follows.
+- No tests, imports, CI, Qt runtime, application startup or GUI interaction
+  were run. This is a composition guard, not GUI acceptance.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Study Case configuration and provenance in Explorer
+Date: 2026-12-14
+Branch: studies/workspace-foundation-2026-12-14
+
+Corrections:
+- Extended the StudyCaseRow projection with bounded configuration and
+  source-revision detail lines from the immutable Application definition.
+- Study Case Explorer rows now expose case identity, type, lifecycle status,
+  revision freshness, status message, configuration and source revision
+  through the row tooltip without changing the visible compact list layout.
+- Kept execution, cancellation, draft execution and case creation on the
+  existing StudyCaseController/Application path.
+- Configuration and revision details are projected read-only; no mutable
+  duplicate configuration model was introduced in the UI.
+
+Files:
+- ui/projection/study_projection.py
+- ui/panels/study_cases_panel.py
+- Modification_Register.txt
+
+Verification boundary:
+- Both source files committed and fetched back for content verification.
+- No tests, imports, CI, Qt runtime, application startup or GUI interaction
+  were run. Source implementation is not GUI acceptance.
+======================================================================
+
+
+======================================================================
+GridForge V2 — retain latest Study Case execution provenance
+Date: 2026-12-14
+Branch: studies/workspace-foundation-2026-12-14
+
+Corrections:
+- Kept the latest terminal StudyResult in a separate projection cache so
+  starting a rerun does not erase the last known execution outcome.
+- Added bounded last-execution details to Study Case Explorer tooltips:
+  terminal status, project identity, activation generation, source revision,
+  draft provenance when present, and result message.
+- Exposed lifecycle "started" as "running" in the compact case list while
+  preserving the Application event status internally.
+- Cleared retained execution details on project close/load and projection
+  disposal to prevent cross-project leakage.
+- Kept execution and cancellation on the existing Application service path.
+
+Files:
+- ui/projection/study_projection.py
+- ui/panels/study_cases_panel.py
+- Modification_Register.txt
+
+Verification boundary:
+- Source committed and fetched back for content verification only.
+- No tests, imports, CI, Qt runtime, application startup or GUI interaction.
+======================================================================
+
+
+======================================================================
+GridForge V2 — archived execution provenance and comparison gating
+Date: 2026-12-14
+Branch: studies/workspace-foundation-2026-12-14
+
+Corrections:
+- Archived execution rows now expose record identity, UTC save time, Study
+  Case identity, project identity, activation generation, source revision,
+  study type/status and any published execution message in row tooltips.
+- The comparison action is enabled only when exactly two archive records
+  are selected and the existing comparison handler is connected.
+- Selection-count changes and archive refreshes update comparison availability.
+- Existing Application comparison service remains authoritative; no numerical
+  comparison or compatibility logic was duplicated in the UI.
+
+Files:
+- ui/panels/study_cases_panel.py
+- Modification_Register.txt
+
+Verification boundary:
+- Source fetched back for content verification only.
+- No tests, imports, CI, Qt runtime, application startup or GUI interaction.
+======================================================================
+
+======================================================================
+GridForge V2 — structured archived execution comparison
+Date: 2026-12-14
+Branch: studies/workspace-foundation-2026-12-14
+
+Corrections:
+- Added a read-only comparison table for Application-published numerical
+  deltas: quantity path, left value, right value, right-minus-left delta,
+  and supplied unit/engineering base.
+- Added paired LEFT/RIGHT provenance summaries for Study Case, project,
+  archive record, saved time, study type/status, activation generation and
+  source revision.
+- Compatibility and numeric-comparison status remain sourced from the
+  Application comparison read model. The UI does not calculate deltas.
+- Transient time-series remain in their dedicated presentation view and are
+  not flattened into this table.
+- The projection passes the existing comparison read model to the panel;
+  a bounded text fallback remains for alternate panel implementations.
+
+Files:
+- ui/panels/study_cases_panel.py
+- ui/projection/study_projection.py
+- Modification_Register.txt
+
+Verification boundary:
+- Source fetched back for content verification only.
+- No tests, imports, CI, Qt runtime, application startup or GUI interaction.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Reports workspace execution archive integration
+Date: 2026-12-14
+Branch: studies/workspace-foundation-2026-12-14
+
+Corrections:
+- Added an Execution Archive tab to the canonical Reports workspace,
+  separate from current published results and the transient run export list.
+- Archive rows retain record identity and expose Study Case, project and
+  source-revision provenance in tooltips.
+- Single selection displays historical execution provenance; exactly two
+  selected records enable comparison through the Application archive
+  comparison service.
+- Comparison shows compatibility, source/generation alignment, paired
+  LEFT/RIGHT provenance and Application-published numerical deltas in a
+  read-only table. No UI-side engineering arithmetic was introduced.
+- Selection identity is restored across archive refreshes where possible.
+
+Files:
+- ui/workspace/engineering_workspace_tabs.py
+- Modification_Register.txt
+
+Verification boundary:
+- Source fetched back for content verification only.
+- No tests, imports, CI, Qt runtime, application startup or GUI interaction.
+======================================================================
+
+
+======================================================================
+GridForge V2 — Reports Study Case, type and freshness filters
+Date: 2026-12-14
+Branch: studies/workspace-foundation-2026-12-14
+
+Corrections:
+- Added independent Study Case and Study Type filters to Published Study
+  Results and Execution Archive.
+- Published results add explicit Current and Stale state filtering based on
+  the published result current flag.
+- Archived executions remain explicitly historical and can be narrowed by
+  Study Case and Study Type; they are not mislabeled as current/stale.
+- Filter option lists are rebuilt from Application read models, preserve
+  still-valid selections, and fall back to All when a value vanishes.
+- Filtering changes item visibility only and retains existing provenance
+  and Application comparison paths.
+
+Files:
+- ui/workspace/engineering_workspace_tabs.py
+- Modification_Register.txt
+
+Verification boundary:
+- Source fetched back for content verification only.
+- No tests, imports, CI, Qt runtime, application startup or GUI interaction.
+======================================================================

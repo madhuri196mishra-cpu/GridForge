@@ -123,6 +123,7 @@ def test_instrumentation_wiring_item_exposes_cable_core_and_signal_tags_on_hover
         projection_source="instrumentation_wiring",
         properties={
             "carrier_kind": "CABLE_CORE",
+            "carrier_id": "core-1",
             "carrier_tag": "IC-001/1",
             "conductor_role": "SIGNAL",
             "segment_index": 1,

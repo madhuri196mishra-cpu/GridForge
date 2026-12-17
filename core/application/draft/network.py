@@ -838,6 +838,7 @@ class DraftNetwork:
         ],
         *,
         expected_replacements: Mapping[str, DraftConnection] | None = None,
+        expected_equipment_replacements: Mapping[str, DraftEquipment] | None = None,
     ) -> None:
         """Restore a transaction snapshot without replacing captured objects or overwriting collisions."""
         if not isinstance(snapshot, tuple) or len(snapshot) != 3:
@@ -861,10 +862,17 @@ class DraftNetwork:
         # the captured dictionaries. Never overwrite an unexpected object that
         # now occupies a captured identity, or silently discard an object that
         # was not part of this transaction's original state.
+        allowed_equipment_replacements = dict(expected_equipment_replacements or {})
+        if any(
+            key != item.draft_id or key not in equipment_snapshot
+            for key, item in allowed_equipment_replacements.items()
+        ):
+            raise ValueError("DraftNetwork rollback equipment replacement identities do not match the captured snapshot.")
         for identity, current in self._equipment.items():
-            if equipment_snapshot.get(identity) is not current:
+            captured = equipment_snapshot.get(identity)
+            if captured is not current and allowed_equipment_replacements.get(identity) is not current:
                 raise ValueError(
-                    f"Cannot restore DraftNetwork equipment {identity!r}: identity is occupied by a different object."
+                    f"Cannot restore DraftNetwork equipment {identity!r}: identity is occupied by an unexpected object."
                 )
         allowed_replacements = dict(expected_replacements or {})
         if any(
@@ -914,8 +922,20 @@ class DraftNetwork:
             raise ValueError("DraftNetwork revision must be a non-negative integer.")
         if snapshot_id is not None and (not isinstance(snapshot_id, str) or not snapshot_id.strip()):
             raise ValueError("DraftNetwork snapshot_id must be a non-empty string when supplied.")
-        if data.get("project_id", project_id) != project_id: raise ValueError("DraftNetwork project_id does not match project metadata.")
-        if data.get("activation_generation") is not None and int(data["activation_generation"]) > activation_generation: raise ValueError("DraftNetwork generation is newer than active project generation.")
+        if data.get("project_id", project_id) != project_id:
+            raise ValueError("DraftNetwork project_id does not match project metadata.")
+        # activation_generation is a runtime fencing token, not durable project
+        # identity. Validate the saved value as metadata, then rebase the loaded
+        # draft onto the caller's newly active runtime generation.
+        persisted_generation = data.get("activation_generation")
+        if persisted_generation is not None and (
+            isinstance(persisted_generation, bool)
+            or not isinstance(persisted_generation, int)
+            or persisted_generation < 1
+        ):
+            raise ValueError(
+                "Persisted DraftNetwork activation_generation must be a positive integer."
+            )
         draft = cls(project_id, activation_generation)
         for item in data.get("equipment", ()): draft.add_equipment(DraftEquipment.from_dict(item))
         for item in data.get("connections", ()): draft.add_connection(DraftConnection.from_dict(item))

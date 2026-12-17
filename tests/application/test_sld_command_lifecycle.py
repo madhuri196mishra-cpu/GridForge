@@ -465,7 +465,7 @@ def test_atomic_selection_batch_rolls_back_sld_removal_when_later_core_wire_chil
     ))
     application.clear_history()
 
-    with pytest.raises(ExecutionError):
+    with pytest.raises(ValidationError):
         application.execute(DeleteSelectionBatchCommand(
             document_id=document.document_id,
             commands=(

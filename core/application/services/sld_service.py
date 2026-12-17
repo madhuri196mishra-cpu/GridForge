@@ -3098,7 +3098,7 @@ class SLDService:
             message="SLD presentation layers updated.",
             metadata={
                 "presentation_operation": operation.rsplit(".", 1)[-1],
-                "layer_ids": tuple(layer["layer_id"] for layer in self.document.layers),
+                "layer_ids": tuple(layer.layer_id for layer in self.document.layers),
             },
         )
 
