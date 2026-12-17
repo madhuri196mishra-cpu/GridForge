@@ -27,6 +27,7 @@ class _Panel:
     def __init__(self) -> None:
         self.rows = ()
         self.messages = ()
+        self.validation_targets = ()
         self.cases = ()
         self.hierarchy = None
 
@@ -36,8 +37,9 @@ class _Panel:
     def set_messages(self, messages) -> None:
         self.messages = tuple(messages)
 
-    def set_validation_messages(self, messages) -> None:
+    def set_validation_messages(self, messages, *, targets=()) -> None:
         self.messages = tuple(messages)
+        self.validation_targets = tuple(targets)
 
     def set_cases(self, cases) -> None:
         self.cases = tuple(cases)
@@ -195,3 +197,59 @@ def test_study_projection_tracks_started_and_completed_application_state():
     assert panel.cases[0].status == "completed"
     projection.refresh(ProjectClosed())
     assert panel.cases == ()
+
+
+def test_validation_projection_suppresses_all_navigation_for_duplicate_sld_node_ids():
+    application = _Application()
+    application.validation = ValidationResult(
+        model_revision=8,
+        topology_revision=9,
+        issues=(
+            ValidationIssue(
+                code="SLD_NODE_ID_DUPLICATE",
+                message="Persistent SLD node identity 'node-7' is duplicated.",
+                severity=ValidationSeverity.ERROR,
+                element_id="node-7",
+                element_type="SLD_NODE",
+            ),
+            ValidationIssue(
+                code="SLD_NODE_ORPHANED",
+                message="SLD node 'node-7' is retained as an authored orphan.",
+                severity=ValidationSeverity.WARNING,
+                element_id="node-7",
+                element_type="SLD_NODE",
+            ),
+        ),
+        summary=ValidationSummary(errors=1, warnings=1, infos=0),
+    )
+    panel = _Panel()
+
+    ValidationProjection(application=application, panel=panel)
+
+    assert len(panel.messages) == 3
+    assert "SLD_NODE_ID_DUPLICATE" in panel.messages[1]
+    assert "SLD_NODE_ORPHANED" in panel.messages[2]
+    assert panel.validation_targets == ()
+
+
+def test_validation_projection_keeps_navigation_for_unique_sld_node_identity():
+    application = _Application()
+    application.validation = ValidationResult(
+        model_revision=8,
+        topology_revision=9,
+        issues=(
+            ValidationIssue(
+                code="SLD_NODE_ORPHANED",
+                message="SLD node 'node-8' is retained as an authored orphan.",
+                severity=ValidationSeverity.WARNING,
+                element_id="node-8",
+                element_type="SLD_NODE",
+            ),
+        ),
+        summary=ValidationSummary(errors=0, warnings=1, infos=0),
+    )
+    panel = _Panel()
+
+    ValidationProjection(application=application, panel=panel)
+
+    assert panel.validation_targets == ((1, "phase-domain:node:node-8", "node"),)
