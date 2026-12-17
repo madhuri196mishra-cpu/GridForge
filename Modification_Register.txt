@@ -21611,3 +21611,25 @@ SLD-31 — 2026-12-17
 - Hardened phase-domain transformer construction: HV and LV winding identifiers must be distinct; one Core terminal role cannot be claimed by both windings; duplicate conductor roles within a winding are rejected; phase and neutral conductors cannot share the same Core terminal; and a canonical (Bus ID, Bus attachment ID) slot cannot be reused by distinct winding terminals.
 - Multiphase A/B/C conductors may still share their explicitly declared winding terminal and attachment slot. Existing exact-one attachment requirement remains; no attachment ID, neutral, earth path or HV/LV galvanic connection is inferred.
 - Source correction only. No tests, imports, CI/workflows, startup, runtime, numerical or GUI checks were executed.
+
+
+======================================================================
+PROTECTION-EXPORT-02 — COORDINATION GRADE EVIDENCE CSV — 2026-12-17
+======================================================================
+
+- Protection scenario CSV records previously exposed only a boolean indicating
+  whether a coordination report existed. They did not emit the individual
+  CoordinationGrade records, obscuring nominal status/CTI versus conservative
+  tolerance status/CTI and the supporting timing-envelope evidence.
+- Added one separately addressable protection_coordination_grade row per
+  static coordination grade. The full tagged grade is preserved, including
+  nominal and tolerance CTI values/status/reasons, downstream/upstream exact
+  timing-envelope values and evidence references, and maximum breaker
+  clearing-time evidence. Scenario summaries now include the grade count.
+- Added a source regression using the archive-compatible tagged dataclass
+  representation to verify both nominal and tolerance fields and evidence
+  references survive CSV row generation.
+- Tests were authored but not executed. No imports, CI, runtime, GUI or
+  archive round-trip checks were performed. This export remains read-only and
+  does not rerun studies, dispatch trips or mutate breakers. PR #1696 remains
+  Draft; engineering acceptance is not implied.
