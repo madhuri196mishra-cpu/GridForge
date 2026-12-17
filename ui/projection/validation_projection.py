@@ -39,7 +39,11 @@ _SLD_CONNECTION_IDENTITY_CODES = frozenset({
 })
 
 
-def _diagnostic_navigation_target(issue: Any) -> tuple[str, str] | None:
+def _diagnostic_navigation_target(
+    issue: Any,
+    *,
+    ambiguous_node_ids: frozenset[str] = frozenset(),
+) -> tuple[str, str] | None:
     """Return a target only for explicitly supported SLD identity contracts.
 
     ValidationIssue.element_id is not a single namespace: some SLD_NODE
@@ -55,6 +59,8 @@ def _diagnostic_navigation_target(issue: Any) -> tuple[str, str] | None:
     identity = identity.strip()
 
     if code in _SLD_NODE_IDENTITY_CODES and element_type == "SLD_NODE":
+        if identity in ambiguous_node_ids:
+            return None
         return f"phase-domain:node:{identity}", "node"
     if code in _SLD_CONNECTION_IDENTITY_CODES and element_type == "SLD_CONNECTION":
         return f"phase-domain:connection:{identity}", "connection"
@@ -98,13 +104,26 @@ class ValidationProjection:
             rows = [
                 f"Validation - errors: {summary.errors}, warnings: {summary.warnings}, info: {summary.infos}"
             ]
+            # A duplicate identity diagnostic makes every occurrence of that
+            # node ID ambiguous. Suppress navigation for all sibling issues
+            # carrying the same ID, not only the duplicate warning itself.
+            ambiguous_node_ids = frozenset(
+                str(issue.element_id).strip()
+                for issue in result.issues
+                if (
+                    str(getattr(issue, "code", "") or "").strip() == "SLD_NODE_ID_DUPLICATE"
+                    and str(getattr(issue, "element_type", "") or "").strip().upper() == "SLD_NODE"
+                    and isinstance(getattr(issue, "element_id", None), str)
+                    and issue.element_id.strip()
+                )
+            )
             for issue in result.issues:
                 rows.append(
                     f"{issue.severity.value.upper()} {issue.code}"
                     f" [{issue.element_type or 'element'}:{issue.element_id}]"
                     f": {issue.message}"
                 )
-                target = _diagnostic_navigation_target(issue)
+                target = _diagnostic_navigation_target(issue, ambiguous_node_ids=ambiguous_node_ids)
                 if target is not None:
                     targets.append((len(rows) - 1, target[0], target[1]))
             self._messages = tuple(rows)
