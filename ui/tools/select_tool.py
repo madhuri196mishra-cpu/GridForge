@@ -628,7 +628,31 @@ class SelectTool(ToolBase):
             # never fall back to nearest-object snapping: that could silently
             # reconnect to a neighboring terminal.
             return None
-        snap = getattr(self.get_snap_system(), "snap", None)
+        snap_system = self.get_snap_system()
+        if hit.kind is CanvasHitKind.NODE and hit.node_kind == "bus":
+            bus_id = hit.object_id
+            exact_bus = getattr(snap_system, "snap_bus_attachment", None)
+            if not isinstance(bus_id, str) or not bus_id.strip() or not callable(exact_bus):
+                return None
+            try:
+                exact_result = exact_bus(
+                    position,
+                    bus_id=bus_id,
+                    object_tolerance=getattr(event, "endpoint_snap_tolerance_scene", None),
+                )
+            except (ApplicationError, RuntimeError, TypeError, ValueError):
+                return None
+            if (
+                getattr(exact_result, "snap_type", None) is SnapType.OBJECT
+                and getattr(exact_result, "bus_id", None) == bus_id
+                and isinstance(getattr(exact_result, "attachment_id", None), str)
+                and bool(exact_result.attachment_id.strip())
+            ):
+                return exact_result
+            # An explicit committed Bus body hit is scoped to that Bus. Do
+            # not let an unresolved attachment fall through to global snapping.
+            return None
+        snap = getattr(snap_system, "snap", None)
         if not callable(snap):
             return None
         try:
