@@ -23,6 +23,7 @@ class SLDEditor(QWidget):
     """Professional 2D SLD authoring surface with contextual secondary regions."""
 
     region_visibility_changed = Signal(str, bool)
+    workspace_preferences_changed = Signal()
 
     editor_type = "sld"
     DEFAULT_REGION_ID = "canvas"
@@ -293,6 +294,10 @@ class SLDEditor(QWidget):
             "center": center,
             "sidebar": sidebar,
         }
+        for splitter in self._region_splitters.values():
+            splitter.splitterMoved.connect(
+                lambda _position, _index: self.workspace_preferences_changed.emit()
+            )
         for frame in (
             header, document_tabs_region, shelf_region, settings_region, canvas_region,
             explorer_region, inspector_region, overlay_region,
@@ -683,6 +688,8 @@ class SLDEditor(QWidget):
                 self._restore_visibility[region_id] = visible
             self._sync_panel_buttons()
             self.region_visibility_changed.emit(region_id, bool(self.region_visibility(region_id)))
+            if user:
+                self.workspace_preferences_changed.emit()
             return
         was_visible = not frame.isHidden()
         if was_visible and not visible:
@@ -693,6 +700,8 @@ class SLDEditor(QWidget):
             self._apply_splitter_sizes(affected={region_id})
         self._sync_panel_buttons()
         self.region_visibility_changed.emit(region_id, bool(self.region_visibility(region_id)))
+        if user:
+            self.workspace_preferences_changed.emit()
 
     def update_contextual_regions(self) -> None:
         selected = getattr(getattr(self._editor_context, "engineering", None), "selected_ids", ()) or ()
@@ -746,6 +755,88 @@ class SLDEditor(QWidget):
         if callable(self._maximize_callback):
             self._maximize_callback(maximized)
 
+
+    def reset_workspace_preferences(self) -> None:
+        """Clear persisted user overrides so canonical editor defaults take effect."""
+        self._region_user_overrides.clear()
+        self._region_user_visibility.clear()
+        self._restore_visibility = {}
+        self._presentation_maximized = False
+        self._restore_button.setVisible(False)
+
+    def capture_workspace_preferences(self) -> dict[str, object]:
+        """Capture SLD presentation-only region visibility and splitter geometry."""
+        region_visibility = {
+            region_id: bool(self.region_visibility(region_id))
+            for region_id in (
+                "tool_shelf", "explorer", "tool_settings",
+                "sidebar", "overlay", "diagnostics",
+            )
+        }
+        splitter_sizes: dict[str, list[int]] = {}
+        splitter_proportions: dict[str, list[float]] = {}
+        for splitter_id, splitter in self._region_splitters.items():
+            sizes = [int(value) for value in splitter.sizes()]
+            total = sum(sizes)
+            if len(sizes) >= 2 and total > 0:
+                splitter_sizes[splitter_id] = sizes
+                splitter_proportions[splitter_id] = [value / total for value in sizes]
+        return {
+            "region_visibility": region_visibility,
+            "splitter_sizes": splitter_sizes,
+            "splitter_proportions": splitter_proportions,
+        }
+
+    def apply_workspace_preferences(self, preferences: object) -> None:
+        """Apply validated SLD preferences after canonical editor definition realization."""
+        values = preferences.to_dict() if callable(getattr(preferences, "to_dict", None)) else preferences
+        if not isinstance(values, dict):
+            raise TypeError("SLD workspace preferences must be a validated mapping.")
+        visibility = values.get("region_visibility", {})
+        sizes_by_splitter = values.get("splitter_sizes", {})
+        proportions_by_splitter = values.get("splitter_proportions", {})
+        if not isinstance(visibility, dict) or not isinstance(sizes_by_splitter, dict) or not isinstance(proportions_by_splitter, dict):
+            raise TypeError("SLD preference sections must be mappings.")
+
+        # Visibility is applied through the editor's established region API so
+        # panel buttons, contextual overrides and splitter collapse stay coherent.
+        for region_id, visible in visibility.items():
+            if region_id in {"tool_shelf", "explorer", "tool_settings", "sidebar", "overlay", "diagnostics"}:
+                if type(visible) is not bool:
+                    raise TypeError(f"Visibility for {region_id!r} must be bool.")
+                self.set_region_visible(region_id, visible, user=True)
+
+        for splitter_id in set(sizes_by_splitter) | set(proportions_by_splitter):
+            splitter = self._region_splitters.get(splitter_id)
+            if splitter is None:
+                raise ValueError(f"Unsupported SLD splitter: {splitter_id!r}")
+            supplied_sizes = sizes_by_splitter.get(splitter_id)
+            if supplied_sizes is not None:
+                sizes = list(supplied_sizes)
+                if len(sizes) != splitter.count():
+                    raise ValueError(f"Splitter {splitter_id!r} child count changed.")
+            else:
+                proportions = list(proportions_by_splitter[splitter_id])
+                if len(proportions) != splitter.count():
+                    raise ValueError(f"Splitter {splitter_id!r} child count changed.")
+                extent = splitter.width() if splitter.orientation() == Qt.Orientation.Horizontal else splitter.height()
+                extent = max(1, extent - splitter.handleWidth() * max(0, splitter.count() - 1))
+                sizes = [int(round(extent * value)) for value in proportions]
+                if sizes:
+                    sizes[-1] = max(0, extent - sum(sizes[:-1]))
+            if any(type(value) is not int or value < 0 for value in sizes) or sum(sizes) <= 0:
+                raise ValueError(f"Splitter {splitter_id!r} has infeasible dimensions.")
+            horizontal = splitter.orientation() == Qt.Orientation.Horizontal
+            for index, value in enumerate(sizes):
+                child = splitter.widget(index)
+                minimum = child.minimumWidth() if horizontal else child.minimumHeight()
+                if value > 0 and value < minimum:
+                    raise ValueError(
+                        f"Splitter {splitter_id!r} child {index} is below its minimum extent."
+                    )
+            splitter.setSizes(sizes)
+
+        self._sync_panel_buttons()
 
     def _canvas_composition(self):
         """Return the active canvas aggregate; do not create a second settings owner."""
