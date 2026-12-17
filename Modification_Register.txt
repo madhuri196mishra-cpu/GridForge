@@ -21046,3 +21046,36 @@ Verification boundary: GitHub source fetch-back and static content inspection on
   capture/restore, or rollback. Those remain explicit implementation gaps.
 - No tests, imports, application startup, GUI, CI or runtime checks were run,
   per the code-only instruction.
+
+
+======================================================================
+2026-12-17 — #1696 workspace preference realization integration
+======================================================================
+
+- Reconciled the contribution branch with the latest fetched #1696 integration
+  commit before implementation; retained the latest upstream tree and layered
+  only the contribution's four existing files during the merge commit.
+- WorkspaceManager now applies validated region visibility overrides to
+  immutable Area/Editor/Region definitions while remaining free of Qt imports.
+- WorkspaceController loads preferences before activation, persists active
+  editor changes, saves before workspace transitions/deactivation, and resets
+  only after canonical-default realization succeeds.
+- WorkspaceRealizer applies editor-supported splitter preferences inside the
+  existing realization transaction and restores the prior editor preference
+  snapshot when candidate realization fails.
+- EngineeringEditorHost exposes lookup through its existing editor registry;
+  no parallel editor registry or workspace state owner was introduced.
+- SLDEditor captures and restores its existing body/center/sidebar splitter
+  dimensions and proportions, region visibility, and emits preference-change
+  notifications for user visibility and splitter movement.
+- Reset clears SLD user overrides before canonical EditorDefinition defaults
+  are re-applied. Stored overrides are removed only after successful reset.
+- Preferences remain QSettings UI state, outside .gridforge project data,
+  Application revisions and Core engineering state.
+- Remaining: equivalent splitter capture/apply adapters for Control,
+  Protection and Studies editors; broader activation wiring review; source-level
+  compatibility review of every workspace composition path; testing and GUI
+  acceptance are not performed under the code-only restriction.
+- Verification: GitHub source fetch-back and static source inspection only.
+  No tests, imports, application startup, CI, workflows, GUI/runtime checks or
+  numerical studies were run.
