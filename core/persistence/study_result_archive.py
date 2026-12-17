@@ -31,7 +31,7 @@ from uuid import UUID, uuid4
 import numpy as np
 
 from core.application.revision import ProjectRevision
-from core.application.study import StudyResult
+from core.application.study import StudyExecutionManifest, StudyResult
 from core.analysis.transient_scenario import (
     PowerFlowOperatingPointSnapshot,
     TransientEventScenarioItem,
@@ -55,7 +55,7 @@ from core.solver.short_circuit.result import (
 
 
 ARCHIVE_FORMAT = "GridForgeStudyResult"
-ARCHIVE_SCHEMA_VERSION = 9
+ARCHIVE_SCHEMA_VERSION = 10
 
 
 class StudyResultArchiveError(RuntimeError):
@@ -721,6 +721,20 @@ class StudyResultArchive:
             "draft_document_id": result.draft_document_id,
             "draft_snapshot_id": result.draft_snapshot_id,
             "draft_revision": result.draft_revision,
+            "execution_manifest": (None if result.execution_manifest is None else {
+                "manifest_version": result.execution_manifest.manifest_version,
+                "study_id": str(result.execution_manifest.study_id),
+                "project_id": result.execution_manifest.project_id,
+                "activation_generation": result.execution_manifest.activation_generation,
+                "study_type": result.execution_manifest.study_type,
+                "source_revision": cls._revision_payload(result.execution_manifest.source_revision),
+                "topology_revision": result.execution_manifest.topology_revision,
+                "solver_provenance_status": result.execution_manifest.solver_provenance_status,
+                "solver_resolutions": _encode_value(result.execution_manifest.solver_resolutions),
+                "draft_document_id": result.execution_manifest.draft_document_id,
+                "draft_snapshot_id": result.execution_manifest.draft_snapshot_id,
+                "draft_revision": result.execution_manifest.draft_revision,
+            }),
         }
 
     def save(self, result: StudyResult) -> ArchivedStudyResult:
@@ -812,6 +826,8 @@ class StudyResultArchive:
                 if schema_version < 5
                 else legacy_payload_fields | {"draft_document_id", "draft_snapshot_id", "draft_revision"}
             )
+            if schema_version >= 10:
+                expected_payload_fields = expected_payload_fields | {"execution_manifest"}
             if set(payload) != expected_payload_fields:
                 raise StudyResultArchiveError("Study Result archive payload contains missing or unknown fields.")
             unsigned = {key: envelope[key] for key in ("format", "schema_version", "record_id", "saved_at", "payload")}
@@ -880,6 +896,49 @@ class StudyResultArchive:
             metadata = _decode_value(payload.get("metadata", {}), schema_version=schema_version)
             if not isinstance(metadata, Mapping):
                 raise StudyResultArchiveError("Restored Study Result metadata must be an object.")
+            manifest = None
+            if schema_version >= 10 and payload.get("execution_manifest") is not None:
+                manifest_data = payload["execution_manifest"]
+                manifest_fields = {
+                    "manifest_version", "study_id", "project_id", "activation_generation",
+                    "study_type", "source_revision", "topology_revision",
+                    "solver_provenance_status", "solver_resolutions",
+                    "draft_document_id", "draft_snapshot_id", "draft_revision",
+                }
+                if not isinstance(manifest_data, Mapping) or set(manifest_data) != manifest_fields:
+                    raise StudyResultArchiveError("Persisted StudyExecutionManifest has missing or unknown fields.")
+                manifest_revision_data = manifest_data["source_revision"]
+                if not isinstance(manifest_revision_data, Mapping):
+                    raise StudyResultArchiveError("Persisted StudyExecutionManifest revision must be an object.")
+                try:
+                    manifest_revision = ProjectRevision(
+                        model_revision=manifest_revision_data["model_revision"],
+                        topology_revision=manifest_revision_data["topology_revision"],
+                        presentation_revision=manifest_revision_data["presentation_revision"],
+                        persisted_revision=manifest_revision_data["persisted_revision"],
+                        instrumentation_revision=manifest_revision_data["instrumentation_revision"],
+                        protection_equipment_revision=manifest_revision_data["protection_equipment_revision"],
+                        protection_configuration_revision=manifest_revision_data["protection_configuration_revision"],
+                    )
+                    raw_resolutions = _decode_value(manifest_data["solver_resolutions"], schema_version=schema_version)
+                    if not isinstance(raw_resolutions, tuple) or any(not isinstance(item, Mapping) for item in raw_resolutions):
+                        raise ValueError("solver_resolutions must be a sequence of objects")
+                    manifest = StudyExecutionManifest(
+                        manifest_version=manifest_data["manifest_version"],
+                        study_id=UUID(str(manifest_data["study_id"])),
+                        project_id=manifest_data["project_id"],
+                        activation_generation=manifest_data["activation_generation"],
+                        study_type=manifest_data["study_type"],
+                        source_revision=manifest_revision,
+                        topology_revision=manifest_data["topology_revision"],
+                        solver_provenance_status=manifest_data["solver_provenance_status"],
+                        solver_resolutions=raw_resolutions,
+                        draft_document_id=manifest_data["draft_document_id"],
+                        draft_snapshot_id=manifest_data["draft_snapshot_id"],
+                        draft_revision=manifest_data["draft_revision"],
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise StudyResultArchiveError(f"Persisted StudyExecutionManifest is invalid: {exc}") from exc
             result = StudyResult(
                 study_id=study_id,
                 project_id=project_id,
@@ -893,6 +952,7 @@ class StudyResultArchive:
                 draft_document_id=payload.get("draft_document_id"),
                 draft_snapshot_id=payload.get("draft_snapshot_id"),
                 draft_revision=payload.get("draft_revision"),
+                execution_manifest=manifest,
             )
             record_id = UUID(str(envelope["record_id"]))
             if path.name != f"{result.study_id}.{record_id}.json":
