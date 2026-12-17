@@ -404,3 +404,28 @@ def test_application_transient_presentation_exposes_discontinuity_sides():
     assert boundary.post_terminal_voltages["BUS-GEN1"] == 0.0 + 0.0j
     assert boundary.pre_topology_revision == 7
     assert boundary.post_topology_revision == 8
+
+
+def test_integrity_verification_reports_symlinked_json_record_without_following_it(tmp_path):
+    archive = StudyResultArchive(tmp_path)
+    original = _study_result(_transient_result())
+    archive.save(original)
+    record_path = next(tmp_path.rglob("*.json"))
+    alias = record_path.with_name(f"{original.study_id}.{uuid4()}.json")
+
+    try:
+        alias.symlink_to(record_path)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"Symlink creation is unavailable on this platform: {exc}")
+
+    report = archive.verify(original.project_id, activation_generation=original.activation_generation)
+
+    assert report.scanned_count == 2
+    assert report.valid_record_ids == (next(iter([archive.load_latest(
+        original.project_id, original.activation_generation, original.study_id
+    )])).record_id,)
+    assert report.status == "partial"
+    assert any(
+        name == alias.name and "symbolic link" in message
+        for name, message in report.invalid_records
+    )
