@@ -23,6 +23,7 @@ class SLDEditor(QWidget):
     """Professional 2D SLD authoring surface with contextual secondary regions."""
 
     region_visibility_changed = Signal(str, bool)
+    workspace_preferences_changed = Signal()
 
     editor_type = "sld"
     DEFAULT_REGION_ID = "canvas"
@@ -293,6 +294,10 @@ class SLDEditor(QWidget):
             "center": center,
             "sidebar": sidebar,
         }
+        for splitter in self._region_splitters.values():
+            splitter.splitterMoved.connect(
+                lambda _position, _index: self.workspace_preferences_changed.emit()
+            )
         for frame in (
             header, document_tabs_region, shelf_region, settings_region, canvas_region,
             explorer_region, inspector_region, overlay_region,
@@ -693,6 +698,8 @@ class SLDEditor(QWidget):
             self._apply_splitter_sizes(affected={region_id})
         self._sync_panel_buttons()
         self.region_visibility_changed.emit(region_id, bool(self.region_visibility(region_id)))
+        if user:
+            self.workspace_preferences_changed.emit()
 
     def update_contextual_regions(self) -> None:
         selected = getattr(getattr(self._editor_context, "engineering", None), "selected_ids", ()) or ()
