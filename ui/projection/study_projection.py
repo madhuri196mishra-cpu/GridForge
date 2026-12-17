@@ -768,6 +768,15 @@ class StudyProjection:
             self._cases = ()
             self._selected_study_id = None
             self._panel.set_cases(())
+            # Archive history and integrity are scoped to the active project.
+            # Clear them on close so the next/empty workspace cannot display
+            # evidence belonging to the previously active project.
+            clear_archived_results = getattr(self._panel, "set_archived_results", None)
+            if callable(clear_archived_results):
+                clear_archived_results(())
+            clear_archive_verification = getattr(self._panel, "set_archive_verification", None)
+            if callable(clear_archive_verification):
+                clear_archive_verification(None)
             self._show_empty_result()
             self._notify_results_changed()
             return
