@@ -16,7 +16,7 @@ from __future__ import annotations
 from .workspace_layout import WorkspaceLayout
 from .workspace_manager import WorkspaceManager
 from .workspace_preference_store import WorkspacePreferenceStore
-from .workspace_realizer import WorkspaceRealizer
+from .workspace_realizer import WorkspacePreferenceRealizationError, WorkspaceRealizer
 from .workspace_state import WorkspaceState
 
 
@@ -75,11 +75,19 @@ class WorkspaceController:
         self.save_preferences()
         preferences = self._preference_store.load(workspace_id)
         candidate = self._manager.prepare_activate(workspace_id, preferences=preferences)
-        self._realizer.realize(
-            candidate.layout,
-            workspace_id=candidate.workspace_id,
-            preferences=preferences,
-        )
+        try:
+            self._realizer.realize(
+                candidate.layout,
+                workspace_id=candidate.workspace_id,
+                preferences=preferences,
+            )
+        except WorkspacePreferenceRealizationError:
+            # Reject stale/incompatible presentation overrides without making
+            # the canonical engineering workspace unavailable.
+            self._preference_store.reset(workspace_id)
+            self._preference_store.sync()
+            candidate = self._manager.prepare_activate(workspace_id)
+            self._realizer.realize(candidate.layout, workspace_id=candidate.workspace_id)
         committed = self._manager.commit(candidate)
         self._bind_preference_changes()
         return committed
@@ -93,11 +101,17 @@ class WorkspaceController:
             raise RuntimeError("No default workspace is configured.")
         preferences = self._preference_store.load(workspace_id)
         candidate = self._manager.prepare_activate_default(preferences=preferences)
-        self._realizer.realize(
-            candidate.layout,
-            workspace_id=candidate.workspace_id,
-            preferences=preferences,
-        )
+        try:
+            self._realizer.realize(
+                candidate.layout,
+                workspace_id=candidate.workspace_id,
+                preferences=preferences,
+            )
+        except WorkspacePreferenceRealizationError:
+            self._preference_store.reset(workspace_id)
+            self._preference_store.sync()
+            candidate = self._manager.prepare_activate_default()
+            self._realizer.realize(candidate.layout, workspace_id=candidate.workspace_id)
         committed = self._manager.commit(candidate)
         self._bind_preference_changes()
         return committed
