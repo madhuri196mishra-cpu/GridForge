@@ -21568,3 +21568,23 @@ SLD-31 — 2026-12-17
   branch projection before invoking the real delete command. It is source-only;
   no tests/imports/runtime/GUI checks were run.
 - Corrected the prior SLD-30 regression module's Transaction import dependency.
+
+======================================================================
+PROTECTION-EVIDENCE-01 — 2026-12-17
+======================================================================
+
+- Extended Study Result CSV export to emit Application-validated
+  scenario_input_evidence as independently addressable
+  protection_relay_input_evidence records, keyed by scenario, Protection
+  element and RelayInput.
+- Exported derived/presented RelayInput provenance separately from each
+  physical source sample's provenance. The full ProtectionDecision JSON and
+  complete measurement-sample records remain preserved.
+- Corrected decision identity extraction for tagged archived/live dataclass
+  records by reading the nested fields mapping; decision records now retain
+  the canonical Protection element identity instead of falling back to the
+  decision-list index.
+- Added focused regression coverage for RelayInput evidence, presented
+  provenance, source-sample provenance and stable decision identity.
+- Source and test changes fetched back from the contribution branch. Tests,
+  imports, CI, runtime and GUI checks have not been run.
