@@ -178,8 +178,48 @@ class StudyResultExportService:
                                 json.dumps(provenance_value, ensure_ascii=False),
                             )
                 for index, decision in enumerate(decisions):
-                    identity = str(decision.get("element_id", index)) if isinstance(decision, dict) else str(index)
-                    yield ("protection_decision", f"{scenario_id}:{identity}", json.dumps(decision, ensure_ascii=False))
+                    decision_fields = decision.get("fields") if isinstance(decision, dict) else None
+                    if not isinstance(decision_fields, dict):
+                        decision_fields = decision if isinstance(decision, dict) else {}
+                    identity = str(decision_fields.get("element_id", index))
+                    decision_identity = f"{scenario_id}:{identity}"
+                    yield ("protection_decision", decision_identity, json.dumps(decision, ensure_ascii=False))
+
+                    # Decision metadata carries the Application-validated
+                    # scenario RelayInput evidence. Export it as addressable
+                    # records as well as retaining the complete decision JSON.
+                    decision_metadata = decision_fields.get("metadata")
+                    decision_metadata = decision_metadata if isinstance(decision_metadata, dict) else {}
+                    input_evidence = decision_metadata.get("scenario_input_evidence")
+                    if isinstance(input_evidence, dict):
+                        for input_name, evidence in sorted(input_evidence.items()):
+                            if not isinstance(evidence, dict):
+                                continue
+                            input_identity = f"{decision_identity}:{input_name}"
+                            yield (
+                                "protection_relay_input_evidence",
+                                input_identity,
+                                json.dumps(evidence, ensure_ascii=False),
+                            )
+                            presented_provenance = evidence.get("presented_provenance")
+                            if isinstance(presented_provenance, dict):
+                                for key, value in sorted(presented_provenance.items()):
+                                    yield (
+                                        "protection_relay_input_provenance",
+                                        f"{input_identity}:{key}",
+                                        json.dumps(value, ensure_ascii=False),
+                                    )
+                            sample_provenance = evidence.get("sample_provenance")
+                            if isinstance(sample_provenance, list):
+                                for sample_index, sample_details in enumerate(sample_provenance):
+                                    if not isinstance(sample_details, dict):
+                                        continue
+                                    for key, value in sorted(sample_details.items()):
+                                        yield (
+                                            "protection_relay_input_sample_provenance",
+                                            f"{input_identity}:{sample_index}:{key}",
+                                            json.dumps(value, ensure_ascii=False),
+                                        )
                 for index, diagnostic in enumerate(diagnostics):
                     yield ("protection_diagnostic", f"{scenario_id}:{index}", json.dumps(diagnostic, ensure_ascii=False))
             return
