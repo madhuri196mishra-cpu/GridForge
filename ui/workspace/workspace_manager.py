@@ -8,11 +8,15 @@
 
 from __future__ import annotations
 
-from typing import Mapping
+from dataclasses import replace
+from typing import TYPE_CHECKING, Mapping
 
 from .workspace_definition import WorkspaceDefinition
 from .workspace_layout import WorkspaceLayout
 from .workspace_state import WorkspaceState
+
+if TYPE_CHECKING:
+    from .workspace_preference_store import WorkspacePreferences
 
 
 class WorkspaceManager:
@@ -74,24 +78,91 @@ class WorkspaceManager:
         self._validate_workspace_id(workspace_id)
         return workspace_id in self._definitions
 
-    def prepare_activate(self, workspace_id: str) -> WorkspaceState:
+    def prepare_activate(
+        self,
+        workspace_id: str,
+        *,
+        preferences: WorkspacePreferences | None = None,
+    ) -> WorkspaceState:
         self._validate_workspace_id(workspace_id)
         definition = self._definitions.get(workspace_id)
         if definition is None:
             raise KeyError(f"Unknown workspace: {workspace_id!r}")
-        return WorkspaceState(workspace_id=definition.workspace_id, layout=WorkspaceLayout.from_areas(definition.areas))
+        areas = self._apply_visibility_preferences(
+            definition.areas,
+            workspace_id=workspace_id,
+            preferences=preferences,
+        )
+        return WorkspaceState(
+            workspace_id=definition.workspace_id,
+            layout=WorkspaceLayout.from_areas(areas),
+        )
 
-    def prepare_activate_default(self) -> WorkspaceState:
+    def prepare_activate_default(
+        self,
+        *,
+        preferences: WorkspacePreferences | None = None,
+    ) -> WorkspaceState:
         if self._default_workspace_id is None:
             raise RuntimeError("No default workspace is configured.")
-        return self.prepare_activate(self._default_workspace_id)
+        return self.prepare_activate(self._default_workspace_id, preferences=preferences)
 
-    def prepare_layout(self, layout: WorkspaceLayout) -> WorkspaceState:
+    def prepare_layout(
+        self,
+        layout: WorkspaceLayout,
+        *,
+        preferences: WorkspacePreferences | None = None,
+    ) -> WorkspaceState:
         if not isinstance(layout, WorkspaceLayout):
             raise TypeError("layout must be a WorkspaceLayout.")
         if self._active_workspace_id is None:
             raise RuntimeError("No workspace is currently active.")
-        return WorkspaceState(workspace_id=self._active_workspace_id, layout=layout)
+        areas = self._apply_visibility_preferences(
+            layout.areas,
+            workspace_id=self._active_workspace_id,
+            preferences=preferences,
+        )
+        return WorkspaceState(
+            workspace_id=self._active_workspace_id,
+            layout=WorkspaceLayout.from_areas(areas),
+        )
+
+    @staticmethod
+    def _apply_visibility_preferences(
+        areas: tuple,
+        *,
+        workspace_id: str,
+        preferences: WorkspacePreferences | None,
+    ) -> tuple:
+        if preferences is None:
+            return areas
+        preference_workspace = getattr(preferences, "workspace_id", None)
+        visibility = getattr(preferences, "region_visibility", None)
+        if preference_workspace != workspace_id or not isinstance(visibility, Mapping):
+            raise TypeError("preferences must be a validated record for the requested workspace.")
+        supported = {
+            region.region_id
+            for area in areas
+            for region in area.editor.regions
+        }
+        unknown = set(visibility) - supported
+        if unknown:
+            raise ValueError(f"Preferences reference unknown workspace regions: {sorted(unknown)!r}")
+        if any(not isinstance(key, str) or not isinstance(value, bool) for key, value in visibility.items()):
+            raise TypeError("Region visibility preferences must map region IDs to bool values.")
+        return tuple(
+            replace(
+                area,
+                editor=replace(
+                    area.editor,
+                    regions=tuple(
+                        replace(region, visible=visibility.get(region.region_id, region.visible))
+                        for region in area.editor.regions
+                    ),
+                ),
+            )
+            for area in areas
+        )
 
     def prepare_reset_active(self) -> WorkspaceState:
         if self._active_workspace_id is None:
