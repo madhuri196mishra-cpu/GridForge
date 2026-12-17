@@ -21133,3 +21133,11 @@ Verification boundary: GitHub source fetch-back and static content inspection on
 - Preference changes from both region visibility and splitter movement are connected to the controller persistence callback.
 - QSettings remains the presentation-preference authority; no .gridforge project package, Application revision, or Core electrical state is changed.
 - No tests, imports, application startup, CI/workflows, GUI/runtime checks or numerical studies were run. Static GitHub fetch-back only, as required.
+
+
+[2026-12-17] SLD electrical insertion — canonical creation parameter enforcement:
+- ElectricalInsertionService now derives required engineering fields from the canonical Application CreationDefinition instead of maintaining a second incomplete required-field table.
+- New Breaker, Disconnector, Transformer and CT series insertions must provide the required fields declared by the canonical creation schema before any child command mutates Core.
+- Existing equipment insertion explicitly disables new-creation required-field checks while retaining type, endpoint, conductor-construction and current-state validation; existing equipment is reused rather than recreated.
+- Added focused regression coverage for missing canonical fields and existing-equipment reuse. Tests were not executed, per instruction.
+- Verification: GitHub source fetch-back only; no imports, tests, CI, GUI/runtime or numerical checks run.
