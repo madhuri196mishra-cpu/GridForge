@@ -1596,62 +1596,90 @@ class SelectTool(ToolBase):
     def _scene(self) -> Any:
         return getattr(self.get_selection_manager(), "scene", None)
 
-    def select_draft_wire_for_reconnect(self, connection_id: str) -> bool:
-        """Select an active DraftNetwork Simple Wire and arm its canonical reconnect hit."""
-        if not isinstance(connection_id, str) or not connection_id.strip():
-            return False
-        if not self.is_active:
+    def select_simple_wire_for_reconnect(self, connection_id: str) -> bool:
+        """Select one projected committed or draft Simple Wire by canonical identity."""
+        if not isinstance(connection_id, str) or not connection_id.strip() or not self.is_active:
             return False
         scene = self._scene()
         items_method = getattr(scene, "items", None)
         if not callable(items_method):
             return False
+        matching_items = []
         for item in tuple(items_method()):
             if not isinstance(item, SLDConnectionItem):
                 continue
-            if getattr(item, "draft_connection_id", None) != connection_id:
-                continue
-            if str(getattr(item, "connection_kind", "") or "").upper() != "SIMPLE_WIRE":
-                return False
+            core_match = getattr(item, "core_connection_id", None) == connection_id
+            draft_match = getattr(item, "draft_connection_id", None) == connection_id
+            if core_match != draft_match:
+                matching_items.append((item, core_match))
+        if len(matching_items) != 1:
+            return False
+        item, committed = matching_items[0]
+        if str(getattr(item, "connection_kind", "") or "").upper() != "SIMPLE_WIRE":
+            return False
+        try:
+            source, target = item.visual_endpoints()
+            midpoint = (
+                (float(source[0]) + float(target[0])) / 2.0,
+                (float(source[1]) + float(target[1])) / 2.0,
+            )
+            hit_data = item.insertion_target(midpoint)
+            hit = CanvasHitTarget.from_connection_item(item, hit_data)
+        except (RuntimeError, ReferenceError, TypeError, ValueError, IndexError):
+            return False
+        if (
+            hit.kind is not CanvasHitKind.SIMPLE_WIRE_SEGMENT
+            or (hit.core_connection_id == connection_id) != committed
+            or (hit.draft_connection_id == connection_id) == committed
+        ):
+            return False
+        if self._locked_layer_for_hit(hit) is not None:
+            return False
+        self._selected_draft_wire_hit = hit
+        views_getter = getattr(scene, "views", None)
+        if callable(views_getter):
             try:
-                source, target = item.visual_endpoints()
-                midpoint = (
-                    (float(source[0]) + float(target[0])) / 2.0,
-                    (float(source[1]) + float(target[1])) / 2.0,
-                )
-                hit_data = item.insertion_target(midpoint)
-                hit = CanvasHitTarget.from_connection_item(item, hit_data)
-            except (RuntimeError, ReferenceError, TypeError, ValueError, IndexError):
-                return False
-            if (
-                hit.kind is not CanvasHitKind.SIMPLE_WIRE_SEGMENT
-                or hit.draft_connection_id != connection_id
-            ):
-                return False
-            if self._locked_layer_for_hit(hit) is not None:
-                return False
-            self._selected_draft_wire_hit = hit
-            views_getter = getattr(scene, "views", None)
-            if callable(views_getter):
-                try:
-                    views = tuple(views_getter())
-                except (RuntimeError, TypeError):
-                    views = ()
-                if views:
-                    center_on = getattr(views[0], "centerOn", None)
-                    if callable(center_on):
-                        center_on(item)
-            self._handle_connection_click(connection_id, 0)
-            self._clear_pointer_state()
-            return True
-        return False
+                views = tuple(views_getter())
+            except (RuntimeError, TypeError):
+                views = ()
+            if views:
+                center_on = getattr(views[0], "centerOn", None)
+                if callable(center_on):
+                    center_on(item)
+        self._handle_connection_click(connection_id, 0)
+        self._clear_pointer_state()
+        return True
 
-    def arm_selected_draft_wire_reconnect(self) -> bool:
-        """Validate the selected draft wire and enter endpoint-choice mode."""
+    def select_draft_wire_for_reconnect(self, connection_id: str) -> bool:
+        """Backward-compatible DraftNetwork-only Inspector entry point."""
+        if not isinstance(connection_id, str) or not connection_id.strip():
+            return False
+        scene = self._scene()
+        items_method = getattr(scene, "items", None)
+        if not callable(items_method):
+            return False
+        if not any(
+            isinstance(item, SLDConnectionItem)
+            and getattr(item, "draft_connection_id", None) == connection_id
+            and getattr(item, "core_connection_id", None) is None
+            for item in tuple(items_method())
+        ):
+            return False
+        return self.select_simple_wire_for_reconnect(connection_id)
+
+    def arm_selected_simple_wire_reconnect(self) -> bool:
+        """Validate the selected committed or draft wire and enter endpoint-choice mode."""
         selected_hit = getattr(self, "_selected_draft_wire_hit", None)
         if selected_hit is None:
             return False
         return self._arm_draft_wire_reconnect(selected_hit)
+
+    def arm_selected_draft_wire_reconnect(self) -> bool:
+        """Backward-compatible alias for the unified Simple Wire reconnect flow."""
+        selected_hit = getattr(self, "_selected_draft_wire_hit", None)
+        if selected_hit is None or getattr(selected_hit, "draft_connection_id", None) is None:
+            return False
+        return self.arm_selected_simple_wire_reconnect()
 
     def _arm_draft_wire_reconnect(self, selected_hit: CanvasHitTarget) -> bool:
         """Arm reconnect for exactly one current Core or Draft Simple Wire identity."""

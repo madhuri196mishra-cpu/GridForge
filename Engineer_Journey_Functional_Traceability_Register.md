@@ -1424,3 +1424,10 @@ Status: source present — unverified. No tests, imports, CI, startup, runtime, 
 
 - SLD-RC-12: Reconnect commands carry captured project identity, activation generation and SLD document identity. Application validates all three inside the transactional pre-commit boundary; inverse commands retain the same scope.
 - Status: source present — unverified. Transactional stale-project/document rejection and undo/redo acceptance remain unverified.
+
+
+### SLD Terminal Inspector — committed Simple Wire reconnect — 2026-12-17
+
+- SLD-08 / SLD-17: Terminal Inspector exposes the canonical Reconnect action for both draft and committed Simple Wire terminal references. The action selects exactly one matching projected SLD connection, rejects duplicate/ambiguous hits and locked layers, and arms the existing SelectTool reconnect interaction.
+- Committed reconnect continues through ReconnectSimpleWireConnectionCommand and Application/Core/SLD transaction; draft reconnect continues through ReconnectDraftConnectionCommand. The Inspector adds no direct mutation path.
+- Status: source present — unverified. Inspector rendering, focus behavior, committed/draft click-through, stale document handling and live Qt acceptance remain open.

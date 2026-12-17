@@ -20994,3 +20994,10 @@ Verification boundary: GitHub source fetch-back and static content inspection on
 - Reconnect command now carries the captured project_id, activation_generation and document_id as immutable payload scope; its inverse preserves the same scope.
 - Application pre-commit validates that scope under the command execution boundary before mutating the SLD companion. This closes the gap where a project/document switch could occur after UI preflight but before command dispatch.
 - Static source fetch-back only; no tests, imports, CI, runtime, GUI, save/reopen or undo/redo checks were run.
+
+
+[2026-12-17] SLD Terminal Inspector committed-wire reconnect entry point:
+- Generalized the Inspector-to-canvas reconnect focus path from DraftNetwork-only to one uniquely projected committed Core or draft Simple Wire identity. Duplicate/ambiguous projection hits fail closed; locked layers remain non-editable.
+- Terminal Inspector now exposes Reconnect for valid committed Simple Wire references as well as draft Simple Wire references. Both call the same SelectTool selection/arming methods and existing S/T → exact terminal snap → preview → Application command workflow.
+- Retained Draft-only method names as compatibility wrappers. No new command, connection registry, Core mutation path or Inspector-owned engineering state was added.
+- Static source fetch-back only; no tests, imports, CI, runtime, Qt or GUI checks were run.

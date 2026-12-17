@@ -557,7 +557,7 @@ class PropertiesPanelWidget(QWidget):
         self._refresh_sld_annotation_controls()
 
     def _activate_terminal_wire_reconnect(self, connection_id: str) -> None:
-        """Focus the named draft wire, then enter the existing reconnect workflow."""
+        """Focus a committed or draft Simple Wire, then arm canonical reconnect."""
         controller = self._creation_controller
         set_tool = getattr(controller, "set_tool", None)
         manager_getter = getattr(controller, "get_tool_manager", None)
@@ -572,20 +572,20 @@ class PropertiesPanelWidget(QWidget):
             manager = manager_getter()
             get_tool = getattr(manager, "get_tool", None)
             select_tool = get_tool("select") if callable(get_tool) else None
-            focus_wire = getattr(select_tool, "select_draft_wire_for_reconnect", None)
+            focus_wire = getattr(select_tool, "select_simple_wire_for_reconnect", None)
             if not callable(focus_wire) or not focus_wire(connection_id):
                 if self._validation_label is not None:
                     self._validation_label.setText(
-                        f"Reconnect unavailable: draft Simple Wire {connection_id} is not present "
+                        f"Reconnect unavailable: Simple Wire {connection_id} is not present "
                         "in the active SLD projection, or its layer is locked."
                     )
                 return
-            arm_reconnect = getattr(select_tool, "arm_selected_draft_wire_reconnect", None)
+            arm_reconnect = getattr(select_tool, "arm_selected_simple_wire_reconnect", None)
             if not callable(arm_reconnect) or not arm_reconnect():
                 if self._validation_label is not None:
                     self._validation_label.setText(
-                        f"Reconnect unavailable: {connection_id} could not be validated against "
-                        "the active DraftNetwork."
+                        f"Reconnect unavailable: {connection_id} could not be validated "
+                        "against the active Core/Draft network and document."
                     )
                 return
         except (RuntimeError, TypeError, ValueError, KeyError) as exc:
@@ -2259,17 +2259,27 @@ class PropertiesPanelWidget(QWidget):
                     if integrity not in {"valid", "draft"}:
                         detail.setProperty("role", "validationError")
                     self._form_layout.addRow(QLabel("Connection", self), detail)
-                    if (
+                    normalized_kind = connection_kind.strip().upper().replace("-", "_")
+                    is_draft_simple_wire = (
                         target.identity_kind == "draft_terminal"
                         and integrity == "draft"
+                        and normalized_kind == "SIMPLE_WIRE"
+                    )
+                    is_committed_simple_wire = (
+                        target.identity_kind == "equipment_terminal"
+                        and integrity == "valid"
+                        and normalized_kind == "SIMPLE_WIRE"
+                    )
+                    if (
+                        (is_draft_simple_wire or is_committed_simple_wire)
                         and connection_id != "Unidentified connection"
                     ):
                         reconnect_button = QPushButton(
                             f"Reconnect {connection_id}…", self
                         )
                         reconnect_button.setToolTip(
-                            "Activate Select Tool, select this Simple Wire on the SLD canvas, "
-                            "then press R to replace its source or target endpoint."
+                            "Activate Select Tool and arm the canonical Simple Wire reconnect. "
+                            "Choose S or T, then snap the replacement electrical terminal; Escape cancels."
                         )
                         reconnect_button.clicked.connect(
                             lambda checked=False, selected_id=connection_id:
