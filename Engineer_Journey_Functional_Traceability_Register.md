@@ -1672,3 +1672,12 @@ This contribution is code hardening and integration against the latest fetched #
 - Draft commit fixture correction: explicitly scope Bus endpoints to the active DraftNetwork when the Bus is itself a draft asset; Line/Cable replacement retains draft ownership for both original Bus endpoints.
 - Commit-boundary assertions now inspect the canonical nested topology endpoint mapping instead of assuming root-level equipment identity fields.
 - Source-level changes only; no local tests/imports/startup/CI/GUI/numerical checks run. New GitHub workflow verification is pending. PR #1696 remains Draft.
+
+
+### C-06 — Bus attachment Inspector continuity correction (2026-12-17)
+- Committed Bus attachment selection now has a dedicated Application read-model projection instead of being interpreted as an ordinary equipment terminal.
+- The committed Inspector resolves the exact canonical `bus_id + attachment_id`, validates the Bus attachment inventory entry, and lists only Simple Wire relationships incident to that exact attachment. Missing/ambiguous attachment identities and malformed/duplicate connection identities fail closed or remain visible as diagnostics.
+- Draft Bus attachment Inspector now lists its exact DraftNetwork Simple Wire incidences and peer endpoint identities.
+- Added a focused regression for draft attachment inspection and selection continuity through NetworkCommitted, NetworkChanged undo, and NetworkChanged redo, including stable draft/Core Bus identity mapping and connection references.
+- No Core topology, Application command, or duplicate endpoint authority was introduced. The projection remains read-only and UI-owned.
+- Verification boundary: source and regression authored; tests, imports, CI, runtime and GUI checks not executed. C-06 live acceptance remains open.
