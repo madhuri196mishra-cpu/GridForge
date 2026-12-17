@@ -1572,3 +1572,10 @@ This contribution is code hardening and integration against the latest fetched #
 - Status: implementation and regression source authored; tests not executed. Core insertion, SLD projection, persistence and undo/redo runtime acceptance remain pending.
 
 - Contribution tracking: Draft PR [#1823](https://github.com/SubhenduMishra29/GridForge/pull/1823), targeting `ui-rebuild/engineering-workbench-foundation` at base SHA `61628a7346b11218459a5d6df4884bb328ade06e`. Kept Draft; reconciliation and runtime acceptance remain pending.
+
+
+### SLD-08 — Committed Bus-scoped reconnect target resolution (2026-12-17)
+- Committed Bus body hits now carry an explicit presentation-only bus_body marker through CanvasHitTarget.
+- SelectTool routes the reconnect gesture to SnapSystem.snap_bus_attachment with the exact Bus identity. A missing or ambiguous attachment is rejected without global nearest-object fallback.
+- Added regression source for hit identity, exact attachment resolution and fail-closed behavior.
+- Status: implementation and regression source authored; not executed. Live Bus-to-terminal and Bus-to-Bus reconnect, snapping, undo/redo and save/reopen acceptance remain open.
