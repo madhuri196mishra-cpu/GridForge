@@ -135,7 +135,7 @@ class ControlEditor(QWidget):
         region_visibility = {
             region_id: not frame.isHidden()
             for region_id, frame in self._region_widgets.items()
-            if frame is not None and region_id not in {"header", "canvas", "status"}
+            if frame is not None and region_id in {"tool_shelf", "tool_settings", "sidebar", "overlay", "diagnostics"}
         }
         splitter_sizes: dict[str, list[int]] = {}
         splitter_proportions: dict[str, list[float]] = {}
