@@ -21071,3 +21071,35 @@ Verification boundary: GitHub source fetch-back and static content inspection on
 - Target priority: structured equipment_id + terminal_role; otherwise selected endpoint B only when it is a canonical terminal EndpointReference. Bus-attachment or ambiguous identities remain status-only; no inferred locator.
 - Added focused tests for structured terminal identity and selected-terminal fallback.
 - Verification: source/test/register fetch-back and branch comparison only; tests/imports/CI/Qt runtime not executed.
+
+
+======================================================================
+2026-12-17 — #1696 transactional workspace preference realization
+======================================================================
+
+- Follow-up to the schema/persistence contract already reconciled by the
+  primary agent into #1696 at commit bfeb74355ccfd68a316e58b395a80a6b58539d73.
+- WorkspaceManager applies validated visibility overrides to immutable
+  Area/Editor/Region definitions and remains toolkit-independent (no Qt import).
+- WorkspaceController loads workspace-specific preferences before activation,
+  saves the active editor state on user region/splitter changes and before
+  workspace transitions/deactivation, and commits reset only after defaults
+  realize successfully.
+- WorkspaceRealizer applies editor-supported splitter preferences inside its
+  existing realization boundary and restores the prior captured preference
+  snapshot if candidate realization fails.
+- EngineeringEditorHost exposes lookup through its existing editor registry;
+  no competing editor registry or workspace manager is introduced.
+- SLDEditor captures/restores its body, center and sidebar splitter sizes and
+  proportions; captures user-toggleable region visibility; signals preference
+  changes on splitter movement and user visibility changes; and clears user
+  overrides before canonical reset defaults are applied.
+- Structural header/canvas/status regions are excluded from hideable preference
+  keys. The preference record remains immutable and backed by UI QSettings,
+  outside .gridforge project packages, Application revisions and Core state.
+- Remaining: Control, Protection and Studies need their own splitter capture/
+  apply adapters; verify all application composition paths; execute failure/
+  rollback and save/reopen acceptance when testing is authorized.
+- Verification: latest #1696 source fetch-back and static source inspection.
+  No tests, imports, startup, CI/workflows, GUI/runtime or numerical checks
+  were run, per code-only restriction.
