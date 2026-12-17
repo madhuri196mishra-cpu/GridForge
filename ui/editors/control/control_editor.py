@@ -176,6 +176,8 @@ class ControlEditor(QWidget):
         for region in getattr(definition, "regions", ()) or ():
             region_id = getattr(region, "region_id", "")
             frame = self._region_widgets.get(region_id)
+            if frame is not None and region_id not in {"header", "canvas", "status"}:
+                frame.setVisible(bool(getattr(region, "visible", True)))
             minimum = int(getattr(region, "minimum_size", 0) or 0)
             if frame is not None:
                 if region_id in {"tool_shelf", "sidebar"}: frame.setMinimumWidth(minimum)
