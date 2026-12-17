@@ -21237,3 +21237,11 @@ Verification boundary: GitHub source fetch-back and static content inspection on
 - Updated branch, transformer, switching-equipment and single-terminal Generator/Motor/Load graph builders to emit the aggregate kind only for Busbar nodes. No synthetic aggregate is assigned a fabricated SLD endpoint identity.
 - Added source-level regression assertions for all three phase roles, exact attachment references, and aggregate serialization/validation. This directly addresses the four failures in the existing phase-domain workflow at head `c6616c09a282767f4f277aba80c367642c0f13` (4 failed, 4 passed); tests were not rerun.
 - Commits: Core `b6bea96f4256af065f1f7c60e380021615e4f293`; regression `a1e056327691eae98b7eb400f61bb31c1097c4c3`. No tests/imports/CI/workflows/runtime/GUI checks were run.
+
+
+[2026-12-17] C-06 Bus attachment Inspector continuity:
+- Added a dedicated committed Bus-attachment read projection keyed by canonical Bus ID + attachment ID; it reads exact incident Simple Wire references from the Application NetworkReadModel rather than treating an attachment as an equipment terminal role.
+- Draft Bus attachment Inspector now exposes exact draft-wire incidence and peer endpoint identity.
+- Added a focused selection-projection regression covering draft → committed → undo → redo Inspector continuity and stable wire identity.
+- No Core/Application authority changes; projection remains read-only.
+- Source and regression authored only. Tests/imports/CI/runtime/GUI checks not executed; C-06 acceptance remains open.
