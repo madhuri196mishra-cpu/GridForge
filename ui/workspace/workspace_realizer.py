@@ -27,6 +27,10 @@ class WorkspaceRealizationError(RuntimeError):
     """Raised when a canonical workspace cannot be realized."""
 
 
+class WorkspacePreferenceRealizationError(WorkspaceRealizationError):
+    """Raised when stored presentation preferences are incompatible with an editor."""
+
+
 @dataclass(frozen=True, slots=True)
 class DockBinding:
     """Legacy panel/dock binding isolated from canonical workspace state."""
@@ -204,9 +208,14 @@ class WorkspaceRealizer:
                     apply_preferences = getattr(widget, "apply_workspace_preferences", None)
                     has_splitter_preferences = bool(preferences.splitter_sizes or preferences.splitter_proportions)
                     if callable(apply_preferences):
-                        apply_preferences(preferences)
+                        try:
+                            apply_preferences(preferences)
+                        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                            raise WorkspacePreferenceRealizationError(
+                                f"Stored preferences are incompatible with editor {editor_id!r}."
+                            ) from exc
                     elif has_splitter_preferences:
-                        raise WorkspaceRealizationError(
+                        raise WorkspacePreferenceRealizationError(
                             f"Editor {editor_id!r} does not support persisted splitter preferences."
                         )
                 self._focused_area_id = area.area_id
@@ -298,4 +307,4 @@ class WorkspaceRealizer:
             raise WorkspaceRealizationError("Active editor returned invalid workspace preferences.") from exc
 
 
-__all__ = ["DockBinding", "WorkspaceRealizationError", "WorkspaceRealizer"]
+__all__ = ["DockBinding", "WorkspaceRealizationError", "WorkspacePreferenceRealizationError", "WorkspaceRealizer"]
