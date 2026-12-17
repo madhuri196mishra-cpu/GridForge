@@ -6,13 +6,14 @@
 """Canonical Protection Area editor composed from explicit Regions."""
 
 from __future__ import annotations
-from ui.core.qt import QLabel, QHBoxLayout, QSplitter, QVBoxLayout, QWidget, Qt
+from ui.core.qt import QLabel, QHBoxLayout, QSplitter, QVBoxLayout, QWidget, Qt, Signal
 from ui.editors.common.editor_host import EditorRegionFrame
 from ui.editors.common.tool_shelf import ToolShelf, ToolSettingsPanel
 from ui.tools.tool_definition import contextual_tool_definitions
 
 
 class ProtectionEditor(QWidget):
+    workspace_preferences_changed = Signal()
     editor_type = "protection"
     DEFAULT_REGION_ID = "canvas"
 
@@ -101,6 +102,10 @@ class ProtectionEditor(QWidget):
         self._tool_settings = tool_settings_widget
         self._editor_context = None
         self._region_splitters = {"body": body, "left": left, "center": center, "sidebar": sidebar, "bottom": bottom}
+        for splitter in self._region_splitters.values():
+            splitter.splitterMoved.connect(
+                lambda _position, _index: self.workspace_preferences_changed.emit()
+            )
 
     def region_widget(self, region_id: str) -> QWidget | None:
         return self._region_widgets.get(region_id)
@@ -111,6 +116,8 @@ class ProtectionEditor(QWidget):
         for region in getattr(definition, "regions", ()) or ():
             region_id = getattr(region, "region_id", "")
             frame = self._region_widgets.get(region_id)
+            if frame is not None and region_id not in {"header", "canvas", "status"}:
+                frame.setVisible(bool(getattr(region, "visible", True)))
             minimum = int(getattr(region, "minimum_size", 0) or 0)
             if frame is not None:
                 if region_id in {"tool_shelf", "sidebar"}:
@@ -143,6 +150,81 @@ class ProtectionEditor(QWidget):
         status_height = preferred.get("status")
         if bottom.height() > 0 and diagnostics_height is not None and status_height is not None:
             bottom.setSizes([diagnostics_height, status_height])
+
+    def set_region_visible(self, region_id: str, visible: bool, *, user: bool = True) -> None:
+        frame = self._region_widgets.get(region_id)
+        if frame is None:
+            raise KeyError(f"Unknown editor region: {region_id!r}")
+        if region_id in {"header", "canvas", "status"}:
+            return
+        frame.setVisible(bool(visible))
+        if user:
+            self.workspace_preferences_changed.emit()
+
+    def reset_workspace_preferences(self) -> None:
+        """Canonical EditorDefinition reapplies defaults during realization."""
+        return
+
+    def capture_workspace_preferences(self) -> dict[str, object]:
+        region_visibility = {
+            region_id: not frame.isHidden()
+            for region_id, frame in self._region_widgets.items()
+            if frame is not None and region_id not in {"header", "canvas", "status"}
+        }
+        splitter_sizes: dict[str, list[int]] = {}
+        splitter_proportions: dict[str, list[float]] = {}
+        for splitter_id, splitter in self._region_splitters.items():
+            sizes = [int(value) for value in splitter.sizes()]
+            total = sum(sizes)
+            if splitter.count() >= 2 and len(sizes) == splitter.count() and total > 0:
+                splitter_sizes[splitter_id] = sizes
+                splitter_proportions[splitter_id] = [value / total for value in sizes]
+        return {"region_visibility": region_visibility, "splitter_sizes": splitter_sizes, "splitter_proportions": splitter_proportions}
+
+    def apply_workspace_preferences(self, preferences: object) -> None:
+        values = preferences.to_dict() if callable(getattr(preferences, "to_dict", None)) else preferences
+        if not isinstance(values, dict):
+            raise TypeError("Workspace preferences must be a validated mapping.")
+        visibility = values.get("region_visibility", {})
+        sizes_by_splitter = values.get("splitter_sizes", {})
+        proportions_by_splitter = values.get("splitter_proportions", {})
+        if not isinstance(visibility, dict) or not isinstance(sizes_by_splitter, dict) or not isinstance(proportions_by_splitter, dict):
+            raise TypeError("Workspace preference sections must be mappings.")
+        for region_id, visible in visibility.items():
+            frame = self._region_widgets.get(region_id)
+            if frame is None:
+                raise ValueError(f"Workspace region {region_id!r} is not realized by this editor.")
+            if region_id not in {"header", "canvas", "status"}:
+                if type(visible) is not bool:
+                    raise TypeError(f"Visibility for {region_id!r} must be bool.")
+                frame.setVisible(visible)
+        for splitter_id in set(sizes_by_splitter) | set(proportions_by_splitter):
+            splitter = self._region_splitters.get(splitter_id)
+            if splitter is None:
+                raise ValueError(f"Unsupported editor splitter: {splitter_id!r}")
+            supplied = sizes_by_splitter.get(splitter_id)
+            if supplied is not None:
+                sizes = list(supplied)
+                if len(sizes) != splitter.count():
+                    raise ValueError(f"Splitter {splitter_id!r} child count changed.")
+            else:
+                proportions = list(proportions_by_splitter[splitter_id])
+                if len(proportions) != splitter.count():
+                    raise ValueError(f"Splitter {splitter_id!r} child count changed.")
+                horizontal = splitter.orientation() == Qt.Orientation.Horizontal
+                extent = splitter.width() if horizontal else splitter.height()
+                extent = max(1, extent - splitter.handleWidth() * max(0, splitter.count() - 1))
+                sizes = [int(round(extent * value)) for value in proportions]
+                sizes[-1] = max(0, extent - sum(sizes[:-1]))
+            if any(type(value) is not int or value < 0 for value in sizes) or sum(sizes) <= 0:
+                raise ValueError(f"Splitter {splitter_id!r} has infeasible dimensions.")
+            horizontal = splitter.orientation() == Qt.Orientation.Horizontal
+            for index, value in enumerate(sizes):
+                child = splitter.widget(index)
+                minimum = child.minimumWidth() if horizontal else child.minimumHeight()
+                if value > 0 and value < minimum:
+                    raise ValueError(f"Splitter {splitter_id!r} child {index} is below its minimum extent.")
+            splitter.setSizes(sizes)
 
     def set_editor_context(self, context: object | None) -> None:
         self._editor_context = context
