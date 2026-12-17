@@ -12,7 +12,13 @@ from ui.canvas.mouse_event_adapter import MouseEventAdapter
 from ui.core.qt import QPointF, QGraphicsItem, QTransform
 from ui.core.selection_manager import SelectionManager
 from ui.projection.selection_projection_coordinator import SelectionProjectionCoordinator
-from core.application.events import ElementRemoved, ElementUpdated, MeasurementChannelChanged
+from core.application.events import (
+    ElementRemoved,
+    ElementUpdated,
+    MeasurementChannelChanged,
+    NetworkChanged,
+    NetworkCommitted,
+)
 from core.application.read_models import ElementReadModel, NetworkReadModel
 
 
@@ -741,6 +747,156 @@ def test_selection_projection_inspects_draft_bus_attachment_by_attachment_identi
     assert panel.target.identity_kind == "draft_bus_attachment"
     assert panel.target.attributes["attachment_id"] == "attachment-0"
     assert panel.target.attributes["read_only"] is True
+    coordinator.dispose()
+
+
+def test_bus_attachment_inspector_selection_survives_commit_undo_redo_with_wire_identity():
+    manager = SelectionManager()
+    draft_snapshot = {
+        "equipment": ({
+            "draft_id": "draft-bus-1",
+            "equipment_type": "bus",
+            "terminal_contract": (),
+        },),
+        "connections": ({
+            "connection_id": "draft-wire-1",
+            "connection_kind": "simple_wire",
+            "source": {
+                "kind": "bus", "object_id": "draft-bus-1",
+                "attachment_id": "attachment-0", "scope": "draft",
+            },
+            "target": {
+                "kind": "bus", "object_id": "existing-bus",
+                "attachment_id": "attachment-1", "scope": "core",
+            },
+        },),
+    }
+
+    def core_bus(bus_id, *, attachment_id=None, endpoint_id=None):
+        inventory = ()
+        if attachment_id is not None:
+            inventory = ({
+                "terminal_id": f"{bus_id}:{attachment_id}",
+                "terminal_role": attachment_id,
+                "attachment_id": attachment_id,
+                "endpoint_id": endpoint_id,
+            },)
+        return ElementReadModel(
+            object_id=bus_id,
+            element_type="BUS",
+            labels={"name": bus_id},
+            connectivity_refs=(),
+            attributes={"terminal_inventory": inventory, "in_service": True},
+        )
+
+    draft_bus = core_bus("core-bus-1", attachment_id="attachment-0", endpoint_id="wire-1")
+    peer_bus = core_bus("core-bus-2", attachment_id="attachment-1")
+    wire = SimpleNamespace(
+        connection_id="wire-1",
+        kind="SIMPLE_WIRE",
+        endpoint_a={
+            "kind": "bus",
+            "endpoint": {
+                "kind": "bus", "object_id": "core-bus-1",
+                "attachment_id": "attachment-0",
+            },
+        },
+        endpoint_b={
+            "kind": "bus",
+            "endpoint": {
+                "kind": "bus", "object_id": "core-bus-2",
+                "attachment_id": "attachment-1",
+            },
+        },
+    )
+    committed_network = NetworkReadModel(
+        elements=(draft_bus, peer_bus),
+        simple_wires=(wire,),
+    )
+    network_state = NetworkReadModel(elements=())
+    elements_by_id = {}
+    app = SimpleNamespace(
+        read_network=lambda: network_state,
+        read_element=lambda element_type, object_id: elements_by_id.get(object_id),
+        read_simple_wire=lambda connection_id: wire if connection_id == "wire-1" else None,
+        read_draft_network=lambda: draft_snapshot,
+    )
+    panel = _FakePanel()
+    coordinator = SelectionProjectionCoordinator(
+        selection_manager=manager,
+        application=app,
+        properties_panel=panel,
+    )
+
+    selected_draft_attachment = (
+        "draft-bus-1", "DRAFT_BUS_ATTACHMENT", "attachment-0"
+    )
+    manager.select_single(selected_draft_attachment, domain=manager.TERMINAL)
+    assert panel.target.identity_kind == "draft_bus_attachment"
+    assert panel.target.attributes["connection_count"] == 1
+    assert panel.target.attributes["connection_references"][0]["connection_id"] == "draft-wire-1"
+
+    created_elements = ({
+        "draft_id": "draft-bus-1",
+        "core_id": "core-bus-1",
+        "element_type": "bus",
+    },)
+    draft_snapshot = {"equipment": (), "connections": ()}
+    network_state = committed_network
+    elements_by_id.update({"core-bus-1": draft_bus, "core-bus-2": peer_bus})
+
+    coordinator.refresh(NetworkCommitted(metadata={"created_elements": created_elements}))
+
+    assert manager.get_selected_ids(domain=manager.TERMINAL) == (("core-bus-1", "attachment-0"),)
+    assert panel.target.identity_kind == "bus_attachment"
+    assert panel.target.display_type == "BUS_ATTACHMENT"
+    assert panel.target.attributes["attachment_id"] == "attachment-0"
+    assert panel.target.attributes["connection_count"] == 1
+    assert panel.target.attributes["connection_references"][0]["connection_id"] == "wire-1"
+    assert panel.target.attributes["connection_references"][0]["integrity_status"] == "valid"
+
+    draft_snapshot = {
+        "equipment": ({
+            "draft_id": "draft-bus-1",
+            "equipment_type": "bus",
+            "terminal_contract": (),
+        },),
+        "connections": ({
+            "connection_id": "draft-wire-1",
+            "connection_kind": "simple_wire",
+            "source": {
+                "kind": "bus", "object_id": "draft-bus-1",
+                "attachment_id": "attachment-0", "scope": "draft",
+            },
+            "target": {
+                "kind": "bus", "object_id": "existing-bus",
+                "attachment_id": "attachment-1", "scope": "core",
+            },
+        },),
+    }
+    network_state = NetworkReadModel(elements=())
+    elements_by_id.clear()
+    coordinator.refresh(NetworkChanged(
+        operation="undo",
+        metadata={"created_elements": created_elements},
+    ))
+
+    assert manager.get_selected_ids(domain=manager.TERMINAL) == (selected_draft_attachment,)
+    assert panel.target.identity_kind == "draft_bus_attachment"
+    assert panel.target.attributes["connection_count"] == 1
+    assert panel.target.attributes["connection_references"][0]["connection_id"] == "draft-wire-1"
+
+    draft_snapshot = {"equipment": (), "connections": ()}
+    network_state = committed_network
+    elements_by_id.update({"core-bus-1": draft_bus, "core-bus-2": peer_bus})
+    coordinator.refresh(NetworkChanged(
+        operation="redo",
+        metadata={"created_elements": created_elements},
+    ))
+
+    assert manager.get_selected_ids(domain=manager.TERMINAL) == (("core-bus-1", "attachment-0"),)
+    assert panel.target.identity_kind == "bus_attachment"
+    assert panel.target.attributes["connection_references"][0]["connection_id"] == "wire-1"
     coordinator.dispose()
 
 
