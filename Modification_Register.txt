@@ -21108,3 +21108,12 @@ Verification boundary: GitHub source fetch-back and static content inspection on
 - PT/CVT shunt rejection emits bus_attachment diagnostics for canonical Bus endpoints or structured bus_id + attachment_id details.
 - Added focused regressions for Bus target emission, structured identity precedence, locator selection mapping, legacy boolean compatibility and stale-target rejection.
 - Verification: source/test/register fetch-back only; tests/imports/CI/Qt runtime not executed.
+
+
+[2026-12-17] SLD-17 equipment-terminal diagnostic anchor navigation:
+- Added presentation-only focus_sld_diagnostic_target() for canonical endpoint and ordinary SLD targets.
+- Terminal `(equipment_id, terminal_role)` targets resolve against the active EquipmentItem snap_points(); exactly one matching anchor is required, then selection resolves to the owning node.
+- Retained exact Bus attachment anchor navigation and existing node/connection locator behavior.
+- Missing, hidden, stale or ambiguous endpoint targets fail closed; no new Core identity or guessed terminal is introduced.
+- Added tests for exact terminal anchor focus, Bus compatibility, ambiguous anchors and hidden equipment.
+- Verification: source/test/register fetch-back and branch comparison only; tests/imports/CI/Qt runtime not executed.
