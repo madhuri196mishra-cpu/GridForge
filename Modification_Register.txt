@@ -21028,3 +21028,10 @@ Verification boundary: GitHub source fetch-back and static content inspection on
 - Asserted canonical Controller.show_targeted_diagnostic identities and terminal selection domain; generic status-only fallback fails the regression.
 - The regression and Engineer Journey traceability update were already present on the latest #1696 head during reconciliation; this entry completes the Modification Register record.
 - Verification: source fetch-back and static comparison only; tests/imports/CI/Qt runtime/GUI navigation not executed.
+
+
+[2026-12-17] SLD-17 PT/CVT shunt rejection navigation:
+- Added one shunt rejection reporter for unsuccessful Application results, structured ApplicationError, retryable persistence gates and expected command construction/validation failures.
+- Target priority: structured equipment_id + terminal_role; otherwise selected canonical terminal endpoint B. Bus-attachment or ambiguous identities remain status-only; no inferred locator.
+- Added focused tests for structured terminal identity and selected-terminal fallback.
+- Verification: source/test/register fetch-back and branch comparison only; tests/imports/CI/Qt runtime not executed.
