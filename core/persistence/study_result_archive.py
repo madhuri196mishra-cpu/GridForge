@@ -908,8 +908,13 @@ class StudyResultArchive:
                 if not isinstance(manifest_data, Mapping) or set(manifest_data) != manifest_fields:
                     raise StudyResultArchiveError("Persisted StudyExecutionManifest has missing or unknown fields.")
                 manifest_revision_data = manifest_data["source_revision"]
-                if not isinstance(manifest_revision_data, Mapping):
-                    raise StudyResultArchiveError("Persisted StudyExecutionManifest revision must be an object.")
+                manifest_revision_fields = {
+                    "model_revision", "topology_revision", "presentation_revision",
+                    "persisted_revision", "instrumentation_revision",
+                    "protection_equipment_revision", "protection_configuration_revision",
+                }
+                if not isinstance(manifest_revision_data, Mapping) or set(manifest_revision_data) != manifest_revision_fields:
+                    raise StudyResultArchiveError("Persisted StudyExecutionManifest revision has missing or unknown fields.")
                 try:
                     manifest_revision = ProjectRevision(
                         model_revision=manifest_revision_data["model_revision"],
