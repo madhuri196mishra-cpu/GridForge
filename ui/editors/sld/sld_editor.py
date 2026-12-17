@@ -754,6 +754,14 @@ class SLDEditor(QWidget):
             self._maximize_callback(maximized)
 
 
+    def reset_workspace_preferences(self) -> None:
+        """Clear persisted user overrides so canonical editor defaults take effect."""
+        self._region_user_overrides.clear()
+        self._region_user_visibility.clear()
+        self._restore_visibility = {}
+        self._presentation_maximized = False
+        self._restore_button.setVisible(False)
+
     def capture_workspace_preferences(self) -> dict[str, object]:
         """Capture SLD presentation-only region visibility and splitter geometry."""
         region_visibility = {
