@@ -124,7 +124,6 @@ class WorkspaceController:
     def reset(self) -> WorkspaceState:
         self._ensure_open()
         workspace_id = self._manager.active_workspace_id
-        previous = self._load_preferences(workspace_id) if workspace_id is not None else None
         candidate = self._manager.prepare_reset_active()
         self._disconnect_visibility_signal()
         self._realizer.realize(
@@ -205,7 +204,9 @@ class WorkspaceController:
         if main is None:
             return
         widget = self._realizer.editor_host.widget(main.editor.editor_id)
-        signal = getattr(widget, "region_visibility_changed", None)
+        signal = getattr(widget, "workspace_preferences_changed", None)
+        if signal is None:
+            signal = getattr(widget, "region_visibility_changed", None)
         if signal is not None and callable(getattr(signal, "connect", None)):
             callback = lambda *_args: self._persist_active_preferences()
             signal.connect(callback)
