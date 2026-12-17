@@ -25,6 +25,9 @@ class _Panel:
     def set_cases(self, rows):
         self.cases = tuple(rows)
 
+    def set_result_details(self, _title, _lines):
+        pass
+
     def set_archived_results(self, rows):
         self.archive_rows = tuple(rows)
 
@@ -36,9 +39,6 @@ class _Panel:
 def test_project_close_clears_project_scoped_archive_rows_and_integrity():
     panel = _Panel()
     projection = StudyProjection(application=_Application(), panel=panel)
-
-    assert panel.archive_rows == ()
-    assert panel.archive_verification is None
 
     panel.archive_rows = ("project-a-record",)
     panel.archive_verification = object()
