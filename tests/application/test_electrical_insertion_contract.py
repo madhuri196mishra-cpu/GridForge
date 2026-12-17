@@ -488,6 +488,42 @@ def test_switching_creation_validation_rejects_duplicate_normalized_pole_roles()
         )
 
 
+@pytest.mark.parametrize(
+    "equipment_type,expected_missing",
+    (
+        ("breaker", ("voltage_kv", "current_a", "interrupting_ka")),
+        ("disconnector", ("voltage_kv", "rated_current_a")),
+        ("transformer", ("r", "x", "impedance_base_voltage_kv")),
+        (
+            "current_transformer",
+            ("primary_rated_current_a", "secondary_rated_current_a", "frequency_hz", "polarity"),
+        ),
+    ),
+)
+def test_new_series_insertion_requires_canonical_creation_parameters(
+    equipment_type, expected_missing
+):
+    with pytest.raises(ValidationError) as error:
+        ElectricalInsertionService._validate_creation_parameters(
+            equipment_type=equipment_type,
+            equipment_id="INSERT-INCOMPLETE",
+            parameters={},
+        )
+
+    assert set(expected_missing).issubset(
+        set(error.value.details["missing_fields"])
+    )
+
+
+def test_existing_equipment_insertion_does_not_recreate_creation_requirements():
+    ElectricalInsertionService._validate_creation_parameters(
+        equipment_type="breaker",
+        equipment_id="BREAKER-EXISTING",
+        parameters={},
+        required_fields=(),
+    )
+
+
 
 @pytest.mark.parametrize(
     "equipment_type,equipment_id,creation_parameters,terminal_roles",
