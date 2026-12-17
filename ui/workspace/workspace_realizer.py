@@ -149,13 +149,20 @@ class WorkspaceRealizer:
                 self._realized_layout = None
                 self._realized_workspace_id = None
                 self._focused_area_id = None
+                self._realized_preferences = None
             raise
 
         self._realized_layout = layout
         self._realized_workspace_id = workspace_id
         self._realized_preferences = preferences
 
-    def _realize_areas(self, layout: WorkspaceLayout, *, workspace_id: str | None = None) -> None:
+    def _realize_areas(
+        self,
+        layout: WorkspaceLayout,
+        *,
+        workspace_id: str | None = None,
+        preferences: WorkspacePreferences | None = None,
+    ) -> None:
         main_areas = [
             area for area in layout.areas
             if area.visible and area.metadata.get("role") == "main"
