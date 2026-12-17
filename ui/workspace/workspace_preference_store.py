@@ -162,10 +162,14 @@ def _validate_workspace_id(workspace_id: str) -> None:
 
 def _region_ids(workspace_id: str) -> frozenset[str]:
     definition = get_default_workspace(workspace_id)
+    # Header, central canvas and status are structural regions. The editor
+    # intentionally prevents user visibility changes for these surfaces.
+    immutable_regions = {"header", "canvas", "status"}
     return frozenset(
         region.region_id
         for area in definition.areas
         for region in area.editor.regions
+        if region.region_id not in immutable_regions
     )
 
 
