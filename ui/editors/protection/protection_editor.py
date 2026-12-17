@@ -123,25 +123,52 @@ class ProtectionEditor(QWidget):
         }
 
     def apply_workspace_preferences(self, *, region_visibility: object = None, splitter_sizes: object = None) -> None:
-        """Restore validated UI-only visibility and splitter preferences."""
-        visibility = region_visibility if isinstance(region_visibility, dict) else {}
+        """Apply only validated, feasible presentation overrides."""
+        if region_visibility is not None and not isinstance(region_visibility, dict):
+            raise TypeError("region_visibility must be a mapping.")
+        if splitter_sizes is not None and not isinstance(splitter_sizes, dict):
+            raise TypeError("splitter_sizes must be a mapping.")
+        visibility = region_visibility or {}
+        sizes_by_splitter = splitter_sizes or {}
+
         for region_id, visible in visibility.items():
+            if type(visible) is not bool:
+                raise TypeError(f"Visibility for {region_id!r} must be bool.")
             frame = self._region_widgets.get(region_id)
-            if frame is None or region_id in {"header", "canvas", "status"}:
+            if frame is None:
+                raise ValueError(f"Workspace region {region_id!r} is not realized.")
+            if region_id in {"header", "canvas", "status"}:
+                if not visible:
+                    raise ValueError(f"Structural region {region_id!r} cannot be hidden.")
                 continue
             setter = getattr(self, "set_region_visible", None)
             if callable(setter):
-                setter(region_id, bool(visible), user=True)
+                setter(region_id, visible, user=True)
             else:
-                frame.setVisible(bool(visible))
-        sizes = splitter_sizes if isinstance(splitter_sizes, dict) else {}
-        for splitter_id, values in sizes.items():
-            splitter = self._region_splitters.get(splitter_id)
-            if splitter is None or not isinstance(values, (tuple, list)):
-                continue
-            if len(values) == splitter.count() and any(int(value) > 0 for value in values):
-                splitter.setSizes([int(value) for value in values])
+                frame.setVisible(visible)
 
+        for splitter_id, supplied_sizes in sizes_by_splitter.items():
+            splitter = self._region_splitters.get(splitter_id)
+            if splitter is None:
+                raise ValueError(f"Unsupported workspace splitter {splitter_id!r}.")
+            if not isinstance(supplied_sizes, (tuple, list)):
+                raise TypeError(f"Splitter {splitter_id!r} sizes must be a sequence.")
+            sizes = list(supplied_sizes)
+            if len(sizes) != splitter.count():
+                raise ValueError(f"Splitter {splitter_id!r} child count is incompatible.")
+            if any(type(value) is not int or value < 0 or value > 20000 for value in sizes):
+                raise ValueError(f"Splitter {splitter_id!r} contains invalid dimensions.")
+            if sum(sizes) <= 0:
+                raise ValueError(f"Splitter {splitter_id!r} dimensions have no positive extent.")
+            horizontal = splitter.orientation() == Qt.Orientation.Horizontal
+            for index, value in enumerate(sizes):
+                child = splitter.widget(index)
+                minimum = child.minimumWidth() if horizontal else child.minimumHeight()
+                if value > 0 and value < minimum:
+                    raise ValueError(
+                        f"Splitter {splitter_id!r} child {index} is below its minimum extent."
+                    )
+            splitter.setSizes(sizes)
     def region_widget(self, region_id: str) -> QWidget | None:
         return self._region_widgets.get(region_id)
 
