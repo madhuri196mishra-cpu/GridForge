@@ -21157,3 +21157,10 @@ Verification boundary: GitHub source fetch-back and static content inspection on
 - Verification: GitHub source fetch-back only; no imports, tests, CI, GUI/runtime or numerical checks run.
 
 - Contribution: Draft PR #1823 targets `SubhenduMishra29/GridForge:ui-rebuild/engineering-workbench-foundation`, based on #1696 head `61628a7346b11218459a5d6df4884bb328ade06e`; retained Draft pending reconciliation and later acceptance.
+
+
+2026-12-17 — SLD committed Bus reconnect hit identity
+- Canvas hit testing now preserves a committed Bus body as a typed bus_body target instead of collapsing it into an untyped generic node.
+- SelectTool reconnect resolves that target only through SnapSystem.snap_bus_attachment with the exact Bus identity; missing, ambiguous or out-of-tolerance attachment resolution fails closed and never falls through to global nearest-object snapping.
+- Added focused regression source for typed Bus hit propagation, exact Bus-scoped attachment resolution and unresolved-attachment rejection.
+- Static source/register fetch-back only. Tests, imports, Qt runtime, GUI, CI, undo/redo and save/reopen checks were not run.
