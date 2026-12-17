@@ -21677,3 +21677,10 @@ PROTECTION-UI-01 / PROTECTION-EDITOR-REGION-01 — 2026-12-17
 - Extended solver current reconciliation to reject foreign-provenance EARTH_RETURN segments attached anywhere along the winding's owned series path, in addition to existing path continuity/current equality checks.
 - Added source-only regressions for valid independent dual-neutral networks, shared local earth-node rejection, cross-connected winding-return rejection, and foreign segments attached at an intermediate or local earth node.
 - Tests/imports/CI/runtime/numerical/GUI checks were not executed. Electrical numerical acceptance remains open.
+
+
+### STUDY-ARCHIVE-REFRESH-01 — terminal persistence projection reconciliation (2026-12-17)
+- Reconciled the Study archive refresh implementation against the current #1696 integration head. The StudyProjection handles project-matched terminal Study events (completed, failed, cancelled) by refreshing archived result rows through the Application reader and refreshing integrity through the Application verifier; UI remains a read-model consumer.
+- Confirmed the focused regression module covers immediate archive/integrity refresh after a terminal event and rejects a terminal event belonging to another project activation. The existing project lifecycle projection tests remain separate.
+- No duplicate source or test implementation was added because both are already present on the current integration branch. This contribution records the reconciled disposition only.
+- Tests, imports, CI, runtime and GUI checks were not executed as part of this reconciliation.
