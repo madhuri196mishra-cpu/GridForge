@@ -1500,3 +1500,21 @@ No tests, imports, GUI, CI or runtime checks were run.
 - The reporter prefers explicit `equipment_id` + `terminal_role` from structured error details; otherwise it targets endpoint B only when it is a canonical terminal `EndpointReference`. Bus attachments and ambiguous endpoint-pair failures remain status-only; no locator is inferred.
 - Added regressions for structured-detail targeting and selected-terminal fallback.
 - Status: source and regressions authored; not executed. Bus attachment targeting and active-document Qt navigation remain acceptance gaps.
+
+
+### Transactional workspace preference realization — 2026-12-17
+
+| ID | Requirement | Current status | Remaining acceptance |
+|---|---|---|---|
+| WB-PREF-01 | Independent region visibility for SLD, Control, Protection and Studies | Code present — unverified | Verify each registered editor consumes canonical region visibility definitions |
+| WB-PREF-02 | Persistent splitter dimensions and proportions per workspace | SLD code present — unverified | Add Control, Protection and Studies splitter adapters; verify all supported splitter child counts and minimum extents |
+| WB-PREF-03 | Preference schema, workspace, region, type and feasible-dimension validation | Code present — unverified | Run malformed/stale/incompatible preference regressions after testing is authorized |
+| WB-PREF-04 | Restore through WorkspaceManager → WorkspaceController → WorkspaceRealizer | SLD integration code present — unverified | Confirm all workspace composition roots construct and use the preference-aware controller |
+| WB-PREF-05 | Rollback if workspace realization fails | Code present — unverified | Execute activation and preference-application failure scenarios; compare previous realized editor state |
+| WB-PREF-06 | Canonical defaults and deterministic reset | SLD reset code present — unverified | Verify reset and failed-reset retention for all four workspaces |
+| WB-PREF-07 | Keep presentation preferences outside electrical project data | Code present — unverified | Verify project save/reopen excludes preference settings and UI settings remain independently scoped |
+
+The primary agent has already integrated the preference schema/persistence
+contract. This follow-up adds the activation, SLD capture/restore and controller
+lifecycle integration on top of the latest #1696 head. Control, Protection and
+Studies splitter adapters remain open; no end-to-end acceptance is claimed.
