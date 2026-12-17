@@ -21094,3 +21094,18 @@ Verification boundary: GitHub source fetch-back and static content inspection on
   preferences.
 - Remaining: resize-time debounce/persistence and deterministic reset-to-
   canonical-default handling. No tests/imports/CI/runtime/GUI checks run.
+
+
+======================================================================
+2026-12-17 — #1696 workspace preference transaction hardening
+======================================================================
+
+- Based this follow-up on latest fetched #1696 head f699496b8de99403acde4a8bdd092c4123969c75, preserving the primary agent's intervening editor and controller work.
+- WorkspaceManager now applies validated visibility overrides to immutable RegionDefinition candidates for activate, default activation and layout preparation; manager remains toolkit-independent through TYPE_CHECKING-only preference typing.
+- Controller now subscribes to workspace_preferences_changed (splitter drag and editor presentation changes), while retaining region_visibility_changed fallback.
+- Controller derives normalized splitter proportions from the captured current sizes instead of carrying forward stale proportions from the previous stored preference.
+- Reset now keeps the stored preference key until canonical realization succeeds, passes reset_preferences through the realizer, and restores the signal binding if reset realization fails.
+- Realizer now classifies incompatible preference application separately, so controller can discard stale overrides and retry canonical defaults without making the workspace unavailable. Rollback continues to restore the captured previous region/splitter snapshot.
+- All four editors reject unsupported region IDs, incompatible splitter child counts, invalid size types/ranges, non-positive dimensions and below-minimum extents instead of silently skipping incompatible stored values.
+- Structural header/canvas/status regions cannot be hidden through persisted preferences.
+- Both registers updated. No tests, imports, application startup, CI/workflows, GUI/runtime or numerical checks were run, per instruction. Static GitHub fetch-back only.
