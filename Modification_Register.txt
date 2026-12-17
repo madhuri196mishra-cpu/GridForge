@@ -21685,3 +21685,10 @@ PROTECTION-UI-01 / PROTECTION-EDITOR-REGION-01 — 2026-12-17
 - Integrated #1859: export coordination-grade CTI/evidence and addressable RelayInput presented/sample provenance to CSV.
 - Integrated #1860: refresh Study archive/integrity after terminal events and clear project-scoped archive data on ProjectClosed.
 - Regression source added/extended. No tests/imports/CI/workflows/runtime/GUI/numerical checks executed. Integration is on the #1696 foundation branch only; no main merge claimed.
+
+
+### PROTECTION-COORDINATION-04 — exact timing evidence and conservative CTI reconciliation (2026-12-17)
+- Reconciled closed, unmerged #1848 against the current #1696 integration head. Exact timing-envelope current matching and conservative CTI calculation were already present in Core; missing timing-envelope or maximum breaker-clearing evidence remains NOT_ASSESSED. Existing Core regressions include exact match, near-but-not-equal and sub-tolerance mismatch, conservative maximum-clearing-time CTI, and missing-evidence cases.
+- Clarified the function-specific current basis in Application/Core contracts: ANSI 51 uses CT-secondary amperes; ANSI 51N uses primary amperes after explicit NEUTRAL_CT/CBCT conversion. Application preserves the supplied evidence current; Core performs no implicit CT scaling, tolerance matching, or interpolation.
+- No duplicate grading logic or test module was added. This contribution closes the contract-documentation gap and records the reconciliation.
+- Tests, imports, CI, runtime, GUI, trip dispatch, and breaker-mutation checks were not executed. Protection grading remains non-operating study behavior.
