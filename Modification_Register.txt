@@ -21282,3 +21282,11 @@ STARTUP-02 / DRAFT-CORE-03 — 2026-12-17
 - Source and test fixture changes only; no local tests/imports/startup/CI/GUI
   or numerical checks run. Await GitHub workflow results before acceptance.
 - PR #1696 remains Draft.
+
+
+[2026-12-17] C-06 Bus attachment Inspector continuity:
+- Added a dedicated committed Bus-attachment read projection keyed by canonical Bus ID + attachment ID; it reads exact incident Simple Wire references from the Application NetworkReadModel rather than treating an attachment as an equipment terminal role.
+- Draft Bus attachment Inspector now exposes exact draft-wire incidence and peer endpoint identity.
+- Added a focused selection-projection regression covering draft → committed → undo → redo Inspector continuity and stable wire identity.
+- No Core/Application authority changes; projection remains read-only.
+- Source and regression authored only. Tests/imports/CI/runtime/GUI checks not executed; C-06 acceptance remains open.
