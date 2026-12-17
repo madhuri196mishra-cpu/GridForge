@@ -21100,3 +21100,12 @@ Verification boundary: GitHub source fetch-back and static content inspection on
   and asks the realizer to clear editor overrides before canonical activation. Failed realization
   restores the previous preference record and signal binding. All four editors emit presentation
   preference changes on splitter movement; zero-geometry splitter values are not persisted.
+
+
+[2026-12-17] SLD-17 PT/CVT Bus-attachment diagnostic navigation:
+- Preserved EndpointReference.bus(bus_id, attachment_id) as the targeted diagnostic identity.
+- MessagesPanel locator may resolve a rich endpoint to its selectable SLD node/domain; legacy boolean locator callbacks remain supported.
+- Main SLD locator focuses the exact BusItem attachment_position, then resolves selection to the owning Bus node. Missing/stale anchors fail closed.
+- PT/CVT shunt rejection now emits bus_attachment diagnostics for canonical Bus endpoints or structured bus_id + attachment_id details.
+- Added tests for Bus target emission, structured identity precedence, locator selection mapping, legacy locator compatibility and stale-target rejection.
+- Verification: source/test/register fetch-back and branch comparison only; tests/imports/CI/Qt runtime not executed.
