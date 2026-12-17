@@ -94,3 +94,46 @@ def test_protection_csv_exports_sample_identity_and_each_provenance_field():
         "project_id": "project-1",
         "topology_revision": 12,
     }
+
+
+def test_protection_csv_exports_coordination_grade_cti_and_evidence():
+    rows = _rows({"fault_scenarios": [{
+        "scenario_id": "fault-coordination",
+        "configuration": {"fault_bus_id": "BUS-3", "fault_type": "three_phase"},
+        "short_circuit_result": {"status": "completed", "success": True},
+        "relay_evaluation_completed": True,
+        "measurement_samples": [],
+        "execution": {"decisions": [], "diagnostics": []},
+        "coordination_diagnostics": [],
+        "transient_coordination_diagnostics": [],
+        "coordination_report": {"$dataclass": "ProtectionCoordinationReport", "fields": {
+            "grades": [{"$dataclass": "CoordinationGrade", "fields": {
+                "downstream_function_id": "relay-down", "upstream_function_id": "relay-up",
+                "scenario_id": "fault-coordination", "available_cti_s": 0.4,
+                "required_cti_s": 0.2, "status": "COORDINATED",
+                "reason": "Nominal CTI satisfied.", "tolerance_available_cti_s": 0.2,
+                "tolerance_status": "COORDINATED_WITH_TOLERANCE",
+                "tolerance_reason": "Conservative CTI satisfied.",
+                "downstream_timing_envelope": {"$dataclass": "Envelope", "fields": {
+                    "evidence_reference": "TEST-DOWN-01"}},
+                "upstream_timing_envelope": {"$dataclass": "Envelope", "fields": {
+                    "evidence_reference": "TEST-UP-01"}},
+                "downstream_breaker_clearing_time_max_s": 0.2,
+            }}],
+        }},
+        "transient_coordination_report": None,
+    }]})
+
+    scenario = next(row for row in rows if row[0] == "protection_scenario")
+    assert json.loads(scenario[2])["coordination_grade_count"] == 1
+    row = next(row for row in rows if row[0] == "protection_coordination_grade")
+    assert row[1] == "fault-coordination:fault-coordination:relay-down->relay-up:0"
+    grade = json.loads(row[2])["fields"]
+    assert grade["status"] == "COORDINATED"
+    assert grade["available_cti_s"] == 0.4
+    assert grade["tolerance_status"] == "COORDINATED_WITH_TOLERANCE"
+    assert grade["tolerance_available_cti_s"] == 0.2
+    assert grade["tolerance_reason"] == "Conservative CTI satisfied."
+    assert grade["downstream_timing_envelope"]["fields"]["evidence_reference"] == "TEST-DOWN-01"
+    assert grade["upstream_timing_envelope"]["fields"]["evidence_reference"] == "TEST-UP-01"
+    assert grade["downstream_breaker_clearing_time_max_s"] == 0.2
