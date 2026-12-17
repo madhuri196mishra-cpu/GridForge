@@ -21568,3 +21568,18 @@ SLD-31 — 2026-12-17
   branch projection before invoking the real delete command. It is source-only;
   no tests/imports/runtime/GUI checks were run.
 - Corrected the prior SLD-30 regression module's Transaction import dependency.
+
+======================================================================
+PROTECTION-UI-01 — 2026-12-17
+======================================================================
+
+- Removed a duplicate Protection tool dispatcher accidentally defined on
+  ProtectionGraphicsSurface. That class owns the projected QGraphicsView and
+  does not initialize _canvas or _toolbar; invoking the misplaced method
+  therefore raised AttributeError for fit/diagnostics and after tool
+  activation.
+- Kept the canonical activate_tool_id dispatcher on ProtectionWorkspace,
+  where _canvas, _interaction and _toolbar are composed and owned. Main-window
+  tool routing already targets ProtectionWorkspace.activate_tool_id.
+- Source inspection only. No tests, imports, CI, runtime or GUI checks run;
+  interactive Protection toolbar/tool activation remains unverified.
