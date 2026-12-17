@@ -24,6 +24,7 @@ from plugins.generator_dynamics.solver_plugin import GeneratorSolverProviderPlug
 from plugins.load_dynamics.solver_plugin import LoadSolverProviderPlugin
 from plugins.motor_dynamics.dashboard import MotorTelemetryDashboardWidget
 from core.network.network import Network
+from core.model import EndpointReference
 
 from ui.canvas.canvas_composition import CanvasComposer, CanvasComposition, ReadOnlySLDViewport
 from ui.control.control_surface_host import ControlSurfaceHost
@@ -2181,10 +2182,38 @@ def _build_application_impl(
 
     canvas_composer.bind_selection_projection(composition=canvas_composition, properties_panel=properties_panel); selection_projection = canvas_composition.selection_projection
     if selection_projection is None: raise RuntimeError("CanvasComposer did not create the canonical SelectionProjectionCoordinator.")
-    def _focus_draft_diagnostic_target(identity: object, domain: str) -> bool:
-        """Center the SLD viewport on the canonical presentation selected by a diagnostic."""
-        del domain  # SelectionManager selection was already applied by PropertiesPanel.
+    def _focus_draft_diagnostic_target(identity: object, domain: str) -> bool | tuple[str, str]:
+        """Center the SLD viewport on a canonical node, terminal or Bus attachment."""
         scene = canvas_composition.view.graphics_scene()
+        if isinstance(identity, EndpointReference) and identity.is_bus and domain == "bus_attachment":
+            item = canvas_composition.selection_manager.get_item_for_id(
+                identity.object_id,
+                scene=scene,
+            )
+            if item is None:
+                return False
+            attachment_position = getattr(item, "attachment_position", None)
+            if not callable(attachment_position):
+                return False
+            try:
+                anchor = attachment_position(identity.attachment_id)
+            except (TypeError, ValueError, RuntimeError):
+                return False
+            visible_to = getattr(item, "isVisibleTo", None)
+            if callable(visible_to):
+                try:
+                    if not visible_to(None):
+                        return False
+                except TypeError:
+                    is_visible = getattr(item, "isVisible", None)
+                    if callable(is_visible) and not is_visible():
+                        return False
+            canvas_composition.view.centerOn(anchor)
+            canvas_composition.view.setFocus()
+            # The attachment is a canonical endpoint; the selectable SLD
+            # graphics object is its owning Bus node.
+            return identity.object_id, "node"
+
         items = canvas_composition.selection_manager.get_items_for_ids(
             (identity,),
             scene=scene,
