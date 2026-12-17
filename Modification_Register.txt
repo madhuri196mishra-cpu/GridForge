@@ -21611,3 +21611,20 @@ SLD-31 — 2026-12-17
 - Hardened phase-domain transformer construction: HV and LV winding identifiers must be distinct; one Core terminal role cannot be claimed by both windings; duplicate conductor roles within a winding are rejected; phase and neutral conductors cannot share the same Core terminal; and a canonical (Bus ID, Bus attachment ID) slot cannot be reused by distinct winding terminals.
 - Multiphase A/B/C conductors may still share their explicitly declared winding terminal and attachment slot. Existing exact-one attachment requirement remains; no attachment ID, neutral, earth path or HV/LV galvanic connection is inferred.
 - Source correction only. No tests, imports, CI/workflows, startup, runtime, numerical or GUI checks were executed.
+
+
+======================================================================
+PROTECTION-EXPORT-02 — COORDINATION GRADE EVIDENCE CSV — 2026-12-17
+======================================================================
+
+- Protection scenario CSV previously exposed only whether a coordination
+  report existed; it did not emit individual CoordinationGrade records.
+- Added separately addressable protection_coordination_grade rows preserving
+  nominal and tolerance CTI values/status/reasons, exact timing-envelope data
+  and evidence references, and maximum breaker-clearing-time evidence.
+  Scenario summaries now include the coordination grade count.
+- Added a regression for archive-tagged grade serialization and preservation
+  of nominal/tolerance status, CTI, evidence references and clearing time.
+- Tests authored but not executed. No imports, CI, runtime, GUI or archive
+  round-trip checks were performed. Export remains read-only; no study rerun,
+  trip dispatch or breaker mutation. PR #1696 remains Draft.
