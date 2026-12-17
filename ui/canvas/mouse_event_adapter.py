@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 from ui.core.qt import QGraphicsItem, QPoint, QPointF, Qt
 from ui.canvas.canvas_hit import CanvasHitKind, CanvasHitTarget
+from ui.items.bus_item import BusItem
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +313,9 @@ class MouseEventAdapter:
                 attachment_id=getattr(item, "attachment_id", None),
                 draft_equipment_type=getattr(item, "draft_equipment_type", None),
             )
+        if isinstance(item, BusItem):
+            return CanvasHitTarget.bus_body(str(object_id or ""))
+
         connection_kind = str(getattr(item, "connection_kind", "") or "").upper()
         resolver = getattr(item, "insertion_target", None)
         if connection_kind == "SIMPLE_WIRE" and callable(resolver):
