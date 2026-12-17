@@ -153,6 +153,7 @@ class WorkspaceRealizer:
 
         self._realized_layout = layout
         self._realized_workspace_id = workspace_id
+        self._realized_preferences = preferences
 
     def _realize_areas(self, layout: WorkspaceLayout, *, workspace_id: str | None = None) -> None:
         main_areas = [
