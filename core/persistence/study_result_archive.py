@@ -1282,14 +1282,21 @@ class StudyResultArchive:
                 continue
             try:
                 with os.scandir(directory) as entries:
-                    paths = sorted(
-                        (
-                            Path(entry.path) for entry in entries
-                            if entry.name.endswith(".json")
-                            and entry.is_file(follow_symlinks=False)
-                        ),
+                    json_entries = sorted(
+                        (entry for entry in entries if entry.name.endswith(".json")),
                         key=lambda item: item.name,
                     )
+                    paths = []
+                    for entry in json_entries:
+                        if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                            scanned += 1
+                            kind = "symbolic link" if entry.is_symlink() else "not a regular file"
+                            invalid.append((
+                                entry.name,
+                                f"Archive record path is {kind}; verification refuses to follow or decode it.",
+                            ))
+                            continue
+                        paths.append(Path(entry.path))
             except FileNotFoundError:
                 if activation_generation is not None:
                     return StudyResultArchiveVerification(
