@@ -63,6 +63,8 @@ class WorkspacePreferences:
                 raise ValueError(f"Unsupported region {region_id!r} for {self.workspace_id!r}.")
             if not isinstance(visible, bool):
                 raise TypeError(f"Visibility for region {region_id!r} must be bool.")
+            if region_id in {"header", "canvas", "status"} and not visible:
+                raise ValueError(f"Structural region {region_id!r} cannot be hidden.")
 
         allowed_splitters = SUPPORTED_SPLITTERS[self.workspace_id]
         for splitter_id, sizes in self.splitter_sizes.items():
