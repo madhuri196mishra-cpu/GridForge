@@ -1637,3 +1637,11 @@ This contribution is code hardening and integration against the latest fetched #
 - Added a Core phase-domain graph resolver requiring both the canonical TopologyEndpointReference and the stable conductor_id. This closes the identity lookup gap between equipment-scoped physical conductor inventory and terminal-specific phase-domain nodes.
 - Resolution fails closed when the conductor identity is absent at the endpoint or when the same conductor ID is presented against a different equipment endpoint. Existing role-based resolution remains available for role-oriented consumers.
 - This does not introduce automatic phase transposition, implicit neutral/PE/earth continuity, or conductor mapping for bundle-level Simple Wire persistence. Tests authored only; no tests or runtime checks run.
+
+
+### SLD-22 — Committed Bus-scoped reconnect resolution (2026-12-17)
+- Reuses the canonical BusItem.sld_node_kind and CanvasHitTarget.node_kind="bus" presentation contract; no duplicate hit marker or endpoint identity was introduced.
+- SelectTool reconnect resolves a committed Bus-body hit only through SnapSystem.snap_bus_attachment using the exact Bus identity. The result must return an attachment belonging to that same Bus.
+- Missing, ambiguous, mismatched or out-of-tolerance attachments reject without global nearest-object fallback.
+- Added regression source for exact resolver dispatch, unresolved attachment rejection and Bus identity mismatch rejection.
+- Status: implementation and regression source authored; not executed. Live committed Bus-to-terminal and Bus-to-Bus reconnect, undo/redo and save/reopen acceptance remain open.
