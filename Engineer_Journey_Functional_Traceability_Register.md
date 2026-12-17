@@ -1650,3 +1650,12 @@ This contribution is code hardening and integration against the latest fetched #
 - Updated branch, transformer, switchgear and single-terminal injection builders to use the aggregate kind for Busbar nodes. Added regression source covering phase A/B/C aggregation, exact attachment identity, and serialization/invalid endpoint rejection.
 - This corrects the exact constructor invariant responsible for four failures in the previous phase-domain workflow (head `c6616c09a282767f4f277aba80c367642c0f13`). The regression source is authored only; no test execution or new CI result is claimed.
 - Commits: `b6bea96f4256af065f1f7c60e380021615e4f293`, `a1e056327691eae98b7eb400f61bb31c1097c4c3`. Verification boundary: source fetch-back only.
+
+
+### C-06 — Bus attachment Inspector continuity correction (2026-12-17)
+- Committed Bus attachment selection now has a dedicated Application read-model projection instead of being interpreted as an ordinary equipment terminal.
+- The committed Inspector resolves the exact canonical `bus_id + attachment_id`, validates the Bus attachment inventory entry, and lists only Simple Wire relationships incident to that exact attachment. Missing/ambiguous attachment identities and malformed/duplicate connection identities fail closed or remain visible as diagnostics.
+- Draft Bus attachment Inspector now lists its exact DraftNetwork Simple Wire incidences and peer endpoint identities.
+- Added a focused regression for draft attachment inspection and selection continuity through NetworkCommitted, NetworkChanged undo, and NetworkChanged redo, including stable draft/Core Bus identity mapping and connection references.
+- No Core topology, Application command, or duplicate endpoint authority was introduced. The projection remains read-only and UI-owned.
+- Verification boundary: source and regression authored; tests, imports, CI, runtime and GUI checks not executed. C-06 live acceptance remains open.
