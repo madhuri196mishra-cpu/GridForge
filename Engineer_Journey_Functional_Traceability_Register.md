@@ -1470,3 +1470,26 @@ Status: source present — unverified. No tests, imports, CI, startup, runtime, 
 The persistence contract is authored in `ui/workspace/workspace_preference_store.py`.
 It is not yet end-to-end integrated; no workspace preference acceptance is claimed.
 No tests, imports, GUI, CI or runtime checks were run.
+
+
+### Workspace preference realization integration — 2026-12-17
+
+| ID | Requirement | Current status | Remaining acceptance |
+|---|---|---|---|
+| WB-PREF-01 | Workspace-specific region visibility | Code present — unverified | Exercise all four workspaces and verify editor widgets reflect persisted visibility |
+| WB-PREF-02 | Workspace-specific splitter dimensions/proportions | SLD code present — unverified | Implement matching capture/apply adapters for Control, Protection and Studies; verify child-count and minimum-size behavior |
+| WB-PREF-03 | Schema, workspace, region, type and feasible-dimension validation | Code present — unverified | Execute malformed schema, unknown region/splitter, incompatible child-count and minimum-size regressions when testing is authorized |
+| WB-PREF-04 | Restore through WorkspaceManager → WorkspaceController → WorkspaceRealizer | SLD integrated — unverified | Review every application composition path and integrate remaining workspace editor adapters |
+| WB-PREF-05 | Rollback on realization failure | Code present — unverified | Exercise failure at editor activation and preference application; confirm prior layout, visibility and splitter geometry are restored |
+| WB-PREF-06 | Canonical defaults and deterministic reset | SLD reset path present — unverified | Verify reset of all four workspaces and failure preserves stored overrides |
+| WB-PREF-07 | Keep preferences outside electrical project data | Code present — unverified | Inspect project package save/reopen to confirm QSettings is the sole persistence path for these preferences |
+
+Implementation paths: `ui/workspace/workspace_preference_store.py`,
+`workspace_manager.py`, `workspace_controller.py`, `workspace_realizer.py`,
+`ui/editors/common/editor_host.py`, and `ui/editors/sld/sld_editor.py`.
+
+The SLD preference path now captures and restores its three existing splitters
+and user-toggleable regions. Control, Protection and Studies region visibility
+is represented in the canonical preference/layout path, but their splitter
+adapters are not implemented in this contribution. No end-to-end acceptance
+or commercial readiness is claimed. No tests/imports/GUI/CI were run.
