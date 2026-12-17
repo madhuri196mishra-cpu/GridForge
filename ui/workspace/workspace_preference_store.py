@@ -27,9 +27,9 @@ WORKSPACE_PREFERENCE_SCHEMA_VERSION = 1
 # Splitter identifiers are stable presentation contracts, not widget names.
 SUPPORTED_SPLITTERS: dict[str, frozenset[str]] = {
     SLD_WORKSPACE_ID: frozenset({"body", "center", "sidebar"}),
-    CONTROL_WORKSPACE_ID: frozenset({"control"}),
-    PROTECTION_WORKSPACE_ID: frozenset({"protection"}),
-    STUDY_WORKSPACE_ID: frozenset({"study"}),
+    CONTROL_WORKSPACE_ID: frozenset({"body", "left", "center", "sidebar", "bottom"}),
+    PROTECTION_WORKSPACE_ID: frozenset({"body", "left", "center", "sidebar", "bottom"}),
+    STUDY_WORKSPACE_ID: frozenset({"body", "left", "center", "sidebar", "bottom"}),
 }
 
 MAX_SPLITTER_EXTENT = 20000
