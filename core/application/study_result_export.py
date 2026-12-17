@@ -37,7 +37,17 @@ class StudyResultExportService:
         if isinstance(value, Mapping):
             return {str(key): cls._value(item) for key, item in value.items()}
         if is_dataclass(value) and not isinstance(value, type):
-            return {item.name: cls._value(getattr(value, item.name)) for item in fields(value)}
+            # Match the archive's generic-dataclass representation. Without the
+            # type tag, a live result exports as plain fields while its restored
+            # archived counterpart exports as a tagged mapping, breaking evidence
+            # parity even though both describe the same immutable sample.
+            return {
+                "$dataclass": f"{type(value).__module__}.{type(value).__qualname__}",
+                "fields": {
+                    item.name: cls._value(getattr(value, item.name))
+                    for item in fields(value)
+                },
+            }
         if isinstance(value, (tuple, list, set, frozenset)):
             return [cls._value(item) for item in value]
         tolist = getattr(value, "tolist", None)
