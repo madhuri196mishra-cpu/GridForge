@@ -143,7 +143,11 @@ class WorkspaceController:
         """Restore canonical defaults; remove overrides only after realization succeeds."""
         self._ensure_open()
         candidate = self._manager.prepare_reset_active()
-        self._realizer.realize(candidate.layout, workspace_id=candidate.workspace_id)
+        self._realizer.realize(
+            candidate.layout,
+            workspace_id=candidate.workspace_id,
+            reset_preferences=True,
+        )
         committed = self._manager.commit(candidate)
         self._preference_store.reset(candidate.workspace_id)
         self._preference_store.sync()
