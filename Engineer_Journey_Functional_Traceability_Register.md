@@ -1548,3 +1548,12 @@ No tests, imports, GUI, CI or runtime checks were run.
 | WB-PREF-07 | Presentation preferences isolated from electrical project data | UI-owned QSettings store remains separate from project serialization — unverified | Inspect project save/reopen and confirm no preference fields enter .gridforge data |
 
 This contribution is code hardening and integration against the latest fetched #1696 source. Runtime acceptance remains explicitly pending because testing was prohibited for this work slice.
+
+
+### SLD electrical insertion — canonical creation parameter enforcement (2026-12-17)
+
+- `ElectricalInsertionService._validate_creation_parameters()` now derives required engineering fields from the canonical Application `CreationDefinition`; the insertion service no longer carries an incomplete duplicate required-field table.
+- New Breaker insertion requires voltage/current/interrupting ratings; new Disconnector insertion requires voltage/current ratings; Transformer and CT insertion use their canonical required parameter definitions.
+- Existing equipment insertion passes an explicit empty required-field override so the existing Core object is reused without being reconstructed from creation data. Existing equipment type, terminal identity, physical conductor construction and topology checks remain active.
+- Added regressions for missing canonical engineering parameters and the existing-equipment reuse exception.
+- Status: implementation and regression source authored; tests not executed. Core insertion, SLD projection, persistence and undo/redo runtime acceptance remain pending.
