@@ -39,6 +39,7 @@ class WorkspaceController:
         self._manager = manager
         self._realizer = realizer
         self._preference_store = preference_store or WorkspacePreferenceStore()
+        self._preference_signal_source = None
         self._closed = False
 
     @property
@@ -79,7 +80,9 @@ class WorkspaceController:
             workspace_id=candidate.workspace_id,
             preferences=preferences,
         )
-        return self._manager.commit(candidate)
+        committed = self._manager.commit(candidate)
+        self._bind_preference_changes()
+        return committed
 
     def activate_default(self) -> WorkspaceState:
         """Realize and activate the canonical project workspace."""
@@ -95,14 +98,35 @@ class WorkspaceController:
             workspace_id=candidate.workspace_id,
             preferences=preferences,
         )
-        return self._manager.commit(candidate)
+        committed = self._manager.commit(candidate)
+        self._bind_preference_changes()
+        return committed
 
     def apply_layout(self, layout: WorkspaceLayout) -> WorkspaceState:
         self._ensure_open()
         self.save_preferences()
         candidate = self._manager.prepare_layout(layout)
         self._realizer.realize(candidate.layout, workspace_id=candidate.workspace_id)
-        return self._manager.commit(candidate)
+        committed = self._manager.commit(candidate)
+        self._bind_preference_changes()
+        return committed
+
+    def _bind_preference_changes(self) -> None:
+        """Subscribe to the active editor's presentation-preference signal."""
+        if self._preference_signal_source is not None:
+            try:
+                self._preference_signal_source.disconnect(self.save_preferences)
+            except (RuntimeError, TypeError):
+                pass
+            self._preference_signal_source = None
+        host = self._realizer.editor_host
+        editor_id = getattr(host, "active_editor_id", None)
+        getter = getattr(host, "editor_widget", None)
+        widget = getter(editor_id) if editor_id and callable(getter) else None
+        signal = getattr(widget, "workspace_preferences_changed", None)
+        if signal is not None and callable(getattr(signal, "connect", None)):
+            signal.connect(self.save_preferences)
+            self._preference_signal_source = signal
 
     def save_preferences(self) -> None:
         """Persist active editor presentation state outside the project package."""
@@ -123,12 +147,19 @@ class WorkspaceController:
         committed = self._manager.commit(candidate)
         self._preference_store.reset(candidate.workspace_id)
         self._preference_store.sync()
+        self._bind_preference_changes()
         return committed
 
     def deactivate(self) -> None:
         """Persist presentation state, then clear the active project workspace."""
         self._ensure_open()
         self.save_preferences()
+        if self._preference_signal_source is not None:
+            try:
+                self._preference_signal_source.disconnect(self.save_preferences)
+            except (RuntimeError, TypeError):
+                pass
+            self._preference_signal_source = None
         self._realizer.clear_realization()
         self._manager.clear_active()
 
