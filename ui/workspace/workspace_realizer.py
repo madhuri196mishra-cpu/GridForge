@@ -111,6 +111,7 @@ class WorkspaceRealizer:
         *,
         workspace_id: str | None = None,
         preferences: WorkspacePreferences | None = None,
+        reset_preferences: bool = False,
     ) -> None:
         if not isinstance(layout, WorkspaceLayout):
             raise TypeError("layout must be a WorkspaceLayout.")
@@ -130,7 +131,7 @@ class WorkspaceRealizer:
         previous_focused_area_id = self._focused_area_id
         previous_preferences = self.capture_preferences(previous_workspace_id) if previous_workspace_id else self._realized_preferences
         try:
-            self._realize_areas(layout, workspace_id=workspace_id, preferences=preferences)
+            self._realize_areas(layout, workspace_id=workspace_id, preferences=preferences, reset_preferences=reset_preferences)
         except BaseException:
             if previous is not None and previous_workspace_id is not None:
                 try:
@@ -162,6 +163,7 @@ class WorkspaceRealizer:
         *,
         workspace_id: str | None = None,
         preferences: WorkspacePreferences | None = None,
+        reset_preferences: bool = False,
     ) -> None:
         main_areas = [
             area for area in layout.areas
@@ -181,6 +183,12 @@ class WorkspaceRealizer:
                     region_id = next((region.region_id for region in editor.regions if region.visible), None)
                 if region_id is None:
                     raise WorkspaceRealizationError(f"Editor {editor_id!r} has no visible Region.")
+                widget_getter = getattr(self._editor_host, "editor_widget", None)
+                widget = widget_getter(editor_id) if callable(widget_getter) else None
+                if reset_preferences:
+                    reset_editor_preferences = getattr(widget, "reset_workspace_preferences", None)
+                    if callable(reset_editor_preferences):
+                        reset_editor_preferences()
                 activate = getattr(self._editor_host, "activate", None)
                 if not callable(activate):
                     raise WorkspaceRealizationError("Editor host does not expose activate().")
