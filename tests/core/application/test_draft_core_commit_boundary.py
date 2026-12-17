@@ -297,6 +297,64 @@ def test_commit_prepares_multiple_equipment_deterministically_and_clears_draft()
     assert "transformer-t2" in ids
 
 
+def test_bus_breaker_bus_commit_projects_core_connections_and_supports_undo_redo():
+    draft = DraftNetwork("project-bus-breaker-bus", 1)
+    draft.add_equipment(_bus("bus-a"))
+    draft.add_equipment(_bus("bus-b"))
+    draft.add_equipment(_breaker("breaker-main"))
+    _connect_terminal(
+        draft,
+        connection_id="wire-bus-a-breaker",
+        bus_id="bus-a",
+        attachment_id="attachment-0",
+        equipment_id="breaker-main",
+        equipment_type="breaker",
+        terminal_role="from",
+        route=_route(),
+    )
+    _connect_terminal(
+        draft,
+        connection_id="wire-breaker-bus-b",
+        bus_id="bus-b",
+        attachment_id="attachment-1",
+        equipment_id="breaker-main",
+        equipment_type="breaker",
+        terminal_role="to",
+    )
+
+    app, result, document = _commit_with_sld(draft)
+
+    assert result.success
+    network = app.read_network()
+    assert {item.object_id for item in network.elements} >= {
+        "bus-bus-a",
+        "bus-bus-b",
+        "breaker-breaker-main",
+    }
+    wires = {item.connection_id: item for item in network.simple_wires}
+    assert set(wires) == {"wire-bus-a-breaker", "wire-breaker-bus-b"}
+    assert wires["wire-bus-a-breaker"].endpoint_a["object_id"] == "bus-bus-a"
+    assert wires["wire-bus-a-breaker"].endpoint_b["object_id"] == "breaker-breaker-main"
+    assert wires["wire-breaker-bus-b"].endpoint_a["object_id"] == "bus-bus-b"
+    assert wires["wire-breaker-bus-b"].endpoint_b["object_id"] == "breaker-breaker-main"
+    assert document.model.get_connection("sld-wire-wire-bus-a-breaker") is not None
+    assert document.model.get_connection("sld-wire-wire-breaker-bus-b") is not None
+
+    assert app.undo(scope_kind="project").success
+    assert app.read_network().simple_wires == ()
+    assert document.model.get_connection_optional("sld-wire-wire-bus-a-breaker") is None
+    assert document.model.get_connection_optional("sld-wire-wire-breaker-bus-b") is None
+    assert len(app.draft_network.equipment) == 3
+
+    assert app.redo(scope_kind="project").success
+    assert {item.connection_id for item in app.read_network().simple_wires} == {
+        "wire-bus-a-breaker",
+        "wire-breaker-bus-b",
+    }
+    assert document.model.get_connection("sld-wire-wire-bus-a-breaker") is not None
+    assert document.model.get_connection("sld-wire-wire-breaker-bus-b") is not None
+
+
 def test_commit_rejects_missing_required_engineering_data_before_core_mutation():
     app = _application_for_project("project-2")
     draft = DraftNetwork("project-2", app.project_lifecycle.activation_generation)
