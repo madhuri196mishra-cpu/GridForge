@@ -1511,3 +1511,20 @@ No tests, imports, GUI, CI or runtime checks were run.
 - SLD region-visibility changes are persisted immediately; splitter dimensions are captured on workspace transition, deactivate or close.
 - Explicit WorkspaceLayout application remains authoritative and is not overwritten by stored preferences.
 - Static source fetch-back only. Tests/imports/CI/runtime/GUI checks were not run. Reset-to-default semantics and resize-time persistence still require final integration.
+
+
+### Workspace preference transaction hardening — 2026-12-17
+
+| ID | Requirement | Current status | Remaining acceptance |
+|---|---|---|---|
+| WB-PREF-01 | Per-workspace visibility restoration | Manager candidate layout + all four editor adapters implemented — unverified | Run SLD/Control/Protection/Studies round-trip and composition checks when testing is authorized |
+| WB-PREF-02 | Per-workspace splitter dimensions and proportions | All four editors capture splitter sizes; controller derives normalized proportions — unverified | Verify actual window resize behavior and conditional splitter configurations |
+| WB-PREF-03 | Schema, workspace, region, type and feasible-dimension validation | Store + manager + editor-level strict validation implemented — unverified | Execute malformed payload, stale schema, unknown region, child-count and minimum-size regressions |
+| WB-PREF-04 | WorkspaceManager → WorkspaceController → WorkspaceRealizer restoration | Integrated in source — unverified | Confirm all composition entry points and project workspace lifecycle transitions |
+| WB-PREF-05 | Rollback on failed realization | Realizer restores prior snapshot; controller restores signal binding — unverified | Inject activation and splitter-application failures and inspect actual rollback |
+| WB-PREF-06 | Canonical defaults and deterministic reset | Reset uses realization transaction; stored key removed only after success — unverified | Exercise reset for all four editors and failed-reset preservation |
+| WB-PREF-07 | Keep presentation preferences outside electrical project data | QSettings store remains the only persistence authority — unverified | Verify project save/reopen does not serialize workspace preferences |
+
+This contribution hardens the primary agent's existing implementation; it does
+not claim runtime acceptance. Testing remains deferred under the code-only
+instruction.
