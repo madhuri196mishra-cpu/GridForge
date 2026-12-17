@@ -716,6 +716,14 @@ class SelectionProjectionCoordinator:
         if element is None or str(getattr(element, "object_id", "")) != equipment_id:
             self._clear_stale_equipment_terminal_selection(identity)
             return
+        if str(getattr(element, "element_type", "")).strip().lower() == "bus":
+            self._project_bus_attachment(
+                equipment_id,
+                terminal_role,
+                network=network,
+                element=element,
+            )
+            return
         attributes = getattr(element, "attributes", {})
         terminal_inventory = attributes.get("terminal_inventory", ()) if hasattr(attributes, "get") else ()
         matches = tuple(
@@ -1097,6 +1105,188 @@ class SelectionProjectionCoordinator:
             attributes=terminal_attributes,
         ))
 
+    def _project_bus_attachment(
+        self,
+        bus_id: str,
+        attachment_id: str,
+        *,
+        network: Any,
+        element: Any,
+    ) -> None:
+        """Project one committed Bus attachment and its exact Simple Wire incidences."""
+        identity = (bus_id, attachment_id)
+        if not is_canonical_bus_attachment_id(attachment_id):
+            self._clear_stale_equipment_terminal_selection(identity)
+            return
+
+        attributes = getattr(element, "attributes", {})
+        inventory = attributes.get("terminal_inventory", ()) if hasattr(attributes, "get") else ()
+        matches = tuple(
+            item for item in inventory
+            if isinstance(item, Mapping)
+            and (
+                str(item.get("attachment_id", "")) == attachment_id
+                or str(item.get("terminal_role", "")) == attachment_id
+            )
+        )
+        if len(matches) != 1:
+            self._clear_stale_equipment_terminal_selection(identity)
+            return
+        attachment = matches[0]
+        terminal_id = str(attachment.get("terminal_id", "") or "").strip()
+        if not terminal_id:
+            self._clear_stale_equipment_terminal_selection(identity)
+            return
+
+        elements_by_id = {
+            str(getattr(item, "object_id", "")): item
+            for item in getattr(network, "elements", ())
+        }
+        wires = tuple(getattr(network, "simple_wires", ()))
+        connection_id_counts: dict[str, int] = {}
+        for wire in wires:
+            connection_id = str(getattr(wire, "connection_id", "") or "").strip()
+            if connection_id:
+                connection_id_counts[connection_id] = connection_id_counts.get(connection_id, 0) + 1
+
+        connection_references = []
+        connected_equipment = []
+        for wire in wires:
+            endpoints = (
+                getattr(wire, "endpoint_a", {}),
+                getattr(wire, "endpoint_b", {}),
+            )
+            decoded = []
+            for topology in endpoints:
+                nested = topology.get("endpoint", topology) if isinstance(topology, Mapping) else None
+                decoded.append(nested if isinstance(nested, Mapping) else None)
+
+            selected_indices = tuple(
+                index for index, (topology, endpoint) in enumerate(zip(endpoints, decoded))
+                if isinstance(topology, Mapping)
+                and topology.get("kind") == "bus"
+                and isinstance(endpoint, Mapping)
+                and endpoint.get("kind") == "bus"
+                and str(endpoint.get("object_id", "")) == bus_id
+                and str(endpoint.get("attachment_id", "")) == attachment_id
+            )
+            for selected_index in selected_indices:
+                peer_index = 1 - selected_index
+                peer_topology = endpoints[peer_index]
+                peer = decoded[peer_index]
+                peer_kind = str(peer.get("kind", "")).strip().lower() if isinstance(peer, Mapping) else ""
+                peer_id = str(peer.get("object_id", "") or "").strip() if isinstance(peer, Mapping) else ""
+                peer_label = "Unresolved topology endpoint"
+                integrity_status = "valid"
+                peer_equipment = None
+
+                if peer_kind == "bus":
+                    peer_attachment = str(peer.get("attachment_id", "") or "").strip()
+                    peer_owner = elements_by_id.get(peer_id)
+                    peer_type = str(getattr(peer_owner, "element_type", "")).strip().lower() if peer_owner is not None else ""
+                    peer_name = getattr(peer_owner, "labels", {}).get("name") if peer_owner is not None else None
+                    peer_label = f"{peer_name or peer_id or 'Missing Bus'} · attachment {peer_attachment or 'unknown'}"
+                    if peer_owner is None:
+                        integrity_status = "missing_peer_bus"
+                    elif peer_type != "bus":
+                        integrity_status = "peer_equipment_type_mismatch"
+                    elif not is_canonical_bus_attachment_id(peer_attachment):
+                        integrity_status = "invalid_bus_attachment"
+                    else:
+                        peer_equipment = {
+                            "equipment_id": peer_id,
+                            "equipment_type": "bus",
+                            "equipment_name": str(peer_name or peer_id),
+                            "attachment_id": peer_attachment,
+                        }
+                elif peer_kind == "terminal":
+                    peer_role = str(peer.get("terminal_role", "") or "").strip()
+                    peer_owner = elements_by_id.get(peer_id)
+                    peer_type = str(getattr(peer_owner, "element_type", "")).strip().lower() if peer_owner is not None else ""
+                    peer_name = getattr(peer_owner, "labels", {}).get("name") if peer_owner is not None else None
+                    peer_label = f"{peer_name or peer_id or 'Missing equipment'} · {peer_role or 'unnamed terminal'}"
+                    if peer_owner is None:
+                        integrity_status = "missing_peer_equipment"
+                    elif not peer_role:
+                        integrity_status = "missing_peer_terminal"
+                    else:
+                        peer_equipment = {
+                            "equipment_id": peer_id,
+                            "equipment_type": peer_type,
+                            "equipment_name": str(peer_name or peer_id),
+                            "terminal_role": peer_role,
+                        }
+                elif peer_kind == "junction":
+                    junction_id = str(peer.get("junction_id", peer_id) or "").strip() if isinstance(peer, Mapping) else ""
+                    peer_label = f"Junction · {junction_id or 'unidentified'}"
+                    if not junction_id:
+                        integrity_status = "missing_junction_identity"
+                else:
+                    peer_label = f"Unsupported endpoint · {peer_kind or 'unknown'}"
+                    integrity_status = "unsupported_peer_kind"
+
+                connection_id = str(getattr(wire, "connection_id", "") or "").strip()
+                if not connection_id:
+                    integrity_status = "missing_connection_identity"
+                    peer_equipment = None
+                elif connection_id_counts.get(connection_id, 0) > 1:
+                    integrity_status = "duplicate_connection_identity"
+                    peer_equipment = None
+
+                reference = {
+                    "connection_id": connection_id,
+                    "connection_kind": str(getattr(wire, "kind", "SIMPLE_WIRE")),
+                    "selected_endpoint": dict(endpoints[selected_index]) if isinstance(endpoints[selected_index], Mapping) else {},
+                    "peer_endpoint": dict(peer_topology) if isinstance(peer_topology, Mapping) else {},
+                    "peer_label": peer_label,
+                    "integrity_status": integrity_status,
+                    "integrity_diagnostic": (
+                        "" if integrity_status == "valid"
+                        else f"Connection '{connection_id or 'unidentified'}' has {integrity_status.replace('_', ' ')}."
+                    ),
+                }
+                connection_references.append(reference)
+                if peer_equipment is not None:
+                    connected_equipment.append({
+                        **peer_equipment,
+                        "connection_id": connection_id,
+                        "connection_kind": reference["connection_kind"],
+                        "integrity_status": integrity_status,
+                    })
+
+        labels = [
+            f"Bus attachment: {bus_id}",
+            f"Attachment identity: {attachment_id}",
+            f"Terminal identity: {terminal_id}",
+            f"Connections: {len(connection_references)}",
+        ]
+        labels.extend(
+            f"Connection: {item['connection_id'] or 'unidentified'} · {item['peer_label']}"
+            for item in connection_references
+        )
+        self._set_panel_target(ProjectionState(
+            object_id=bus_id,
+            display_type="BUS_ATTACHMENT",
+            labels=tuple(labels),
+            connectivity_refs=tuple(getattr(element, "connectivity_refs", ())),
+            status="connected" if connection_references else "unconnected",
+            identity_kind="bus_attachment",
+            attributes={
+                "bus_id": bus_id,
+                "attachment_id": attachment_id,
+                "terminal_id": terminal_id,
+                "endpoint_id": attachment.get("endpoint_id"),
+                "connection_references": tuple(connection_references),
+                "connected_equipment": tuple(connected_equipment),
+                "connection_count": len(connection_references),
+                "connection_diagnostics": tuple(
+                    item["integrity_diagnostic"]
+                    for item in connection_references
+                    if item["integrity_diagnostic"]
+                ),
+            },
+        ))
+
     def _clear_stale_equipment_terminal_selection(
         self,
         identity: tuple[str, str],
@@ -1215,7 +1405,7 @@ class SelectionProjectionCoordinator:
         ))
 
     def _project_draft_bus_attachment(self, draft_id: str, attachment_id: str) -> None:
-        """Project one draft Bus attachment without treating it as a Core Bus terminal."""
+        """Project a draft Bus attachment and its exact draft-wire incidences."""
         if self.application is None:
             self.clear_projection()
             return
@@ -1234,20 +1424,72 @@ class SelectionProjectionCoordinator:
         if len(matches) != 1 or not is_canonical_bus_attachment_id(attachment_id):
             self.clear_projection()
             return
+
+        connection_references = []
+        for connection in snapshot.get("connections", ()) if isinstance(snapshot, Mapping) else ():
+            if not isinstance(connection, Mapping):
+                continue
+            if str(connection.get("connection_kind", "simple_wire")).strip().lower() != "simple_wire":
+                continue
+            endpoints = tuple(connection.get(name, {}) for name in ("source", "target"))
+            selected_indices = tuple(
+                index for index, endpoint in enumerate(endpoints)
+                if isinstance(endpoint, Mapping)
+                and endpoint.get("kind") == "bus"
+                and endpoint.get("scope", "draft") == "draft"
+                and str(endpoint.get("object_id", "")) == draft_id
+                and str(endpoint.get("attachment_id", "")) == attachment_id
+            )
+            for selected_index in selected_indices:
+                peer = endpoints[1 - selected_index]
+                peer_label = "Unresolved peer endpoint"
+                if isinstance(peer, Mapping):
+                    peer_kind = str(peer.get("kind", "")).strip().lower()
+                    peer_id = str(peer.get("object_id", "") or "").strip()
+                    peer_scope = str(peer.get("scope", "draft")).strip().lower()
+                    if peer_kind == "bus":
+                        peer_label = (
+                            f"{peer_scope} Bus {peer_id} · "
+                            f"attachment {str(peer.get('attachment_id', '')).strip() or 'unknown'}"
+                        )
+                    elif peer_kind == "terminal":
+                        peer_label = (
+                            f"{peer_scope} equipment {peer_id} · "
+                            f"{str(peer.get('terminal_role', '')).strip() or 'unnamed terminal'}"
+                        )
+                    elif peer_kind == "junction":
+                        peer_label = f"Core Junction {peer_id or 'unidentified'}"
+                    elif peer_kind:
+                        peer_label = f"Unsupported endpoint · {peer_kind}"
+                connection_references.append({
+                    "connection_id": str(connection.get("connection_id", "") or ""),
+                    "connection_kind": "simple_wire",
+                    "peer_endpoint": dict(peer) if isinstance(peer, Mapping) else {},
+                    "peer_label": peer_label,
+                    "integrity_status": "draft",
+                })
+
+        labels = [
+            f"Draft Bus: {draft_id}",
+            f"Attachment: {attachment_id}",
+            f"Draft connections: {len(connection_references)}",
+        ]
+        labels.extend(
+            f"Connection: {item['connection_id'] or 'unidentified'} · {item['peer_label']}"
+            for item in connection_references
+        )
         self._set_panel_target(ProjectionState(
             object_id=draft_id,
             display_type="DRAFT_BUS_ATTACHMENT",
-            labels=(
-                f"Draft Bus: {draft_id}",
-                f"Attachment: {attachment_id}",
-                "Electrical attachment point (uncommitted)",
-            ),
-            status="draft / uncommitted",
+            labels=tuple(labels),
+            status="draft / connected" if connection_references else "draft / uncommitted",
             identity_kind="draft_bus_attachment",
             attributes={
                 "draft_id": draft_id,
                 "equipment_type": "bus",
                 "attachment_id": attachment_id,
+                "connection_references": tuple(connection_references),
+                "connection_count": len(connection_references),
                 "read_only": True,
             },
         ))
