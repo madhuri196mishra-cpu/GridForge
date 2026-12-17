@@ -586,9 +586,32 @@ class SelectTool(ToolBase):
         hit = self._event_presentation_hit(event)
         if hit.kind == CanvasHitKind.AMBIGUOUS_TERMINALS:
             return None
+        snap_system = self.get_snap_system()
+        tolerance = getattr(event, "endpoint_snap_tolerance_scene", None)
+        if hit.kind == CanvasHitKind.NODE and hit.terminal_kind == "bus_body":
+            exact_bus = getattr(snap_system, "snap_bus_attachment", None)
+            if not callable(exact_bus):
+                return None
+            try:
+                exact_result = exact_bus(
+                    position,
+                    bus_id=str(hit.equipment_id or hit.object_id),
+                    object_tolerance=tolerance,
+                )
+            except (ApplicationError, RuntimeError, TypeError, ValueError):
+                return None
+            if (
+                getattr(exact_result, "snap_type", None) is SnapType.OBJECT
+                and str(getattr(exact_result, "bus_id", "")) == str(hit.equipment_id or hit.object_id)
+                and isinstance(getattr(exact_result, "attachment_id", None), str)
+                and bool(exact_result.attachment_id.strip())
+            ):
+                return exact_result
+            # A click on a committed Bus is scoped to that Bus. Never fall
+            # through to global nearest-object snapping when its attachment
+            # cannot be uniquely resolved within the endpoint tolerance.
+            return None
         if hit.kind == CanvasHitKind.TERMINAL:
-            snap_system = self.get_snap_system()
-            tolerance = getattr(event, "endpoint_snap_tolerance_scene", None)
             exact = None
             arguments = {}
             if hit.terminal_kind == "equipment_terminal":
