@@ -868,6 +868,12 @@ class StudyProjection:
                 if getattr(result, "message", ""):
                     entry["message"] = str(result.message)
         self._active[str(study_id)] = entry
+        if status in {"completed", "failed", "cancelled"}:
+            # StudyCoordinator publishes terminal events only after its durable
+            # result-persistence attempt. Refresh history and integrity now so
+            # the Reports/Study Cases archive view reflects the just-written
+            # record without waiting for a project reload or manual refresh.
+            self._refresh_archive_projection()
         self._render()
         self._notify_results_changed()
         if status in {"queued", "started"} and self._selected_study_id == UUID(str(study_id)):
@@ -880,6 +886,10 @@ class StudyProjection:
                 self.select_result(UUID(str(study_id)))
             except (TypeError, ValueError):
                 self._show_empty_result()
+
+    def _refresh_archive_projection(self) -> None:
+        """Refresh durable execution history and integrity after an archive write."""
+        self._refresh_archive_projection()
 
     def _refresh_all_results(self) -> None:
         """Reload active Study Cases and project-scoped results after mutations."""
