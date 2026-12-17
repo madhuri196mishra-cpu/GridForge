@@ -15,6 +15,7 @@ from core.model.endpoint_reference import EquipmentType
 from core.network import EndpointCompatibility, EndpointCompatibilityError
 from core.network.topology_endpoint_reference import TopologyEndpointReference
 from ..commands.insertion_commands import PrimaryConnectionArrangement
+from ..creation_schema import creation_definition_for
 
 from ..command import Command
 from ..commands.breaker_commands import CreateBreakerCommand
@@ -64,15 +65,6 @@ _CREATION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "accuracy_class", "rated_burden_va", "polarity", "frequency_hz",
         "in_service", "presentation_x", "presentation_y",
     }),
-}
-
-_CREATION_REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
-    "breaker": (),
-    "disconnector": ("voltage_kv", "rated_current_a"),
-    "transformer": ("r", "x", "impedance_basis", "impedance_base_voltage_kv"),
-    "current_transformer": (),
-    "potential_transformer": (),
-    "cvt": (),
 }
 
 
@@ -307,6 +299,7 @@ class ElectricalInsertionService:
             equipment_type=equipment_type,
             equipment_id=equipment_id,
             parameters=parameters,
+            required_fields=() if existing_equipment else None,
         )
         if equipment_type in {"breaker", "disconnector"}:
             conductor_roles = self._resolve_insertion_conductor_roles(
@@ -330,6 +323,7 @@ class ElectricalInsertionService:
                 equipment_type=equipment_type,
                 equipment_id=equipment_id,
                 parameters=parameters,
+                required_fields=() if existing_equipment else None,
             )
 
         # Validate all placement metadata before constructing child commands
@@ -1141,13 +1135,27 @@ class ElectricalInsertionService:
         equipment_type: str,
         equipment_id: str,
         parameters: Mapping[str, Any],
+        required_fields: tuple[str, ...] | None = None,
     ) -> None:
-        """Validate insertion engineering data before child-command construction."""
+        """Validate insertion data against the canonical Application creation contract.
+
+        New equipment must supply every required engineering parameter from the
+        canonical CreationDefinition. Reusing an existing, already-configured
+        Core object passes an empty required-field override; its identity and
+        operating state are preserved rather than reconstructed from creation data.
+        """
         allowed = _CREATION_ALLOWED_FIELDS[equipment_type]
         invalid_fields = sorted(set(parameters) - allowed)
+        if required_fields is None:
+            definition = creation_definition_for(equipment_type)
+            required_fields = tuple(
+                item.parameter_id
+                for item in definition.parameter_definitions
+                if item.required_before_create
+            )
         missing_fields = tuple(
             field
-            for field in _CREATION_REQUIRED_FIELDS[equipment_type]
+            for field in required_fields
             if field not in parameters or parameters[field] is None
         )
         invalid_values: dict[str, str] = {}
