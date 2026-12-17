@@ -778,6 +778,17 @@ class StudyService:
                 draft_document_id=request.draft_document_id,
                 draft_snapshot_id=request.draft_snapshot_id,
                 draft_revision=request.draft_revision,
+                execution_manifest=StudyExecutionManifest(
+                    study_id=request.study_id,
+                    project_id=request.project_id,
+                    activation_generation=request.activation_generation,
+                    study_type=request.study_type,
+                    source_revision=request.source_revision,
+                    topology_revision=execution_context.topology_snapshot.topology_revision,
+                    draft_document_id=request.draft_document_id,
+                    draft_snapshot_id=request.draft_snapshot_id,
+                    draft_revision=request.draft_revision,
+                ),
             )
             try:
                 self._persist_result(result)
