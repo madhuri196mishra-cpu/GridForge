@@ -560,20 +560,32 @@ class ElectricalInsertionTool(ToolBase):
         *,
         error: Any = None,
     ) -> None:
-        """Target a shunt rejection only when a canonical terminal identity is known."""
+        """Target a shunt rejection only when a canonical endpoint identity is known."""
         details = getattr(error, "details", None)
         if not isinstance(details, Mapping):
             details = {}
+        bus_id = details.get("bus_id")
+        attachment_id = details.get("attachment_id")
         equipment_id = details.get("equipment_id")
         terminal_role = details.get("terminal_role")
         if (
+            isinstance(bus_id, str) and bus_id.strip()
+            and isinstance(attachment_id, str) and attachment_id.strip()
+        ):
+            identity = EndpointReference.bus(bus_id.strip(), attachment_id.strip())
+            domain = "bus_attachment"
+        elif (
             isinstance(equipment_id, str) and equipment_id.strip()
             and isinstance(terminal_role, str) and terminal_role.strip()
         ):
             identity = (equipment_id.strip(), terminal_role.strip())
+            domain = "terminal"
         else:
             endpoint = endpoint_b if endpoint_b is not None else self._shunt_endpoint_a
-            if (
+            if isinstance(endpoint, EndpointReference) and endpoint.is_bus:
+                identity = endpoint
+                domain = "bus_attachment"
+            elif (
                 isinstance(endpoint, EndpointReference)
                 and endpoint.is_terminal
                 and isinstance(endpoint.equipment_id, str)
@@ -582,12 +594,17 @@ class ElectricalInsertionTool(ToolBase):
                 and endpoint.terminal_role.strip()
             ):
                 identity = (endpoint.equipment_id.strip(), endpoint.terminal_role.strip())
+                domain = "terminal"
             else:
                 self._report_feedback(message)
                 return
         reporter = getattr(self.controller, "show_targeted_diagnostic", None)
         if callable(reporter):
-            reporter(str(message).strip() or "PT/CVT shunt attachment was not committed.", identity, "terminal")
+            reporter(
+                str(message).strip() or "PT/CVT shunt attachment was not committed.",
+                identity,
+                domain,
+            )
             return
         self._report_feedback(message)
 
