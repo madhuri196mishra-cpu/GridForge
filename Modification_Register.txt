@@ -20806,3 +20806,13 @@ were run, per current instruction.
 - Exact-record lookup continues to reject ambiguous identities and now refuses project/generation symlink scopes; record enumeration continues to exclude symlink files.
 - Commit: `7da6b0cf8151fc859355b6fc78a9bbc1c0050f7d`.
 - Static source fetch-back only. No tests, imports, CI/workflows, startup, runtime or GUI checks were run, per owner instruction. Filesystem adversarial and platform-specific acceptance remain pending.
+
+
+[2026-12-17] STD-018 — immutable Study Execution Manifest and archive schema v10
+- Added the Application-owned immutable `StudyExecutionManifest` contract and exported it from `core.application`.
+- StudyService attaches request identity, project activation, source revision, captured topology revision, and draft provenance to completed/cancelled results. Failed handler and persistence outcomes also retain the manifest; archive-durability rewrapping preserves it.
+- Existing built-in handlers explicitly record solver provenance as `not_reported`. Provider resolutions are not inferred from registry capabilities; actual provider/backend records remain gated on integrating the real resolver/instance path.
+- Advanced Study Result archive schema to v10. New records include a strict manifest payload; schema v1-v9 payload decoding remains on its historical field contract.
+- Added an archive round-trip and identity-mismatch regression test in `tests/core/persistence/test_study_execution_manifest_archive.py`.
+- Commits: `6e09b11721cf94c7cbc459d7d67481e929d2dd11`, `4f65b6a38db460bcbd355d3d5cd1f94254515c32`, `c78d38ad517b81f5db783507e48f65fc0b0361af`, `c03e73bf0521feef88485ce0478d7fc3b41f38f4`, `bf6b95611d487b78f31ca6cb9b3b4c9686ad27e2`.
+- Static GitHub fetch-back only. Tests, imports, CI, runtime and numerical execution have not been run; acceptance remains pending.
