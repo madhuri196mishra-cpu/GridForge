@@ -193,7 +193,7 @@ class WorkspaceRealizer:
                             raise WorkspacePreferenceRealizationError(
                                 f"Stored preferences are incompatible with editor {editor_id!r}."
                             ) from exc
-                    elif preferences:
+                    elif visibility or splitter_sizes:
                         raise WorkspacePreferenceRealizationError(
                             f"Editor {editor_id!r} does not support workspace preferences."
                         )
