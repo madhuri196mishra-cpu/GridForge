@@ -93,6 +93,18 @@ class WorkspaceManager:
             visibility = getattr(preferences, "region_visibility", None)
             if preference_workspace_id != workspace_id or not isinstance(visibility, Mapping):
                 raise TypeError("preferences must be a validated workspace preference record.")
+            supported_region_ids = {
+                region.region_id
+                for area in definition.areas
+                for region in area.editor.regions
+            }
+            unsupported_region_ids = set(visibility) - supported_region_ids
+            if unsupported_region_ids:
+                raise ValueError(
+                    f"Preferences reference unsupported regions: {sorted(unsupported_region_ids)!r}"
+                )
+            if any(not isinstance(region_id, str) or not isinstance(visible, bool) for region_id, visible in visibility.items()):
+                raise TypeError("Region visibility preferences must map region IDs to bool values.")
             areas = tuple(
                 replace(
                     area,
