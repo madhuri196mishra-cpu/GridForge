@@ -301,16 +301,24 @@ def test_ansi32_latches_until_explicit_relay_reset() -> None:
     operated = relay.evaluate(ProtectionContext(time=11.0))
     assert operated.trip_request is True
 
-    channel.engineering_value = 100_000.0
+    channel.available = False
     channel.timestamp = 12.0
     channel.sample_sequence = 3
-    still_latched = relay.evaluate(ProtectionContext(time=12.0))
+    invalid_sample = relay.evaluate(ProtectionContext(time=12.0))
+    assert invalid_sample.valid is False
+    assert invalid_sample.trip_request is False
+
+    channel.available = True
+    channel.engineering_value = 100_000.0
+    channel.timestamp = 13.0
+    channel.sample_sequence = 4
+    still_latched = relay.evaluate(ProtectionContext(time=13.0))
     assert still_latched.trip_request is True
 
     relay.reset()
-    channel.timestamp = 13.0
-    channel.sample_sequence = 4
-    reset_decision = relay.evaluate(ProtectionContext(time=13.0))
+    channel.timestamp = 14.0
+    channel.sample_sequence = 5
+    reset_decision = relay.evaluate(ProtectionContext(time=14.0))
     assert reset_decision.valid is True
     assert reset_decision.trip_request is False
 
