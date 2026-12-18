@@ -145,6 +145,7 @@ class _ValidatedSample:
     timestamp: float
     sequence: int
     timestamp_domain: str
+    producer_clock_epoch: str
 
 
 def _read_sample(
@@ -177,13 +178,19 @@ def _read_sample(
     if timestamp > context.time:
         raise ValueError(f"{name} sample timestamp is later than Protection evaluation time.")
     domain = _required_text(relay_input.timestamp_domain, f"{name} timestamp_domain")
+    raw_producer_clock_epoch = getattr(relay_input, "producer_clock_epoch", None)
+    producer_clock_epoch = _required_text(
+        raw_producer_clock_epoch, f"{name} producer_clock_epoch",
+    )
+    if producer_clock_epoch != raw_producer_clock_epoch:
+        raise ValueError(f"{name} producer_clock_epoch must be canonical.")
     sequence = relay_input.sample_sequence
     if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
         raise ValueError(f"{name} sample requires a non-negative integer producer sequence.")
     stale_after = _finite_number(relay_input.stale_after, f"{name} stale_after", non_negative=True)
     if context.time - timestamp > stale_after:
         raise ValueError(f"{name} sample exceeds its declared freshness limit.")
-    return _ValidatedSample(value, timestamp, sequence, domain)
+    return _ValidatedSample(value, timestamp, sequence, domain, producer_clock_epoch)
 
 
 def _validate_terminal(
@@ -238,14 +245,25 @@ class _TimedGeneratorRelay(RelayBase):
         timestamp: float,
         sequences: tuple[int, ...],
         timestamp_domain: str,
+        producer_clock_epochs: tuple[str, ...],
         pickup: bool,
         dropout: bool,
         max_sample_gap_seconds: float,
         operating_delay_seconds: float,
     ) -> tuple[str, float]:
+        if (
+            not isinstance(producer_clock_epochs, tuple)
+            or len(producer_clock_epochs) != len(sequences)
+            or any(not isinstance(epoch, str) or not epoch or epoch != epoch.strip() for epoch in producer_clock_epochs)
+        ):
+            raise ValueError("Generator protection requires one canonical authenticated producer clock epoch per input.")
         previous = self.runtime_get(f"{self._STATE_PREFIX}_sample")
         if previous is not None:
-            previous_time, previous_sequences, previous_domain = previous
+            if not isinstance(previous, tuple) or len(previous) != 4:
+                raise ValueError("Generator protection timer state lacks authenticated producer clock epoch provenance.")
+            previous_time, previous_sequences, previous_domain, previous_epochs = previous
+            if producer_clock_epochs != previous_epochs:
+                raise ValueError("Generator protection producer clock epoch changed during an operating episode.")
             if timestamp_domain != previous_domain:
                 raise ValueError("Generator protection sample clock domain changed during an operating episode.")
             if timestamp <= previous_time or timestamp - previous_time > max_sample_gap_seconds:
@@ -254,7 +272,7 @@ class _TimedGeneratorRelay(RelayBase):
                 current != prior + 1 for current, prior in zip(sequences, previous_sequences)
             ):
                 raise ValueError("Generator protection producer sequence is duplicate, skipped or non-monotonic.")
-        self.runtime_set(f"{self._STATE_PREFIX}_sample", (timestamp, sequences, timestamp_domain))
+        self.runtime_set(f"{self._STATE_PREFIX}_sample", (timestamp, sequences, timestamp_domain, producer_clock_epochs))
 
         if self.runtime_get(f"{self._STATE_PREFIX}_latched", False):
             started = self.runtime_get(f"{self._STATE_PREFIX}_pickup_started", timestamp)
@@ -338,6 +356,7 @@ class ReversePowerRelay(_TimedGeneratorRelay):
             status, elapsed = self._advance(
                 timestamp=sample.timestamp, sequences=(sample.sequence,),
                 timestamp_domain=sample.timestamp_domain,
+                producer_clock_epochs=(sample.producer_clock_epoch,),
                 pickup=power_pu <= -self._settings_32.pickup_pu,
                 dropout=power_pu >= -self._settings_32.dropout_pu,
                 max_sample_gap_seconds=self._settings_32.max_sample_gap_seconds,
@@ -360,6 +379,7 @@ class ReversePowerRelay(_TimedGeneratorRelay):
             "reverse_power_dropout_pu": self._settings_32.dropout_pu,
             "positive_power_direction": self._settings_32.positive_power_direction,
             "timestamp_domain": sample.timestamp_domain,
+            "producer_clock_epoch": sample.producer_clock_epoch,
             "sample_sequence": sample.sequence,
             "generator_id": self._settings_32.generator_id,
             "terminal_id": self._settings_32.terminal_id,
@@ -460,6 +480,7 @@ class VoltsPerHertzRelay(_TimedGeneratorRelay):
                 timestamp=sample_time,
                 sequences=(voltage.sequence, frequency.sequence),
                 timestamp_domain=voltage.timestamp_domain,
+                producer_clock_epochs=(voltage.producer_clock_epoch, frequency.producer_clock_epoch),
                 pickup=v_per_hz_pu >= self._settings_24.pickup_pu,
                 dropout=v_per_hz_pu <= self._settings_24.dropout_pu,
                 max_sample_gap_seconds=self._settings_24.max_sample_gap_seconds,
@@ -485,6 +506,8 @@ class VoltsPerHertzRelay(_TimedGeneratorRelay):
             "timestamp_domain": voltage.timestamp_domain,
             "voltage_sample_sequence": voltage.sequence,
             "frequency_sample_sequence": frequency.sequence,
+            "voltage_producer_clock_epoch": voltage.producer_clock_epoch,
+            "frequency_producer_clock_epoch": frequency.producer_clock_epoch,
             "generator_id": self._settings_24.generator_id,
             "terminal_id": self._settings_24.terminal_id,
             "operating_elapsed_seconds": elapsed,
