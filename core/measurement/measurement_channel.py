@@ -1214,6 +1214,7 @@ class MeasurementChannel:
             "timestamp": self.timestamp,
             "sample_sequence": self.sample_sequence,
             "acquisition_frame_id": self.acquisition_frame_id,
+            "producer_clock_epoch": self.producer_clock_epoch,
             "stale_after": self.stale_after,
             "source": self.source_id,
             "source_terminal": self.source_terminal_id,
