@@ -65,7 +65,7 @@ def test_capture_restore_round_trip_preserves_explicit_function_state(code, sequ
         snapshot,
         expected_identity=_identity(code),
         expected_timestamp_domain="simulation-clock-A",
-        expected_producer_clock_epochs=("EDGE-BOOT-1",),
+        expected_producer_clock_epochs=tuple("EDGE-BOOT-1" if i == 0 else "EDGE-BOOT-2" for i in range(len(sequences))),
     )
     assert restored.state == relay.state
 
@@ -155,6 +155,7 @@ def test_snapshot_rejects_pickup_start_after_last_sample():
             timestamp_domain="clock",
             last_timestamp=2.0,
             sample_sequences=(2,),
+            producer_clock_epochs=("EDGE-BOOT-1",),
             pickup_started_at=3.0,
             operated_latched=False,
         )
