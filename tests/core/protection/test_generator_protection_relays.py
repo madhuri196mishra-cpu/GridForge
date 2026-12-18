@@ -295,12 +295,13 @@ def test_ansi32_latches_until_explicit_relay_reset() -> None:
         settings=_ansi32_settings(),
     )
     relay.evaluate(ProtectionContext(time=10.0))
-    channel.engineering_value = 100_000.0
+    channel.engineering_value = -60_000.0
     channel.timestamp = 11.0
     channel.sample_sequence = 2
     operated = relay.evaluate(ProtectionContext(time=11.0))
     assert operated.trip_request is True
 
+    channel.engineering_value = 100_000.0
     channel.timestamp = 12.0
     channel.sample_sequence = 3
     still_latched = relay.evaluate(ProtectionContext(time=12.0))
