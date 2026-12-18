@@ -121,6 +121,15 @@ _FREQUENCY_INPUT = ProtectionInputContract(
     _SCALAR,
     frozenset({"Hz"}),
 )
+_ACTIVE_POWER_INPUT = ProtectionInputContract(
+    "active_power", frozenset({MeasurementSignalType.POWER}),
+    frozenset({MeasurementPhase.THREE_PHASE}), _SCALAR,
+    frozenset({"W"}),
+)
+CONTRACT_24 = ProtectionFunctionInputContract(
+    "24", {"voltage": _VOLTAGE_INPUT, "frequency": _FREQUENCY_INPUT}
+)
+CONTRACT_32 = ProtectionFunctionInputContract("32", {"active_power": _ACTIVE_POWER_INPUT})
 CONTRACT_81 = ProtectionFunctionInputContract("81", {"frequency": _FREQUENCY_INPUT})
 CONTRACT_46 = ProtectionFunctionInputContract("46", {"negative_sequence_current": _SEQUENCE_CURRENT})
 CONTRACT_49 = ProtectionFunctionInputContract(
@@ -401,7 +410,7 @@ def validate_directional_context(metadata: Mapping[str, Any] | None) -> tuple[st
 __all__ = [
     "ProtectionInputContract", "ProtectionFunctionInputContract",
     "CONTRACT_50", "CONTRACT_51", "CONTRACT_50N", "CONTRACT_51N",
-    "CONTRACT_27", "CONTRACT_59", "CONTRACT_81", "CONTRACT_46", "CONTRACT_49",
+    "CONTRACT_27", "CONTRACT_59", "CONTRACT_24", "CONTRACT_32", "CONTRACT_81", "CONTRACT_46", "CONTRACT_49",
     "CONTRACT_67", "CONTRACT_21",
     "validate_protection_input_contracts", "validate_directional_context",
     "validate_sample_representation", "input_contract_for",
