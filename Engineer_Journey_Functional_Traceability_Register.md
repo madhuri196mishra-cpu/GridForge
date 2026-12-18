@@ -2373,3 +2373,13 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - Runtime/project reset and failed-cycle paths clear prior diagnostic targets. A cycle from an earlier project activation is rejected.
 - Source commits: a32bc85ff0661718ca6305d26cef8f44c60d48e6; e47813750c0c24faf21cfbbd6a74fbe994d53c54; 1ec62be9ad1b5e23e1c349f84541e0eb039a4efb; 25a3765cfa96a96be45eb792b73e993b14beafe4; 44e677014ced0ed67fe6865a032c84b5e2e34598; f24fc1aedd4df0ad1ba91ff1ca8a9842c03ea94c; 9a4ada2dc3a5700710ecb809a7786fcabe62afee; a99af45bec24fb4b7ed06a81c592be6d4ae9d1f9; 0d8d0d5829aef8fbf1b84f8ec429474abd32f0e7; 337064d919415ae880cc3235dff486b36e5e7182; 8ca782f1906395c783ea68ffcff2bc0a3621e6c4; 25a3765cfa96a96be45eb792b73e993b14beafe4.
 - Deferred acceptance: no tests/imports/compile/CI/workflows/startup/runtime/GUI/numerical checks were run. Live selection, project-switch and operator navigation journeys remain open pending the user's later verification window.
+
+
+### Control — CTL-19 execution report mapping/source navigation (2026-12-18)
+
+- Structured execution diagnostics display exact engineering source identity tuple(s) alongside Control ID, component ID, interlock ID and input names; no identity is reconstructed from diagnostic prose.
+- The Locate action resolves only structured identities against the active project snapshot and activation generation. Missing, partial or ambiguous identities remain fail-closed; project changes between resolution and selection are rejected.
+- After unique component resolution, the canonical SelectionManager selects the Control component. The Inspector then focuses exactly one mapping matching that component and the resolver's matched Control inputs/source identities, and selects the exact source row when present.
+- Duplicate mappings are not selected. If the mapping or source row is unavailable in the current project projection, the status reports that limitation rather than inferring a substitute.
+- The execution report remains read-only. No UI-to-Core mutation, global cache, cross-project lookup or duplicate selection authority was introduced.
+- Source/fetch-back only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. CTL-19 remains IMPLEMENTED—UNACCEPTED pending later authorized acceptance.
