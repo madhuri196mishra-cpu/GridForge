@@ -38,6 +38,7 @@ from .differential import (
     DifferentialPhaseResult,
     DifferentialProtectionResult,
     DifferentialProtectionEvaluationReport,
+    DifferentialProtectionSchemeEvaluator,
     evaluate_differential_scheme,
 )
 from .ieee_curves import (
@@ -80,7 +81,7 @@ __all__ = [
     "ProtectionProjectConfiguration", "ProtectionProjectConfigurationSnapshot",
     "DifferentialRestraintMethod", "DifferentialProtectionSettings",
     "DifferentialCurrentSample", "DifferentialPhaseResult",
-    "DifferentialProtectionResult", "DifferentialProtectionEvaluationReport", "evaluate_differential_scheme",
+    "DifferentialProtectionResult", "DifferentialProtectionEvaluationReport", "DifferentialProtectionSchemeEvaluator", "evaluate_differential_scheme",
     "ProtectionFunctionSpecification", "ProtectionFunctionStatus",
     "get_protection_function", "list_protection_functions",
     "IEEECurveDefinition", "IEEE_CURVES", "normalize_ieee_curve",
