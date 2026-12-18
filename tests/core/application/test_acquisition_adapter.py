@@ -24,6 +24,7 @@ def _attestation(*, quality=MeasurementQuality.GOOD, available=True, raw_values=
         activation_generation=1, timestamp=100.0, timestamp_domain="MONOTONIC",
         sample_sequence=1, signature="signed-test-envelope", channel_id="CH-1",
         quality=quality, available=available,
+        producer_clock_epoch="EDGE-1-BOOT-1",
         payload_digest=acquisition_payload_digest(payload),
     )
 
@@ -233,3 +234,14 @@ def test_runtime_rejects_adapter_envelope_for_another_source():
     result = runtime.run_profile("P-2")
     assert result.published is False
     assert result.diagnostic_code == "ACQUISITION_CYCLE_FAILED"
+
+def test_attestation_requires_canonical_producer_clock_epoch():
+    with pytest.raises(ValueError, match="producer_clock_epoch"):
+        MeasurementSampleAttestation(
+            producer_id="EDGE-1", project_id="PROJECT-1",
+            activation_generation=1, timestamp=100.0,
+            timestamp_domain="MONOTONIC", sample_sequence=1,
+            signature="signed-test-envelope", channel_id="CH-1",
+            quality=MeasurementQuality.GOOD, available=True,
+            producer_clock_epoch=" ",
+        )
