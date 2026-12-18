@@ -21715,3 +21715,9 @@ PROTECTION-UI-01 / PROTECTION-EDITOR-REGION-01 — 2026-12-17
 - Integrated on #1696 foundation branch only. No main merge claimed.
 
 - SLD-37 follow-up: winding deltas are also gated on both Study executions being eligible; ineligible executions retain source evidence but return `EXECUTION_NOT_ELIGIBLE` with no numerical delta. Added source-only regression coverage (unexecuted).
+
+### 2026-12-18 / STUDY-DOC-RECONCILIATION-1797
+- Re-audited STD-012 against #1696 head `b7af682407ccfee845b0350a4d00a4a03b81ddb1`, including `core/application/read_service.py`, `core/application/read_models.py`, `ui/projection/study_projection.py` and `ui/panels/study_cases_panel.py`.
+- Confirmed the live transient eligibility bypass is corrected through `StudyResultReadModel.evidence_eligible` and `study_evidence_eligibility()`; that function covers completed status, discarded/stale-draft metadata, Study Case revision/fingerprint and live currentness.
+- Residual: archived transient metadata does not receive an equivalent evidence-eligibility gate; generic unmatched observations are omitted without structured coverage diagnostics; cross-revision/generation policy remains permissive but provenance-labelled; UI/export do not provide one universal eligibility/completeness contract.
+- Updated STD-012 facility row and added Section 22. Static source audit only; no tests, imports, CI, runtime, GUI, numerical or engineering acceptance executed. Product corrections remain in #1696 Studies/Results.
