@@ -448,6 +448,7 @@ class ControlWorkspace(QWidget):
             control_id = getattr(record, "control_id", None)
             interlock_id = getattr(record, "interlock_id", None)
             inputs = tuple(getattr(record, "input_names", ()) or ())
+            sources = tuple(getattr(record, "source_identities", ()) or ())
             prefix = f"{stage}"
             if control_id:
                 prefix += f" | Control {control_id}"
@@ -455,6 +456,11 @@ class ControlWorkspace(QWidget):
                 prefix += f" | Interlock {interlock_id}"
             if inputs:
                 prefix += f" | Inputs: {', '.join(inputs)}"
+            if sources:
+                prefix += " | Sources: " + ", ".join(
+                    f"{domain}:{element_type}:{object_id}.{signal}"
+                    for domain, element_type, object_id, signal in sources
+                )
             self._diagnostic_list.addItem(f"{prefix} — {record.message}")
         self._update_diagnostic_navigation_state()
 
@@ -463,7 +469,12 @@ class ControlWorkspace(QWidget):
         index = self._diagnostic_list.row(item) if item is not None else -1
         record = self._diagnostic_records[index] if 0 <= index < len(self._diagnostic_records) else None
         self._locate_diagnostic_button.setEnabled(
-            record is not None and bool(getattr(record, "control_id", None))
+            record is not None and any((
+                getattr(record, "control_id", None),
+                getattr(record, "interlock_id", None),
+                tuple(getattr(record, "input_names", ()) or ()),
+                tuple(getattr(record, "source_identities", ()) or ()),
+            ))
         )
 
     def _locate_selected_diagnostic(self) -> None:
@@ -474,9 +485,12 @@ class ControlWorkspace(QWidget):
             return
         record = self._diagnostic_records[index]
         control_id = getattr(record, "control_id", None)
-        if not control_id:
+        interlock_id = getattr(record, "interlock_id", None)
+        input_names = tuple(getattr(record, "input_names", ()) or ())
+        source_identities = tuple(getattr(record, "source_identities", ()) or ())
+        if not any((control_id, interlock_id, input_names, source_identities)):
             self._status.set_status(
-                "This diagnostic has no Control decision identity; no navigation target is inferred."
+                "This diagnostic has no structured Control, interlock, input or source identity; no target is inferred."
             )
             return
         cycle = self._last_cycle_result
@@ -487,10 +501,10 @@ class ControlWorkspace(QWidget):
             return
         try:
             resolution = self._application.resolve_control_diagnostic_navigation(
-                control_id=str(control_id),
-                interlock_id=getattr(record, "interlock_id", None),
-                input_names=tuple(getattr(record, "input_names", ()) or ()),
-                source_identities=tuple(getattr(record, "source_identities", ()) or ()),
+                control_id=str(control_id) if control_id is not None else None,
+                interlock_id=interlock_id,
+                input_names=input_names,
+                source_identities=source_identities,
             )
         except (ApplicationError, RuntimeError, TypeError, ValueError) as exc:
             self._status.set_status(f"Diagnostic navigation unavailable: {exc}")
@@ -533,6 +547,7 @@ class ControlWorkspace(QWidget):
         if (
             active_project_id != resolution.project_id
             or active_generation != resolution.activation_generation
+            or str(getattr(current, "project_id", "")) != str(cycle.project_id)
         ):
             self._status.set_status(
                 "Project activation changed during diagnostic navigation; no selection was applied."
@@ -541,8 +556,15 @@ class ControlWorkspace(QWidget):
         self._selection_manager.select_single(
             component_id, domain="control.component"
         )
+        mapping_status = self._inspector.focus_diagnostic_mapping(
+            component_id=component_id,
+            control_id=str(control_id) if control_id is not None else None,
+            input_names=input_names,
+            source_identities=source_identities,
+        )
+        identity_label = str(control_id or interlock_id or "input/source diagnostic")
         self._status.set_status(
-            f"Located Control component {component_id} from diagnostic {control_id}."
+            f"Located Control component {component_id} from {identity_label}; {mapping_status}."
         )
 
     def _execute_cycle(self) -> None:
