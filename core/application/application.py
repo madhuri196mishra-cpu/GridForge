@@ -7653,6 +7653,23 @@ class Application:
             ))
         return tuple(result)
 
+    def evaluate_differential_protection(self, *, scheme_id: str, samples: Mapping[str, Any]):
+        """Return an Application-validated, non-actuating ANSI 87 report."""
+        lifecycle = self.project_lifecycle
+        if not lifecycle.has_project or lifecycle.state != "ACTIVE":
+            raise RuntimeError("Differential protection evaluation requires an active project.")
+        service = getattr(self, "protection_configuration_service", None)
+        if service is None or service.configuration is None:
+            raise RuntimeError("Protection configuration service is unavailable.")
+        report = service.evaluate_differential_scheme(scheme_id=scheme_id, samples=samples)
+        if (
+            lifecycle.state != "ACTIVE"
+            or getattr(self, "protection_configuration_service", None) is not service
+            or service.configuration is None
+        ):
+            raise RuntimeError("Project protection context changed during differential evaluation.")
+        return report
+
     def read_protection_function_configurations(
         self, *, relay_id: str | None = None
     ) -> tuple[ProtectionFunctionConfigurationReadModel, ...]:
