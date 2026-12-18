@@ -178,10 +178,12 @@ def _read_sample(
     if timestamp > context.time:
         raise ValueError(f"{name} sample timestamp is later than Protection evaluation time.")
     domain = _required_text(relay_input.timestamp_domain, f"{name} timestamp_domain")
+    raw_producer_clock_epoch = getattr(relay_input, "producer_clock_epoch", None)
     producer_clock_epoch = _required_text(
-        getattr(relay_input, "producer_clock_epoch", None),
-        f"{name} producer_clock_epoch",
+        raw_producer_clock_epoch, f"{name} producer_clock_epoch",
     )
+    if producer_clock_epoch != raw_producer_clock_epoch:
+        raise ValueError(f"{name} producer_clock_epoch must be canonical.")
     sequence = relay_input.sample_sequence
     if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
         raise ValueError(f"{name} sample requires a non-negative integer producer sequence.")
