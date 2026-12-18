@@ -13,6 +13,7 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 from math import isfinite
+from typing import Any
 
 from core.application.errors import DomainError, ResourceError
 from core.application.results import ApplicationResult
