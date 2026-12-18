@@ -212,6 +212,18 @@ class DifferentialProtectionEvaluationReport:
         }
 
 
+class DifferentialProtectionSchemeEvaluator:
+    """Stateless scheme-level ANSI 87 evaluator; not a physical Relay or actuator."""
+
+    def evaluate(
+        self,
+        scheme: DifferentialProtectionSchemeConfiguration,
+        samples: Mapping[str, DifferentialCurrentSample],
+        settings: DifferentialProtectionSettings | None = None,
+    ) -> DifferentialProtectionResult:
+        return evaluate_differential_scheme(scheme, settings=settings, samples=samples)
+
+
 def evaluate_differential_scheme(
     scheme: DifferentialProtectionSchemeConfiguration,
     settings: DifferentialProtectionSettings | None = None,
@@ -336,5 +348,5 @@ def _finite_nonnegative(value: float, name: str) -> float:
 __all__ = [
     "DifferentialRestraintMethod", "DifferentialProtectionSettings",
     "DifferentialCurrentSample", "DifferentialPhaseResult",
-    "DifferentialProtectionResult", "DifferentialProtectionEvaluationReport", "evaluate_differential_scheme",
+    "DifferentialProtectionResult", "DifferentialProtectionEvaluationReport", "DifferentialProtectionSchemeEvaluator", "evaluate_differential_scheme",
 ]
