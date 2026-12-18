@@ -48,6 +48,11 @@ from core.solver.short_circuit.fault_types import FaultType
 
 from .application import Application
 from .ct_transient_commands import CTTransientModelApplicationService, CTTransientModelCommandHandler
+from .ct_commissioning import (
+    CTCommissioningEvidenceManager,
+    CTCommissioningEvidenceCommandHandler,
+    CTCommissioningEvidenceApplicationService,
+)
 from .command import Command
 from .errors import ApplicationError
 from .protection_execution_audit import ProtectionExecutionAuditStore
@@ -887,6 +892,10 @@ def create_application(
     protection_execution_audit_store = ProtectionExecutionAuditStore(
         Path.home() / ".gridforge" / "audit" / "protection-execution.sqlite3"
     )
+    # Project-scoped CT managers must exist before their Application services and
+    # extension-handler factories capture them below.
+    ct_transient_model_manager = CTTransientModelManager()
+    ct_commissioning_evidence_manager = CTCommissioningEvidenceManager()
     application = Application(
         command_manager=command_manager,
         read_service=read_service,
@@ -905,6 +914,17 @@ def create_application(
         lambda _candidate_manager: CTTransientModelCommandHandler(
             ct_transient_model_manager,
             lambda: active_ct_transient_scope,
+        ).handlers(),
+    )
+    application.ct_commissioning_evidence_service = CTCommissioningEvidenceApplicationService(
+        ct_commissioning_evidence_manager,
+        execute=application.execute,
+        scope_provider=lambda: active_ct_transient_scope,
+    )
+    application.register_extension_handler_factory(
+        "ct_commissioning_evidence",
+        lambda _candidate_manager: CTCommissioningEvidenceCommandHandler(
+            ct_commissioning_evidence_manager, lambda: active_ct_transient_scope
         ).handlers(),
     )
     application.ct_transient_model_service = CTTransientModelApplicationService(
@@ -1031,7 +1051,6 @@ def create_application(
     analog_acquisition_service = AnalogAcquisitionService(measurement_channel_service)
     temperature_acquisition_service = TemperatureAcquisitionService(measurement_channel_service)
     active_acquisition_profiles: tuple[Mapping[str, Any], ...] = ()
-    ct_transient_model_manager = CTTransientModelManager()
     active_ct_transient_scope: tuple[str, int] | None = (initial_context.project_id, 1)
 
     def activate_project_state(context: ProjectContext | None, loaded, network: Network, generation: int):
@@ -1039,6 +1058,7 @@ def create_application(
         nonlocal synchronism_guard, active_acquisition_profiles, active_ct_transient_scope
         previous_acquisition_profiles = active_acquisition_profiles
         previous_ct_transient_models = ct_transient_model_manager.export_models()
+        previous_ct_commissioning_evidence = ct_commissioning_evidence_manager.export_records()
         previous_ct_transient_scope = active_ct_transient_scope
         previous_acquisition_registry_state = acquisition_profile_registry.snapshot_state()
         previous_configuration = protection_configuration_service.configuration
@@ -1084,6 +1104,10 @@ def create_application(
                 expected_current=ct_transient_model_manager.export_models(),
                 replacement=previous_ct_transient_models,
             )
+            ct_commissioning_evidence_manager.restore_records(
+                expected_current=ct_commissioning_evidence_manager.export_records(),
+                replacement=previous_ct_commissioning_evidence,
+            )
             active_ct_transient_scope = previous_ct_transient_scope
             acquisition_profile_registry.restore_state(previous_acquisition_registry_state)
             synchronism_guard = previous_synchronism_guard
@@ -1113,6 +1137,14 @@ def create_application(
             ct_transient_model_manager.restore_models(
                 expected_current=ct_transient_model_manager.export_models(),
                 replacement=candidate_ct_models,
+            )
+            candidate_commissioning_evidence = (
+                tuple(loaded.ct_commissioning_evidence)
+                if context is not None and loaded is not None else ()
+            )
+            ct_commissioning_evidence_manager.restore_records(
+                expected_current=ct_commissioning_evidence_manager.export_records(),
+                replacement=candidate_commissioning_evidence,
             )
             active_ct_transient_scope = (
                 (context.project_id, generation) if context is not None else None
@@ -1490,6 +1522,7 @@ def create_application(
             configuration_reviews=application.configuration_reviews,
             acquisition_profiles=acquisition_profile_registry.serialize_definitions(),
             ct_transient_models=ct_transient_model_manager.export_models(),
+            ct_commissioning_evidence=ct_commissioning_evidence_manager.export_records(),
             protection_presentation=(
                 application.protection_presentation.to_dict()
                 if callable(getattr(getattr(application, "protection_presentation", None), "to_dict", None))
