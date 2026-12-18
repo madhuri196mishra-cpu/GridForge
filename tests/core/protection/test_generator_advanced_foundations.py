@@ -11,11 +11,13 @@ from core.protection.generator_protection import (
 )
 
 
-def test_ansi_24_and_32_are_catalogued_as_partial_not_operational():
-    assert get_protection_function("24").status is ProtectionFunctionStatus.PARTIAL
-    assert get_protection_function("32").status is ProtectionFunctionStatus.PARTIAL
-    assert get_protection_function("24").implementation is not None
-    assert get_protection_function("32").implementation is not None
+def test_ansi_24_and_32_have_application_input_and_settings_contracts():
+    for code in ("24", "32"):
+        specification = get_protection_function(code)
+        assert specification.status is ProtectionFunctionStatus.IMPLEMENTED
+        assert specification.implementation is not None
+        assert specification.input_contract is not None
+        assert specification.settings_contract is not None
 
 
 def test_ansi_40_and_78_are_catalogued_as_partial_not_operational():
