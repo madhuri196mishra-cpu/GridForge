@@ -22329,3 +22329,12 @@ Target: PR #1696 / ui-rebuild/engineering-workbench-foundation
 - Blocked-decision report rows preserve interlock ID, blocking input names, signal quality and exact engineering source identity tuples. Locate selected diagnostic resolves the mapping destination component and presents matched input/source evidence; only a unique current-project target reaches SelectionManager.
 - CTL-19 is IMPLEMENTED—UNACCEPTED. Live operator navigation, project-switch and GUI acceptance remain deferred. CTL-20..23 remain open.
 - No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+
+### Control — CTL-19 Inspector mapping/source focus refinement (2026-12-18)
+
+- Extended structured diagnostic rows to display the exact four-part engineering source identity.
+- After unique Application resolution and existing project/read-model/activation-generation checks, ControlWorkspace selects the canonical Control component and ControlInspector focuses exactly one mapping matching the resolved component, input and source identities.
+- The Inspector selects the corresponding mapping row and exact source row when available. Ambiguous mappings are not selected; missing mapping/source projections are reported without inference.
+- Updated the Master Workbench, Engineer Journey and Control Workbench Completion registers. CTL-19 remains IMPLEMENTED—UNACCEPTED pending operator journey and interactive acceptance.
+- Source fetch-back only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
