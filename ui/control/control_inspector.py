@@ -480,6 +480,79 @@ class ControlInspector(QWidget):
         )
         self._remove_signal_binding_button.setEnabled(self._signal_bindings.count() > 0)
 
+    def focus_diagnostic_mapping(
+        self,
+        *,
+        component_id: str,
+        control_id: str | None = None,
+        input_names: tuple[str, ...] = (),
+        source_identities: tuple[tuple[str, str, str, str], ...] = (),
+    ) -> str:
+        """Focus one exact project mapping and its source in the Inspector."""
+        requested_inputs = {str(value) for value in input_names}
+        requested_sources = set()
+        for identity in source_identities:
+            parts = tuple(str(part) for part in identity)
+            if len(parts) == 4 and all(parts):
+                requested_sources.add(parts)
+        mapping = self._application.control_signal_mapping or ControlSignalMapping()
+        matches = []
+        for index, binding in enumerate(mapping.bindings):
+            destination = binding.destination
+            if str(destination.component_id) != str(component_id):
+                continue
+            if control_id is not None and str(destination.control_id) != str(control_id):
+                continue
+            if requested_inputs and str(destination.input_name) not in requested_inputs:
+                continue
+            source = binding.source
+            source_identity = (
+                str(source.domain), str(source.element_type),
+                str(source.object_id), str(source.signal),
+            )
+            if requested_sources and source_identity not in requested_sources:
+                continue
+            matches.append((index, source_identity, destination))
+
+        if len(matches) != 1:
+            if len(matches) > 1:
+                return "mapping/source target is ambiguous; Inspector selection unchanged"
+            return "no exact project mapping/source matched this diagnostic"
+
+        mapping_index, source_identity, destination = matches[0]
+        mapping_row = next(
+            (
+                row for row in range(self._signal_bindings.count())
+                if self._signal_bindings.item(row).data(Qt.ItemDataRole.UserRole) == mapping_index
+            ),
+            -1,
+        )
+        if mapping_row < 0:
+            return "mapping exists but is not present in the current Inspector projection"
+        self._signal_bindings.setCurrentRow(mapping_row)
+
+        source_rows = []
+        for row in range(self._signal_sources.count()):
+            data = self._signal_sources.item(row).data(Qt.ItemDataRole.UserRole)
+            if (
+                isinstance(data, (tuple, list))
+                and len(data) >= 4
+                and tuple(str(part) for part in data[:4]) == source_identity
+            ):
+                source_rows.append(row)
+        if len(source_rows) == 1:
+            self._signal_sources.setCurrentRow(source_rows[0])
+            return (
+                f"mapping {destination.control_id} → {destination.component_id}.{destination.input_name} "
+                f"and source {':'.join(source_identity[:3])}.{source_identity[3]} selected"
+            )
+        if len(source_rows) > 1:
+            return "mapping selected; source identity is duplicated in the Inspector source list"
+        return (
+            f"mapping {destination.control_id} → {destination.component_id}.{destination.input_name} selected; "
+            "source is recorded but unavailable in the current source list"
+        )
+
     def _apply_signal_mapping(self, mapping: ControlSignalMapping) -> None:
         result = self._application.execute(SetControlSignalMapping(mapping=mapping.to_dict()))
         if not getattr(result, "success", False):
