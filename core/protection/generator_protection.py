@@ -161,6 +161,8 @@ def _read_sample(
     if isinstance(raw, bool):
         raise ValueError(f"{name} measurement cannot be boolean.")
     if allow_complex:
+        if not isinstance(raw, (Real, complex)):
+            raise ValueError(f"{name} measurement must be a real value or complex phasor.")
         try:
             phasor = complex(raw)
         except (TypeError, ValueError, OverflowError) as exc:
