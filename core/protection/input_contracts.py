@@ -214,6 +214,11 @@ def normalize_protection_input_unit(
         if normalized_unit != "A":
             raise ValueError("Protection current inputs require A samples.")
         return value
+    if kind in {"power", "active_power"}:
+        factors = {"W": 1.0, "KW": 1_000.0, "MW": 1_000_000.0}
+        if normalized_unit not in factors:
+            raise ValueError("Protection active-power inputs require W, kW, or MW samples.")
+        return value * factors[normalized_unit]
     raise ValueError(f"Unsupported protection measurement type {measurement_type!r}.")
 
 
