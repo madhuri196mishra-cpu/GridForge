@@ -21783,3 +21783,15 @@ PROTECTION-UI-01 / PROTECTION-EDITOR-REGION-01 — 2026-12-17
 - Regressions assert canonical Core endpoint replacement, unchanged opposite endpoint, unchanged SLD companion identity, unchanged engineer route geometry/mode, and exact undo/redo restoration.
 - Added rollback coverage for SLD endpoint reconciliation failure after Core endpoint replacement; the shared transaction must restore Core endpoint state, SLD identity/route state and leave undo/redo history empty.
 - Exact endpoint/Bus snap and stale-context rejection remain covered by the existing SelectTool reconnect regression source. Tests remain unexecuted.
+
+### PROT-CT-PT-CVT-01 — Explicit instrument commissioning and provenance foundation (2026-12-18)
+- Added immutable, versioned CT/PT/CVT commissioning evidence with explicit primary/secondary ratings, checked ratio, instrument/channel/binding identities, polarity convention, phase/sequence, terminal identity and commissioning revision.
+- Added fail-closed validation against the protection measurement binding and authoritative MeasurementChannel identity/source/phase. No CT/PT/CVT ratio, polarity or phase is inferred.
+- Added round-trip, invalid-ratio, polarity, phase, instrument-type and binding/channel provenance regressions.
+- Limitation: the record contract and validation are implemented, but transactional persistence into ProtectionProjectConfiguration and mandatory enforcement at every commissioning workflow are not yet integrated. Existing CT P1/P2 topology association remains separately validated by ProtectionConfigurationService.
+
+### PROT-GEN-24-32-40-78-01 — Generator protection foundations (2026-12-18)
+- Carried the ANSI 24 V/Hz and ANSI 32 reverse-power partial relay implementations onto the current PR #1696 head as source foundations.
+- Added ANSI 40 two-zone impedance-circle loss-of-excitation and ANSI 78 double-blinder impedance-trajectory foundations. They require explicit instrument/terminal identity, polarity, coherent phasor samples, monotonic sample clocks and fail-closed invalid evidence.
+- Added explicit ANSI 24/32/40/78 catalog implementations as PARTIAL. Application configuration continues to reject these functions as operational until input/settings contracts, commissioning activation, persistence, OEM characteristics and end-to-end execution acceptance are complete.
+- Added constructor/catalog/commissioning regression source. Tests, imports, numerical validation and CI have not been executed in this environment. No function is promoted to IMPLEMENTED; no relay directly operates equipment.
