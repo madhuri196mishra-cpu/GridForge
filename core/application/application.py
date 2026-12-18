@@ -2222,6 +2222,7 @@ class Application:
                 sample_snapshot = captured_channel_samples.get(channel_id)
                 if sample_snapshot is None:
                     sequence_before = getattr(channel, "sample_sequence", None)
+                    epoch_before = getattr(channel, "producer_clock_epoch", None)
                     domain_before = getattr(channel, "timestamp_domain", None)
                     timestamp = getattr(channel, "timestamp", None)
                     raw_value = channel.engineering_value
@@ -2232,6 +2233,7 @@ class Application:
                     validity = channel.validity(current_time=evaluation_time)
                     producer_id = getattr(channel, "producer_id", None)
                     acquisition_frame_id = getattr(channel, "acquisition_frame_id", None)
+                    epoch_after = getattr(channel, "producer_clock_epoch", None)
                     sequence_after = getattr(channel, "sample_sequence", None)
                     stable = (
                         channel.engineering_value == raw_value
@@ -2241,6 +2243,7 @@ class Application:
                         and bool(getattr(channel, "is_usable", False)) is usable
                         and sequence_before == sequence_after
                         and domain_before == getattr(channel, "timestamp_domain", None)
+                        and epoch_before == epoch_after
                         and producer_id == getattr(channel, "producer_id", None)
                         and acquisition_frame_id == getattr(channel, "acquisition_frame_id", None)
                     )
@@ -2254,6 +2257,7 @@ class Application:
                         "stale_after": stale_after,
                         "validity": validity,
                         "sample_sequence": sequence_after,
+                        "producer_clock_epoch": epoch_after,
                         "producer_id": producer_id,
                         "acquisition_frame_id": acquisition_frame_id,
                         "stable": stable,
@@ -2360,6 +2364,7 @@ class Application:
                     "usable": usable,
                     "validity": validity,
                     "sample_sequence": sample_snapshot["sample_sequence"],
+                    "producer_clock_epoch": sample_snapshot["producer_clock_epoch"],
                     "producer_id": sample_snapshot["producer_id"],
                     "acquisition_frame_id": sample_snapshot["acquisition_frame_id"],
                 })
@@ -2609,6 +2614,8 @@ class Application:
                         == sample_snapshot.get("sample_sequence")
                         and getattr(sample_channel, "timestamp_domain", None)
                         == sample_snapshot.get("timestamp_domain")
+                        and getattr(sample_channel, "producer_clock_epoch", None)
+                        == sample_snapshot.get("producer_clock_epoch")
                         and getattr(sample_channel, "producer_id", None)
                         == sample_snapshot.get("producer_id")
                         and getattr(sample_channel, "acquisition_frame_id", None)
