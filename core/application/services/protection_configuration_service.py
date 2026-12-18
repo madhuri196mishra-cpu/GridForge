@@ -22,7 +22,7 @@ from core.model.endpoint_reference import is_canonical_bus_attachment_id
 from core.network.connectivity import ConnectivityResolver
 from core.network.topology_endpoint_reference import TopologyEndpointReference
 from core.network.network import Network
-from core.measurement.measurement_channel import MeasurementChannel, MeasurementPhase, MeasurementSignalType
+from core.measurement.measurement_channel import MeasurementChannel, MeasurementPhase, MeasurementQuality, MeasurementSignalType
 from core.protection.factory import ProtectionFactory
 from core.protection.differential import (
     DifferentialCurrentSample,
@@ -1317,6 +1317,8 @@ class ProtectionConfigurationService:
                 or channel.signal_type is not MeasurementSignalType.CURRENT
                 or channel.phase is not MeasurementPhase.THREE_PHASE
                 or channel.unit != "A"
+                or not channel.available
+                or channel.quality is not MeasurementQuality.GOOD
             ):
                 raise DomainError(
                     code="PROTECTION_DIFFERENTIAL_CHANNEL_CONTRACT_INVALID",
