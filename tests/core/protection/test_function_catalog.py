@@ -15,6 +15,7 @@ from core.protection.function_catalog import (
 from core.protection.generator_protection import ReversePowerRelay, VoltsPerHertzRelay
 from core.protection.overcurrent import (
     EarthIECOvercurrentRelay,
+    EarthInstantaneousOvercurrentRelay,
     IECOvercurrentRelay,
     InstantaneousOvercurrentRelay,
     NegativeSequenceOvercurrentRelay,
@@ -26,7 +27,7 @@ from core.protection.voltage import OverVoltageRelay, UnderVoltageRelay
 def test_catalog_exposes_the_canonical_ansi_function_inventory() -> None:
     assert set(list_protection_functions()) == {
         "50", "51", "50N", "51N", "27", "59", "60", "32", "40", "24",
-        "46", "47", "49", "67", "67N", "67G", "68", "78", "81", "87",
+        "46", "47", "64", "49", "67", "67N", "67G", "68", "78", "81", "87",
         "50BF", "74", "86", "94", "79", "21",
     }
 
@@ -35,7 +36,7 @@ def test_catalog_marks_existing_implemented_functions_canonically() -> None:
     expected = {
         "50": InstantaneousOvercurrentRelay,
         "51": IECOvercurrentRelay,
-        "50N": EarthIECOvercurrentRelay.__mro__[1] if False else None,
+        "50N": EarthInstantaneousOvercurrentRelay,
         "51N": EarthIECOvercurrentRelay,
         "27": UnderVoltageRelay,
         "59": OverVoltageRelay,
