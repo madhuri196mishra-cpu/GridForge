@@ -17,7 +17,7 @@ from math import isfinite
 from core.application.errors import DomainError, ResourceError
 from core.application.results import ApplicationResult
 from core.application.transaction import Transaction
-from core.model import Branch, Bus, CurrentTransformer, EndpointReference, EquipmentType
+from core.model import Branch, Bus, CurrentTransformer, CVT, PT, EndpointReference, EquipmentType
 from core.model.endpoint_reference import is_canonical_bus_attachment_id
 from core.network.connectivity import ConnectivityResolver
 from core.network.topology_endpoint_reference import TopologyEndpointReference
@@ -119,6 +119,52 @@ class ProtectionConfigurationService:
     ) -> tuple[str, ...]:
         """Revalidate persisted CT P1/P2 association identities against live topology."""
         active = self._require_configuration()
+            code = str(configuration.function_code).strip().upper()
+            if code in {"24", "32"}:
+                settings = configuration.settings
+                source_specs = (
+                    (("voltage", "voltage_instrument_id"), ("frequency", "frequency_source_id"))
+                    if code == "24" else (("active_power", "instrument_id"),)
+                )
+                for input_name, instrument_setting in source_specs:
+                    channel_id = configuration.input_channel_ids.get(input_name)
+                    if not isinstance(channel_id, str) or channel_id not in active_channels:
+                        continue
+                    channel = active_channels[channel_id]
+                    expected_instrument = settings.get(instrument_setting)
+                    if channel.source_id != expected_instrument:
+                        raise DomainError(
+                            code="PROTECTION_GENERATOR_SOURCE_MISMATCH",
+                            message=f"ANSI {code} input {input_name!r} is not sourced by its explicitly configured instrument.",
+                            details={"element_id": configuration.element_id, "input_name": input_name,
+                                     "channel_id": channel_id, "expected_instrument_id": expected_instrument,
+                                     "actual_instrument_id": channel.source_id},
+                        )
+                    terminal = channel.source_terminal
+                    if (terminal is None or terminal.equipment_id != settings.get("generator_id")
+                            or terminal.terminal_role != settings.get("terminal_role")
+                            or channel.source_terminal_id != settings.get("terminal_id")):
+                        raise DomainError(
+                            code="PROTECTION_GENERATOR_TERMINAL_MISMATCH",
+                            message=f"ANSI {code} input {input_name!r} is not bound to the configured generator terminal.",
+                            details={"element_id": configuration.element_id, "input_name": input_name,
+                                     "channel_id": channel_id, "expected_generator_id": settings.get("generator_id"),
+                                     "expected_terminal_id": settings.get("terminal_id"),
+                                     "expected_terminal_role": settings.get("terminal_role")},
+                        )
+                    expected_polarity = (
+                        settings.get("voltage_channel_polarity")
+                        if code == "24" and input_name == "voltage"
+                        else settings.get("expected_channel_polarity") if code == "32" else None
+                    )
+                    if expected_polarity is not None and channel.polarity != float(expected_polarity):
+                        raise DomainError(
+                            code="PROTECTION_GENERATOR_POLARITY_MISMATCH",
+                            message=f"ANSI {code} input {input_name!r} channel polarity does not match the explicit setting.",
+                            details={"element_id": configuration.element_id, "input_name": input_name,
+                                     "channel_id": channel_id, "expected_polarity": expected_polarity,
+                                     "actual_polarity": channel.polarity},
+                        )
         active_network = network
         if active_network is None and self._network_provider is not None:
             active_network = self._network_provider()
@@ -393,6 +439,86 @@ class ProtectionConfigurationService:
             configuration,
             f"Protection configuration updated: {configuration.element_id}",
             affected_relay_ids=(previous.relay_id, configuration.relay_id),
+        )
+
+    def commission_measurement_binding(
+        self, *, binding_id: str, commissioning: Any, transaction: Transaction
+    ) -> ApplicationResult[ProtectionMeasurementBinding]:
+        """Persist validated CT/PT/CVT commissioning evidence transactionally.
+
+        The binding remains the canonical persistence owner; instrument and
+        MeasurementChannel objects remain authoritative in Core/measurement.
+        """
+        self._require_transaction(transaction)
+        from core.protection.instrument_commissioning import ProtectionInstrumentCommissioning
+        if not isinstance(commissioning, ProtectionInstrumentCommissioning):
+            raise TypeError("commissioning must be ProtectionInstrumentCommissioning.")
+        active = self._require_configuration()
+        try:
+            previous = active.get_measurement_binding(str(binding_id).strip())
+        except KeyError as exc:
+            raise ResourceError(
+                code="PROTECTION_MEASUREMENT_BINDING_NOT_FOUND",
+                message=f"Protection measurement binding not found: {binding_id}",
+                details={"binding_id": binding_id},
+            ) from exc
+        channels = self._measurement_channel_provider() if self._measurement_channel_provider is not None else None
+        if channels is None:
+            raise DomainError(
+                code="PROTECTION_COMMISSIONING_CHANNEL_REGISTRY_UNAVAILABLE",
+                message="Instrument commissioning requires the authoritative MeasurementChannel registry.",
+                details={"binding_id": previous.binding_id},
+            )
+        channel = channels.get(previous.channel_id)
+        if channel is None:
+            raise ResourceError(
+                code="PROTECTION_CHANNEL_NOT_FOUND",
+                message=f"Measurement channel not found: {previous.channel_id}",
+                details={"binding_id": previous.binding_id, "channel_id": previous.channel_id},
+            )
+        network = self._network_provider() if self._network_provider is not None else None
+        if network is None:
+            raise DomainError(
+                code="PROTECTION_COMMISSIONING_NETWORK_UNAVAILABLE",
+                message="Instrument commissioning requires the authoritative Core Network.",
+                details={"binding_id": previous.binding_id, "instrument_id": commissioning.instrument_id},
+            )
+        try:
+            instrument = network.get_by_identity(commissioning.instrument_id)
+        except (KeyError, ValueError) as exc:
+            raise ResourceError(
+                code="PROTECTION_COMMISSIONING_INSTRUMENT_NOT_FOUND",
+                message=f"Commissioned instrument not found: {commissioning.instrument_id}",
+                details={"binding_id": previous.binding_id, "instrument_id": commissioning.instrument_id},
+            ) from exc
+        expected_type = {
+            "CT": CurrentTransformer,
+            "PT": PT,
+            "CVT": CVT,
+        }[commissioning.instrument_type]
+        if not isinstance(instrument, expected_type):
+            raise DomainError(
+                code="PROTECTION_COMMISSIONING_INSTRUMENT_TYPE_MISMATCH",
+                message="Commissioning instrument type does not match authoritative Core equipment.",
+                details={"binding_id": previous.binding_id, "instrument_id": commissioning.instrument_id,
+                         "expected_type": commissioning.instrument_type,
+                         "actual_type": type(instrument).__name__},
+            )
+        diagnostics = commissioning.validate_binding(previous, channel)
+        if diagnostics:
+            raise DomainError(
+                code="PROTECTION_INSTRUMENT_COMMISSIONING_INVALID",
+                message="Commissioning evidence does not match the configured protection binding and channel.",
+                details={"binding_id": previous.binding_id, "diagnostics": diagnostics},
+            )
+        updated = previous.with_commissioning(commissioning)
+        active.replace_measurement_binding(updated)
+        transaction.record_undo(
+            lambda previous=previous: active.replace_measurement_binding(previous)
+        )
+        return self._success(
+            updated,
+            f"Protection instrument commissioning recorded: {previous.binding_id}",
         )
 
     def bind_measurement(self, *, element_id: str, input_name: str, channel_id: str,
