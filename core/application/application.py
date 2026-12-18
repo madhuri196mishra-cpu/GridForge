@@ -7714,11 +7714,14 @@ class Application:
         service = getattr(self, "protection_configuration_service", None)
         if service is None or service.configuration is None:
             raise RuntimeError("Protection configuration service is unavailable.")
+        configuration = service.configuration
+        activation_generation = lifecycle.activation_generation
         report = service.evaluate_differential_scheme(scheme_id=scheme_id, samples=samples)
         if (
             lifecycle.state != "ACTIVE"
+            or lifecycle.activation_generation != activation_generation
             or getattr(self, "protection_configuration_service", None) is not service
-            or service.configuration is None
+            or service.configuration is not configuration
         ):
             raise RuntimeError("Project protection context changed during differential evaluation.")
         return report
