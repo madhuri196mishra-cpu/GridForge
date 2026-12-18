@@ -21722,3 +21722,12 @@ PROTECTION-UI-01 / PROTECTION-EDITOR-REGION-01 — 2026-12-17
 - Explicit statuses distinguish comparable, provenance/impedance mismatch, missing winding evidence and ineligible execution; withheld deltas are not serialized as zero. One-sided winding evidence retains transformer/winding identity.
 - Expanded archive comparison projection with side-specific electrode and return-segment evidence under each winding. Added source-only CSV regression coverage for comparable and mismatched provenance cases. Tests remain unexecuted.
 - No tests/imports/CI/workflows/runtime/GUI/numerical checks executed. Integrated on PR #1696 foundation branch only; no main merge.
+
+
+### 2026-12-18 / STD-013 — Current Study Result export reconciliation
+- Re-audited #1696 integration head `abe9bfcbc5cb63c11fe8a1fbbe62a4bb7c7da116`; replaced the stale #1798 findings with the current source contract.
+- Confirmed three distinct JSON paths: active Application schema v1 using the persistence typed encoder and live evidence eligibility; generic UI schema v2; archived Application schema v2 with archive-integrity status after authoritative archive verification.
+- Confirmed live read models export `evidence_eligible` and `eligibility_reasons`, while `ArchivedStudyResultReadModel` has no equivalent fields. Archive integrity therefore remains distinct from archived engineering-evidence eligibility.
+- Confirmed the UI CSV envelope remains `record_type, identity, details_json`, with Protection, Contingency and transformer-earth-return special projections; Contingency remains reduced. Generic serialization still has `repr` fallback and unordered set/frozenset traversal.
+- Same-directory temporary write, file fsync and atomic replace are present. Directory fsync, deterministic repeated output, full-payload/large-result acceptance and consumer interoperability remain unverified.
+- Documentation/register-only contribution. No tests, imports, CI/workflows, runtime, GUI or engineering acceptance executed. Product-code corrections remain in #1696 Studies/Results.
