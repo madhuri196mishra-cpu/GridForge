@@ -119,52 +119,6 @@ class ProtectionConfigurationService:
     ) -> tuple[str, ...]:
         """Revalidate persisted CT P1/P2 association identities against live topology."""
         active = self._require_configuration()
-            code = str(configuration.function_code).strip().upper()
-            if code in {"24", "32"}:
-                settings = configuration.settings
-                source_specs = (
-                    (("voltage", "voltage_instrument_id"), ("frequency", "frequency_source_id"))
-                    if code == "24" else (("active_power", "instrument_id"),)
-                )
-                for input_name, instrument_setting in source_specs:
-                    channel_id = configuration.input_channel_ids.get(input_name)
-                    if not isinstance(channel_id, str) or channel_id not in active_channels:
-                        continue
-                    channel = active_channels[channel_id]
-                    expected_instrument = settings.get(instrument_setting)
-                    if channel.source_id != expected_instrument:
-                        raise DomainError(
-                            code="PROTECTION_GENERATOR_SOURCE_MISMATCH",
-                            message=f"ANSI {code} input {input_name!r} is not sourced by its explicitly configured instrument.",
-                            details={"element_id": configuration.element_id, "input_name": input_name,
-                                     "channel_id": channel_id, "expected_instrument_id": expected_instrument,
-                                     "actual_instrument_id": channel.source_id},
-                        )
-                    terminal = channel.source_terminal
-                    if (terminal is None or terminal.equipment_id != settings.get("generator_id")
-                            or terminal.terminal_role != settings.get("terminal_role")
-                            or channel.source_terminal_id != settings.get("terminal_id")):
-                        raise DomainError(
-                            code="PROTECTION_GENERATOR_TERMINAL_MISMATCH",
-                            message=f"ANSI {code} input {input_name!r} is not bound to the configured generator terminal.",
-                            details={"element_id": configuration.element_id, "input_name": input_name,
-                                     "channel_id": channel_id, "expected_generator_id": settings.get("generator_id"),
-                                     "expected_terminal_id": settings.get("terminal_id"),
-                                     "expected_terminal_role": settings.get("terminal_role")},
-                        )
-                    expected_polarity = (
-                        settings.get("voltage_channel_polarity")
-                        if code == "24" and input_name == "voltage"
-                        else settings.get("expected_channel_polarity") if code == "32" else None
-                    )
-                    if expected_polarity is not None and channel.polarity != float(expected_polarity):
-                        raise DomainError(
-                            code="PROTECTION_GENERATOR_POLARITY_MISMATCH",
-                            message=f"ANSI {code} input {input_name!r} channel polarity does not match the explicit setting.",
-                            details={"element_id": configuration.element_id, "input_name": input_name,
-                                     "channel_id": channel_id, "expected_polarity": expected_polarity,
-                                     "actual_polarity": channel.polarity},
-                        )
         active_network = network
         if active_network is None and self._network_provider is not None:
             active_network = self._network_provider()
@@ -174,6 +128,23 @@ class ProtectionConfigurationService:
         diagnostics: list[str] = []
         resolver = ConnectivityResolver(active_network)
         for binding in active.measurement_bindings:
+            prefix = f"binding={binding.binding_id!r}, element={binding.protection_element_id!r}"
+            raw_commissioning = binding.metadata.get("instrument_commissioning")
+            if raw_commissioning is not None:
+                try:
+                    from core.protection.instrument_commissioning import ProtectionInstrumentCommissioning
+                    commissioning = ProtectionInstrumentCommissioning.from_dict(raw_commissioning)
+                    channels = self._measurement_channel_provider() if self._measurement_channel_provider is not None else None
+                    if channels is None or binding.channel_id not in channels:
+                        diagnostics.append(f"{prefix}: commissioned MeasurementChannel is unavailable for provenance revalidation.")
+                    else:
+                        diagnostics.extend(
+                            f"{prefix}: {item}" for item in commissioning.validate_binding(
+                                binding, channels[binding.channel_id]
+                            )
+                        )
+                except (TypeError, ValueError, KeyError) as exc:
+                    diagnostics.append(f"{prefix}: persisted commissioning evidence is invalid: {exc}.")
             if binding.measurement_type.strip().lower() != "current":
                 continue
             prefix = f"binding={binding.binding_id!r}, element={binding.protection_element_id!r}"
@@ -327,6 +298,52 @@ class ProtectionConfigurationService:
                     message="Protection input binding violates its declared measurement contract.",
                     details={"element_id": configuration.element_id, "diagnostics": contract_diagnostics},
                 )
+            code = str(configuration.function_code).strip().upper()
+            if code in {"24", "32"}:
+                settings = configuration.settings
+                source_specs = (
+                    (("voltage", "voltage_instrument_id"), ("frequency", "frequency_source_id"))
+                    if code == "24" else (("active_power", "instrument_id"),)
+                )
+                for input_name, instrument_setting in source_specs:
+                    channel_id = configuration.input_channel_ids.get(input_name)
+                    if not isinstance(channel_id, str) or channel_id not in active_channels:
+                        continue
+                    channel = active_channels[channel_id]
+                    expected_instrument = settings.get(instrument_setting)
+                    if channel.source_id != expected_instrument:
+                        raise DomainError(
+                            code="PROTECTION_GENERATOR_SOURCE_MISMATCH",
+                            message=f"ANSI {code} input {input_name!r} is not sourced by its explicitly configured instrument.",
+                            details={"element_id": configuration.element_id, "input_name": input_name,
+                                     "channel_id": channel_id, "expected_instrument_id": expected_instrument,
+                                     "actual_instrument_id": channel.source_id},
+                        )
+                    terminal = channel.source_terminal
+                    if (terminal is None or terminal.equipment_id != settings.get("generator_id")
+                            or terminal.terminal_role != settings.get("terminal_role")
+                            or channel.source_terminal_id != settings.get("terminal_id")):
+                        raise DomainError(
+                            code="PROTECTION_GENERATOR_TERMINAL_MISMATCH",
+                            message=f"ANSI {code} input {input_name!r} is not bound to the configured generator terminal.",
+                            details={"element_id": configuration.element_id, "input_name": input_name,
+                                     "channel_id": channel_id, "expected_generator_id": settings.get("generator_id"),
+                                     "expected_terminal_id": settings.get("terminal_id"),
+                                     "expected_terminal_role": settings.get("terminal_role")},
+                        )
+                    expected_polarity = (
+                        settings.get("voltage_channel_polarity")
+                        if code == "24" and input_name == "voltage"
+                        else settings.get("expected_channel_polarity") if code == "32" else None
+                    )
+                    if expected_polarity is not None and channel.polarity != float(expected_polarity):
+                        raise DomainError(
+                            code="PROTECTION_GENERATOR_POLARITY_MISMATCH",
+                            message=f"ANSI {code} input {input_name!r} channel polarity does not match the explicit setting.",
+                            details={"element_id": configuration.element_id, "input_name": input_name,
+                                     "channel_id": channel_id, "expected_polarity": expected_polarity,
+                                     "actual_polarity": channel.polarity},
+                        )
         active_network = network
         if active_network is None and self._network_provider is not None:
             active_network = self._network_provider()
