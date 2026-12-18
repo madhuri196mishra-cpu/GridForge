@@ -203,3 +203,11 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 - Extended the UI path to accept structured component-only diagnostics, recheck the same project/read-model/activation generation immediately before SelectionManager selection, and report matched input/source identities to the operator.
 - CTL-17/18/19 are IMPLEMENTED—UNACCEPTED. CTL-20 persistence, CTL-21 undo/redo, CTL-22 reset/restart and CTL-23 full journey remain open.
 - Verification boundary: source inspection and GitHub fetch-back only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. No merge or issue closure was performed.
+
+
+### 2026-12-18 — CTL-19 Inspector mapping/source focus refinement
+
+- Extended the existing structured diagnostic display to show the exact four-part engineering source identity, in addition to Control/component/interlock/input identity.
+- After the existing Application resolver and project/read-model/activation-generation fences resolve one component, the workspace selects the canonical Control component and focuses exactly one signal mapping matching the component plus resolver-matched inputs/source identities.
+- The Inspector selects the corresponding project mapping and exact source row when present. Multiple matches remain unselected; absent mapping/source rows are reported instead of inferred.
+- CTL-19 remains IMPLEMENTED—UNACCEPTED. Operator journey and interactive acceptance remain pending; no prohibited checks were run.
