@@ -30,6 +30,11 @@ from core.protection.overcurrent import (
 from core.protection.relay_functions import IEC_CURVES
 from core.protection.thermal import ThermalOverloadRelay
 from core.protection.frequency import FrequencyProtectionRelay, FrequencyProtectionSettings
+from core.protection.earth_fault_64 import ANSI64Relay, ANSI64REFRelay
+from core.protection.generator_protection import (
+    ReversePowerRelay, ReversePowerSettings, VoltsPerHertzRelay, VoltsPerHertzSettings,
+)
+from core.protection.generator_advanced import LossOfExcitationRelay, OutOfStepRelay
 from core.protection.generator_protection import (
     ReversePowerRelay, ReversePowerSettings, VoltsPerHertzRelay, VoltsPerHertzSettings,
 )
@@ -349,6 +354,8 @@ _SPECS = (
     ProtectionFunctionSpecification("32", "Reverse power", ProtectionFunctionStatus.IMPLEMENTED, ReversePowerRelay, CONTRACT_32, _ANSI32_SETTINGS),
     ProtectionFunctionSpecification("40", "Loss of excitation", ProtectionFunctionStatus.PARTIAL, LossOfExcitationRelay),
     ProtectionFunctionSpecification("24", "Volts-per-hertz overexcitation", ProtectionFunctionStatus.IMPLEMENTED, VoltsPerHertzRelay, CONTRACT_24, _ANSI24_SETTINGS),
+    ProtectionFunctionSpecification("64", "Earth-fault protection", ProtectionFunctionStatus.PARTIAL, ANSI64Relay, CONTRACT_64),
+    ProtectionFunctionSpecification("64REF", "Restricted earth-fault protection", ProtectionFunctionStatus.PARTIAL, ANSI64REFRelay, CONTRACT_64REF),
     ProtectionFunctionSpecification("46", "Negative-sequence / phase-balance overcurrent", ProtectionFunctionStatus.PARTIAL, NegativeSequenceOvercurrentRelay, CONTRACT_46),
     ProtectionFunctionSpecification("47", "Negative-sequence voltage", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("49", "Thermal overload", ProtectionFunctionStatus.PARTIAL, ThermalOverloadRelay, CONTRACT_49),
