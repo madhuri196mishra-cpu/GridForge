@@ -13,7 +13,7 @@ from typing import Any, Mapping
 
 _ALLOWED_TYPES = frozenset({"CT", "PT", "CVT"})
 _ALLOWED_POLARITIES = frozenset({"P1_TO_P2", "P2_TO_P1", "H1_TO_H2", "H2_TO_H1"})
-_ALLOWED_PHASES = frozenset({"A", "B", "C", "AB", "BC", "CA", "N", "POSITIVE_SEQUENCE", "NEGATIVE_SEQUENCE", "ZERO_SEQUENCE"})
+_ALLOWED_PHASES = frozenset({"A", "B", "C", "AB", "BC", "CA", "N", "POSITIVE_SEQUENCE", "NEGATIVE_SEQUENCE", "ZERO_SEQUENCE", "THREE_PHASE"})
 
 
 @dataclass(frozen=True, slots=True)
