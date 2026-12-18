@@ -30,6 +30,7 @@ from core.protection.overcurrent import (
 from core.protection.relay_functions import IEC_CURVES
 from core.protection.thermal import ThermalOverloadRelay
 from core.protection.frequency import FrequencyProtectionRelay, FrequencyProtectionSettings
+from core.protection.generator_protection import ReversePowerRelay, VoltsPerHertzRelay
 from core.protection.voltage import (
     OverVoltageRelay,
     OverVoltageSettings,
@@ -39,7 +40,8 @@ from core.protection.voltage import (
 from core.protection.input_contracts import (
     ProtectionFunctionInputContract,
     CONTRACT_50, CONTRACT_51, CONTRACT_50N, CONTRACT_51N,
-    CONTRACT_27, CONTRACT_59, CONTRACT_81, CONTRACT_46, CONTRACT_49, CONTRACT_67, CONTRACT_21,
+    CONTRACT_27, CONTRACT_59, CONTRACT_81, CONTRACT_24, CONTRACT_32,
+    CONTRACT_46, CONTRACT_49, CONTRACT_67, CONTRACT_21,
 )
 
 
@@ -311,9 +313,9 @@ _SPECS = (
         "60", "Voltage-balance / loss-of-potential supervision",
         ProtectionFunctionStatus.NOT_IMPLEMENTED,
     ),
-    ProtectionFunctionSpecification("32", "Reverse power", ProtectionFunctionStatus.NOT_IMPLEMENTED),
+    ProtectionFunctionSpecification("32", "Reverse power", ProtectionFunctionStatus.PARTIAL, ReversePowerRelay, CONTRACT_32),
     ProtectionFunctionSpecification("40", "Loss of excitation", ProtectionFunctionStatus.NOT_IMPLEMENTED),
-    ProtectionFunctionSpecification("24", "Volts-per-hertz overexcitation", ProtectionFunctionStatus.NOT_IMPLEMENTED),
+    ProtectionFunctionSpecification("24", "Volts-per-hertz overexcitation", ProtectionFunctionStatus.PARTIAL, VoltsPerHertzRelay, CONTRACT_24),
     ProtectionFunctionSpecification("46", "Negative-sequence / phase-balance overcurrent", ProtectionFunctionStatus.PARTIAL, NegativeSequenceOvercurrentRelay, CONTRACT_46),
     ProtectionFunctionSpecification("47", "Negative-sequence voltage", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("49", "Thermal overload", ProtectionFunctionStatus.PARTIAL, ThermalOverloadRelay, CONTRACT_49),
