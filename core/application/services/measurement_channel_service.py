@@ -45,6 +45,7 @@ class MeasurementFeedbackSnapshot:
     timestamp: float | None
     timestamp_domain: str | None
     sample_sequence: int | None
+    producer_clock_epoch: str | None
     quality: str
     validity: str
     available: bool
@@ -71,11 +72,12 @@ class MeasurementSampleAttestation:
     channel_id: str
     quality: MeasurementQuality
     available: bool
+    producer_clock_epoch: str
     payload_digest: str | None = None
     acquisition_frame_id: str | None = None
 
     def __post_init__(self) -> None:
-        for name in ("producer_id", "project_id", "timestamp_domain", "signature", "channel_id"):
+        for name in ("producer_id", "project_id", "timestamp_domain", "signature", "channel_id", "producer_clock_epoch"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip() or value != value.strip():
                 raise ValueError(f"{name} must be a canonical non-empty string.")
@@ -685,10 +687,14 @@ class MeasurementChannelService:
             # acquisition layer can report loss of source availability.
             if available and self._is_voltage_instrument_channel(channel):
                 self._validate_live_voltage_source(channel)
-            if channel.sample_sequence is not None and attestation.sample_sequence <= channel.sample_sequence:
-                raise ValueError("Measurement sample sequence must increase monotonically.")
-            if channel.timestamp is not None and attestation.timestamp < channel.timestamp:
-                raise ValueError("Measurement source timestamp cannot move backwards.")
+            # Sequence and timestamp continuity are scoped to one authenticated
+            # producer clock incarnation. A verified epoch change denotes a
+            # producer restart; its sequence/timestamp may legitimately restart.
+            same_clock_epoch = channel.producer_clock_epoch == attestation.producer_clock_epoch
+            if same_clock_epoch and channel.sample_sequence is not None and attestation.sample_sequence <= channel.sample_sequence:
+                raise ValueError("Measurement sample sequence must increase monotonically within a producer clock epoch.")
+            if same_clock_epoch and channel.timestamp is not None and attestation.timestamp < channel.timestamp:
+                raise ValueError("Measurement source timestamp cannot move backwards within a producer clock epoch.")
             channel.update(
                 value,
                 _authority=self._sample_update_authority,
@@ -698,6 +704,7 @@ class MeasurementChannelService:
                 available=available,
                 sample_sequence=attestation.sample_sequence,
                 acquisition_frame_id=attestation.acquisition_frame_id,
+                producer_clock_epoch=attestation.producer_clock_epoch,
             )
             handler = self._sample_published_handler
             if handler is not None:
@@ -739,6 +746,7 @@ class MeasurementChannelService:
         frame_identity = (
             first.project_id, first.activation_generation, first.timestamp,
             first.timestamp_domain, first.acquisition_frame_id,
+            first.producer_clock_epoch,
         )
         if first.acquisition_frame_id != acquisition_frame_id:
             raise ValueError("Measurement attestation frame identity does not match acquisition_frame_id.")
@@ -747,9 +755,9 @@ class MeasurementChannelService:
             if (
                 attestation.project_id, attestation.activation_generation,
                 attestation.timestamp, attestation.timestamp_domain,
-                attestation.acquisition_frame_id,
+                attestation.acquisition_frame_id, attestation.producer_clock_epoch,
             ) != frame_identity:
-                raise ValueError("All samples in a frame must share project, activation, timestamp, clock domain and frame ID.")
+                raise ValueError("All samples in a frame must share project, activation, timestamp, clock domain, producer clock epoch and frame ID.")
             if attestation.channel_id != item.channel_id:
                 raise PermissionError("Publication channel identity does not match its signed attestation.")
             if attestation.quality is not item.quality or attestation.available is not item.available:
@@ -772,7 +780,7 @@ class MeasurementChannelService:
                 states[channel.id] = (
                     channel.raw_value, channel.timestamp, channel.timestamp_domain,
                     channel.quality, channel.available, channel.sample_sequence,
-                    channel.acquisition_frame_id,
+                    channel.acquisition_frame_id, channel.producer_clock_epoch,
                 )
             handler = self._sample_published_handler
             try:
@@ -789,7 +797,7 @@ class MeasurementChannelService:
                         (
                             channel.raw_value, channel.timestamp, channel.timestamp_domain,
                             channel.quality, channel.available, channel.sample_sequence,
-                            channel.acquisition_frame_id,
+                            channel.acquisition_frame_id, channel.producer_clock_epoch,
                         ) = state
                 raise
             finally:
@@ -828,7 +836,8 @@ class MeasurementChannelService:
             channel = self.require(channel_id)
             if not isinstance(channel.producer_id, str) or not channel.producer_id.strip():
                 raise PermissionError("Control feedback channel has no configured producer identity.")
-            if channel.timestamp is None or channel.timestamp_domain is None or channel.sample_sequence is None:
+            if (channel.timestamp is None or channel.timestamp_domain is None
+                    or channel.sample_sequence is None or channel.producer_clock_epoch is None):
                 raise PermissionError("Control feedback channel has no authenticated sample provenance.")
             if channel.stale_after is None:
                 raise PermissionError("Control feedback channel has no configured freshness ceiling.")
@@ -858,6 +867,7 @@ class MeasurementChannelService:
                 timestamp=float(channel.timestamp),
                 timestamp_domain=channel.timestamp_domain,
                 sample_sequence=channel.sample_sequence,
+                producer_clock_epoch=channel.producer_clock_epoch,
                 quality=str(getattr(channel.quality, "value", channel.quality)),
                 validity=str(getattr(validity, "value", validity)),
                 available=bool(channel.available),
