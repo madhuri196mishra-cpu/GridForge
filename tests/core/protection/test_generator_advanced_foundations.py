@@ -1,4 +1,7 @@
 import pytest
+from types import SimpleNamespace
+
+from core.protection.generator_protection import _read_sample, ReversePowerRelay
 
 from core.protection.function_catalog import (
     ProtectionFunctionStatus, get_protection_function,
@@ -73,4 +76,79 @@ def test_ansi_78_requires_inner_blinder_inside_outer_blinder():
             outer_blinder_r_ohm=2.0, inner_blinder_r_ohm=3.0,
             x_min_ohm=-10.0, x_max_ohm=10.0,
             transit_delay_seconds=0.1, max_sample_gap_seconds=0.2,
+        )
+
+
+def test_generator_sample_requires_authenticated_producer_clock_epoch():
+    base = {
+        "available": True,
+        "usable": True,
+        "valid": True,
+        "value": 10.0,
+        "timestamp": 1.0,
+        "timestamp_domain": "edge-clock",
+        "sample_sequence": 1,
+        "stale_after": 5.0,
+        "producer_clock_epoch": "EDGE-BOOT-1",
+    }
+    sample = _read_sample(SimpleNamespace(**base), SimpleNamespace(time=2.0), name="power")
+    assert sample.producer_clock_epoch == "EDGE-BOOT-1"
+    del base["producer_clock_epoch"]
+    with pytest.raises(ValueError, match="producer_clock_epoch"):
+        _read_sample(SimpleNamespace(**base), SimpleNamespace(time=2.0), name="power")
+
+
+def test_ansi32_timer_rejects_producer_restart_epoch_change():
+    relay = object.__new__(ReversePowerRelay)
+    relay._runtime = {}
+    common = {
+        "timestamp_domain": "edge-clock",
+        "pickup": True,
+        "dropout": False,
+        "max_sample_gap_seconds": 5.0,
+        "operating_delay_seconds": 3.0,
+    }
+    relay._advance(
+        timestamp=1.0, sequences=(40,), producer_clock_epochs=("EDGE-BOOT-1",), **common,
+    )
+    with pytest.raises(ValueError, match="clock epoch changed"):
+        relay._advance(
+            timestamp=2.0, sequences=(1,), producer_clock_epochs=("EDGE-BOOT-2",), **common,
+        )
+
+
+def test_ansi24_timer_tracks_each_independent_input_epoch():
+    relay = object.__new__(ReversePowerRelay)
+    relay._runtime = {}
+    common = {
+        "timestamp_domain": "shared-evaluation-clock",
+        "pickup": True,
+        "dropout": False,
+        "max_sample_gap_seconds": 5.0,
+        "operating_delay_seconds": 3.0,
+    }
+    relay._advance(
+        timestamp=1.0, sequences=(10, 20),
+        producer_clock_epochs=("VOLTAGE-BOOT-1", "FREQUENCY-BOOT-4"), **common,
+    )
+    with pytest.raises(ValueError, match="clock epoch changed"):
+        relay._advance(
+            timestamp=2.0, sequences=(11, 21),
+            producer_clock_epochs=("VOLTAGE-BOOT-2", "FREQUENCY-BOOT-4"), **common,
+        )
+
+
+def test_ansi32_timer_rejects_legacy_sample_state_without_epoch():
+    relay = object.__new__(ReversePowerRelay)
+    relay._runtime = {"ansi32_sample": (1.0, (40,), "edge-clock")}
+    with pytest.raises(ValueError, match="lacks authenticated producer clock epoch"):
+        relay._advance(
+            timestamp=2.0,
+            sequences=(41,),
+            timestamp_domain="edge-clock",
+            producer_clock_epochs=("EDGE-BOOT-1",),
+            pickup=True,
+            dropout=False,
+            max_sample_gap_seconds=5.0,
+            operating_delay_seconds=3.0,
         )
