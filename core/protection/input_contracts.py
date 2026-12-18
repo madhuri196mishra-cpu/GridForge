@@ -126,8 +126,15 @@ _ACTIVE_POWER_INPUT = ProtectionInputContract(
     frozenset({MeasurementPhase.THREE_PHASE}), _SCALAR,
     frozenset({"W"}),
 )
+_GENERATOR_VOLTAGE_INPUT = ProtectionInputContract(
+    "voltage", _VOLTAGE,
+    frozenset({MeasurementPhase.A, MeasurementPhase.B, MeasurementPhase.C,
+               MeasurementPhase.AB, MeasurementPhase.BC, MeasurementPhase.CA,
+               MeasurementPhase.POSITIVE_SEQUENCE}),
+    _SCALAR_OR_PHASOR, frozenset({"V", "kV"}),
+)
 CONTRACT_24 = ProtectionFunctionInputContract(
-    "24", {"voltage": _VOLTAGE_INPUT, "frequency": _FREQUENCY_INPUT}
+    "24", {"voltage": _GENERATOR_VOLTAGE_INPUT, "frequency": _FREQUENCY_INPUT}
 )
 CONTRACT_32 = ProtectionFunctionInputContract("32", {"active_power": _ACTIVE_POWER_INPUT})
 CONTRACT_81 = ProtectionFunctionInputContract("81", {"frequency": _FREQUENCY_INPUT})
