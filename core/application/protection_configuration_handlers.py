@@ -15,6 +15,7 @@ from .commands.protection_configuration_commands import (
     UNBIND_PROTECTION_MEASUREMENT,
     CREATE_PROTECTION_MEASUREMENT_BINDING,
     REBIND_PROTECTION_MEASUREMENT_BINDING,
+    COMMISSION_PROTECTION_MEASUREMENT_BINDING,
     SET_SYNCHRONISM_CHECK_CONFIGURATION,
     CREATE_DIFFERENTIAL_SCHEME,
     UPDATE_DIFFERENTIAL_SCHEME,
@@ -39,6 +40,7 @@ class ProtectionConfigurationHandlers:
             UNBIND_PROTECTION_MEASUREMENT: self.unbind_measurement,
             CREATE_PROTECTION_MEASUREMENT_BINDING: self.create_measurement_binding,
             REBIND_PROTECTION_MEASUREMENT_BINDING: self.rebind_measurement_binding,
+            COMMISSION_PROTECTION_MEASUREMENT_BINDING: self.commission_measurement_binding,
             SET_SYNCHRONISM_CHECK_CONFIGURATION: self.set_synchronism_check_configuration,
             CREATE_DIFFERENTIAL_SCHEME: self.create_differential_scheme,
             UPDATE_DIFFERENTIAL_SCHEME: self.update_differential_scheme,
@@ -53,6 +55,9 @@ class ProtectionConfigurationHandlers:
 
     def delete_configuration(self, command, context, transaction):
         return self._service.delete_configuration(transaction=transaction, **command.payload)
+
+    def commission_measurement_binding(self, command, context, transaction):
+        return self._service.commission_measurement_binding(transaction=transaction, **command.payload)
 
     def bind_measurement(self, command, context, transaction):
         return self._service.bind_measurement(transaction=transaction, **command.payload)
