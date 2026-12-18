@@ -1,13 +1,9 @@
 # ============================================================
 # File: tests/core/protection/test_function_catalog.py
 # GridForge V2 — Protection Function Catalog Tests
-# Author: Subhendu Mishra
 # ============================================================
 
-"""Headless tests for the canonical protection-function catalog.
-
-Tests are authored but intentionally not executed in this phase.
-"""
+"""Headless tests for canonical Protection function capability declarations."""
 
 from core.protection.distance import DistanceRelay
 from core.protection.directional import DirectionalRelay
@@ -16,8 +12,10 @@ from core.protection.function_catalog import (
     get_protection_function,
     list_protection_functions,
 )
+from core.protection.generator_protection import ReversePowerRelay, VoltsPerHertzRelay
 from core.protection.overcurrent import (
     EarthIECOvercurrentRelay,
+    EarthInstantaneousOvercurrentRelay,
     IECOvercurrentRelay,
     InstantaneousOvercurrentRelay,
     NegativeSequenceOvercurrentRelay,
@@ -26,58 +24,59 @@ from core.protection.thermal import ThermalOverloadRelay
 from core.protection.voltage import OverVoltageRelay, UnderVoltageRelay
 
 
-def test_catalog_exposes_all_requested_ansi_functions() -> None:
+def test_catalog_exposes_the_canonical_ansi_function_inventory() -> None:
     assert set(list_protection_functions()) == {
-        "50", "51", "50N", "51N", "27", "59", "46", "49", "67", "87", "21",
+        "50", "51", "50N", "51N", "27", "59", "60", "32", "40", "24",
+        "46", "47", "64", "49", "67", "67N", "67G", "68", "78", "81", "87",
+        "50BF", "74", "86", "94", "79", "21",
     }
 
 
 def test_catalog_marks_existing_implemented_functions_canonically() -> None:
-    assert get_protection_function("50").status is ProtectionFunctionStatus.IMPLEMENTED
-    assert get_protection_function("50").implementation is InstantaneousOvercurrentRelay
-    assert get_protection_function("51").status is ProtectionFunctionStatus.IMPLEMENTED
-    assert get_protection_function("51").implementation is IECOvercurrentRelay
-    assert get_protection_function("50N").implementation is not None
-    assert get_protection_function("67").status is ProtectionFunctionStatus.IMPLEMENTED
-    assert get_protection_function("67").implementation is DirectionalRelay
-    assert get_protection_function("21").status is ProtectionFunctionStatus.IMPLEMENTED
-    assert get_protection_function("21").implementation is DistanceRelay
+    expected = {
+        "50": InstantaneousOvercurrentRelay,
+        "51": IECOvercurrentRelay,
+        "50N": EarthInstantaneousOvercurrentRelay,
+        "51N": EarthIECOvercurrentRelay,
+        "27": UnderVoltageRelay,
+        "59": OverVoltageRelay,
+    }
+    for code, implementation in expected.items():
+        specification = get_protection_function(code)
+        assert specification.status is ProtectionFunctionStatus.IMPLEMENTED
+        assert specification.implementation is implementation
 
 
-def test_catalog_marks_51n_with_canonical_implementation() -> None:
-    specification = get_protection_function("51N")
-    assert specification.status is ProtectionFunctionStatus.IMPLEMENTED
-    assert specification.implementation is EarthIECOvercurrentRelay
+def test_catalog_marks_generator_functions_partial_until_lifecycle_closure() -> None:
+    expected = {"24": VoltsPerHertzRelay, "32": ReversePowerRelay}
+    for code, implementation in expected.items():
+        specification = get_protection_function(code)
+        assert specification.status is ProtectionFunctionStatus.PARTIAL
+        assert specification.implementation is implementation
+        assert specification.input_contract is not None
+        assert specification.input_contract.function_code == code
+        assert specification.settings_contract is None
 
 
-def test_catalog_marks_27_with_canonical_implementation() -> None:
-    specification = get_protection_function("27")
-    assert specification.status is ProtectionFunctionStatus.IMPLEMENTED
-    assert specification.implementation is UnderVoltageRelay
+def test_catalog_marks_partial_existing_functions_without_enabling_them() -> None:
+    expected = {
+        "21": DistanceRelay,
+        "46": NegativeSequenceOvercurrentRelay,
+        "49": ThermalOverloadRelay,
+        "67": DirectionalRelay,
+    }
+    for code, implementation in expected.items():
+        specification = get_protection_function(code)
+        assert specification.status is ProtectionFunctionStatus.PARTIAL
+        assert specification.implementation is implementation
 
 
-def test_catalog_marks_59_with_canonical_implementation() -> None:
-    specification = get_protection_function("59")
-    assert specification.status is ProtectionFunctionStatus.IMPLEMENTED
-    assert specification.implementation is OverVoltageRelay
-
-
-def test_catalog_marks_46_with_canonical_implementation() -> None:
-    specification = get_protection_function("46")
-    assert specification.status is ProtectionFunctionStatus.IMPLEMENTED
-    assert specification.implementation is NegativeSequenceOvercurrentRelay
-
-
-def test_catalog_marks_49_with_canonical_implementation() -> None:
-    specification = get_protection_function("49")
-    assert specification.status is ProtectionFunctionStatus.IMPLEMENTED
-    assert specification.implementation is ThermalOverloadRelay
-
-
-def test_catalog_does_not_fabricate_unimplemented_functions() -> None:
-    specification = get_protection_function("87")
-    assert specification.status is ProtectionFunctionStatus.NOT_IMPLEMENTED
-    assert specification.implementation is None
+def test_catalog_keeps_unimplemented_functions_fail_closed() -> None:
+    for code in ("40", "60", "64", "68", "78", "87", "50BF", "74", "86", "94", "79"):
+        specification = get_protection_function(code)
+        assert specification.status is ProtectionFunctionStatus.NOT_IMPLEMENTED
+        assert specification.implementation is None
+        assert specification.input_contract is None
 
 
 def test_catalog_normalizes_function_code() -> None:
