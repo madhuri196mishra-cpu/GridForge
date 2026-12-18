@@ -83,8 +83,10 @@ class CTCommissioningEvidence:
             not self.reviewer_id or not self.reviewed_at
         ):
             raise ValueError("A reviewed disposition requires reviewer_id and reviewed_at.")
-        if self.reviewer_id is not None and not self.reviewer_id.strip():
-            raise ValueError("reviewer_id must be non-empty when supplied.")
+        if self.reviewer_id is not None:
+            if not isinstance(self.reviewer_id, str) or not self.reviewer_id.strip():
+                raise ValueError("reviewer_id must be non-empty when supplied.")
+            object.__setattr__(self, "reviewer_id", self.reviewer_id.strip())
         if isinstance(self.project_revision, bool) or not isinstance(self.project_revision, int) or self.project_revision < 0:
             raise ValueError("project_revision must be a non-negative integer.")
 
@@ -189,7 +191,7 @@ class CTCommissioningEvidenceCommandHandler:
             identity for identity in set(before) | set(after)
             if before.get(identity) != after.get(identity)
         }
-        if changed_ids != {record.evidence_id}:
+        if changed_ids - {record.evidence_id}:
             raise ValueError("CT commissioning command may change only its declared evidence identity.")
         self._manager.restore_records(expected_current=expected, replacement=replacement)
         transaction.record_undo(lambda: self._manager.restore_records(
