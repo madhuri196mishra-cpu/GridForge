@@ -21795,3 +21795,16 @@ PROTECTION-UI-01 / PROTECTION-EDITOR-REGION-01 — 2026-12-17
 - Switching insertion journeys now explicitly register A/B/C phase-domain Bus attachment nodes on both ends before inserting Breaker or Disconnector. This matches the existing fail-closed insertion contract: endpoint roles must be equal and explicit; a plain Bus/Simple Wire never implies ABC.
 - Breaker, Disconnector and Transformer series insertion source journeys are parameterized across first, middle and last route segments, asserting Core terminal ownership, two replacement connections, SLD companion replacement and undo/redo.
 - Line/Cable branch journeys and route-prefix/suffix split coverage remain in the same SLD-42 acceptance set. Tests remain unexecuted.
+
+### PROT-CT-PT-CVT-01 — Explicit instrument commissioning and provenance foundation (2026-12-18)
+- Added immutable, versioned CT/PT/CVT commissioning evidence with explicit primary/secondary ratings, checked ratio, instrument/channel/binding identities, polarity convention, phase/sequence, terminal identity and commissioning revision.
+- Added fail-closed validation against the protection measurement binding and authoritative MeasurementChannel identity/source/phase. No ratio, polarity or phase is inferred.
+- Added round-trip, invalid-ratio, polarity, phase, instrument-type and binding/channel provenance regressions.
+- Limitation: transactional persistence into ProtectionProjectConfiguration and mandatory enforcement in every commissioning workflow remain open. Existing CT P1/P2 topology association remains separately validated by ProtectionConfigurationService.
+
+### PROT-GEN-24-32-40-78-01 — Generator protection batch (2026-12-18)
+- Added ANSI 24 V/Hz and ANSI 32 reverse-power relay foundations, catalog input/settings contracts, and Application validation of authoritative measurement registry, source instrument, generator terminal identity/role and channel polarity.
+- Added ANSI 40 two-zone impedance-circle loss-of-excitation foundation and ANSI 78 double-blinder impedance-trajectory foundation. Both require explicit instrument/terminal identity, polarity and coherent monotonic phasor evidence.
+- ANSI 24/32 are catalogued IMPLEMENTED and can pass canonical factory construction/configuration validation; end-to-end study execution, persistence round-trip and protection-output lifecycle acceptance remain open.
+- ANSI 40/78 remain PARTIAL and are deliberately rejected by the canonical activation factory pending complete Application contracts and acceptance.
+- Added regression-test source. Tests, imports, numerical validation and CI have not been executed in this environment. No relay directly operates equipment.
