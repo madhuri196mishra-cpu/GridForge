@@ -22,8 +22,13 @@ from core.model.endpoint_reference import is_canonical_bus_attachment_id
 from core.network.connectivity import ConnectivityResolver
 from core.network.topology_endpoint_reference import TopologyEndpointReference
 from core.network.network import Network
-from core.measurement.measurement_channel import MeasurementChannel
+from core.measurement.measurement_channel import MeasurementChannel, MeasurementPhase, MeasurementSignalType
 from core.protection.factory import ProtectionFactory
+from core.protection.differential import (
+    DifferentialCurrentSample,
+    DifferentialProtectionEvaluationReport,
+    evaluate_differential_scheme,
+)
 from core.protection.function_catalog import ProtectionFunctionStatus, get_protection_function
 from core.protection.input_contracts import validate_protection_input_contracts
 from core.protection.protection_measurement_binding import ProtectionMeasurementBinding
@@ -1219,6 +1224,162 @@ class ProtectionConfigurationService:
                 "object_id": scheme.scheme_id,
                 "protection_element_id": scheme.protection_element_id,
             },
+        )
+
+    def evaluate_differential_scheme(
+        self, *, scheme_id: str, samples: Mapping[str, DifferentialCurrentSample]
+    ) -> DifferentialProtectionEvaluationReport:
+        """Evaluate ANSI 87 from a coherent, explicitly commissioned CT sample set.
+
+        The method is read-only: it produces an engineering report and never
+        operates a breaker or writes relay/output state.
+        """
+        if not isinstance(scheme_id, str) or not scheme_id.strip():
+            raise ValueError("scheme_id must be a non-empty string.")
+        if not isinstance(samples, Mapping):
+            raise TypeError("samples must be keyed by explicit differential measurement binding ID.")
+        active = self._require_configuration()
+        try:
+            scheme = active.get_differential_scheme(scheme_id.strip())
+        except KeyError as exc:
+            raise ResourceError(
+                code="PROTECTION_DIFFERENTIAL_SCHEME_NOT_FOUND",
+                message=f"Differential protection scheme not found: {scheme_id}",
+                details={"scheme_id": scheme_id},
+            ) from exc
+        self._validate_differential_scheme_ownership(active, scheme)
+        network = self._network_provider() if self._network_provider is not None else None
+        channels = self._measurement_channel_provider() if self._measurement_channel_provider is not None else None
+        if network is None or channels is None:
+            raise DomainError(
+                code="PROTECTION_DIFFERENTIAL_CONTEXT_UNAVAILABLE",
+                message="ANSI 87 evaluation requires the active Core Network and authoritative MeasurementChannel registry.",
+                details={"scheme_id": scheme.scheme_id},
+            )
+        topology_diagnostics = self.validate_measurement_binding_associations(network)
+        if topology_diagnostics:
+            raise DomainError(
+                code="PROTECTION_DIFFERENTIAL_CT_TOPOLOGY_INVALID",
+                message="ANSI 87 CT primary-side topology associations require explicit reconciliation.",
+                details={"scheme_id": scheme.scheme_id, "diagnostics": topology_diagnostics},
+            )
+        scenario_ids = set()
+        topology_revisions = set()
+        sample_timestamps = set()
+        instrument_ids = []
+        channel_ids = []
+        for binding_id in scheme.measurement_binding_ids:
+            binding = active.get_measurement_binding(binding_id)
+            sample = samples.get(binding_id)
+            if not isinstance(sample, DifferentialCurrentSample):
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_SAMPLE_MISSING",
+                    message="Every configured CT member requires a typed differential sample.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id},
+                )
+            if binding.measurement_type.strip().lower() != "current":
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_MEMBER_NOT_CURRENT",
+                    message="ANSI 87 members must be current bindings.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id},
+                )
+            try:
+                instrument = network.get_by_identity(binding.instrument_id)
+            except (KeyError, ValueError) as exc:
+                raise ResourceError(
+                    code="PROTECTION_DIFFERENTIAL_CT_NOT_FOUND",
+                    message=f"Differential CT not found: {binding.instrument_id}",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id},
+                ) from exc
+            if not isinstance(instrument, CurrentTransformer):
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_INSTRUMENT_NOT_CT",
+                    message="ANSI 87 member binding must reference an authoritative CurrentTransformer.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "instrument_id": binding.instrument_id, "actual_type": type(instrument).__name__},
+                )
+            channel = channels.get(binding.channel_id)
+            if channel is None:
+                raise ResourceError(
+                    code="PROTECTION_DIFFERENTIAL_CHANNEL_NOT_FOUND",
+                    message=f"Differential MeasurementChannel not found: {binding.channel_id}",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "channel_id": binding.channel_id},
+                )
+            if (
+                channel.source_id != binding.instrument_id
+                or channel.signal_type is not MeasurementSignalType.CURRENT
+                or channel.phase is not MeasurementPhase.THREE_PHASE
+                or channel.unit != "A"
+            ):
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_CHANNEL_CONTRACT_INVALID",
+                    message="ANSI 87 channel must be the bound CT's three-phase current channel in amperes.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "channel_id": binding.channel_id, "source_id": channel.source_id,
+                             "signal_type": str(channel.signal_type), "phase": str(channel.phase),
+                             "unit": channel.unit},
+                )
+            commissioning = binding.commissioning_record
+            if commissioning is None or commissioning.instrument_type != "CT":
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_CT_NOT_COMMISSIONED",
+                    message="ANSI 87 requires explicit CT commissioning evidence for every scheme member.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "instrument_id": binding.instrument_id},
+                )
+            commissioning_diagnostics = commissioning.validate_binding(binding, channel)
+            if commissioning_diagnostics:
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_CT_COMMISSIONING_INVALID",
+                    message="ANSI 87 CT commissioning evidence does not match the live binding/channel.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "diagnostics": commissioning_diagnostics},
+                )
+            if (
+                sample.instrument_id != binding.instrument_id
+                or sample.channel_id != binding.channel_id
+                or sample.primary_current_normalized is not True
+                or sample.reference_basis_id != "PRIMARY_AMPS"
+                or sample.quality != "GOOD"
+                or sample.scenario_id is None
+                or sample.topology_revision is None
+                or sample.sample_timestamp is None
+            ):
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_SAMPLE_PROVENANCE_INVALID",
+                    message="ANSI 87 sample requires exact instrument/channel identity, GOOD quality, coherent time/topology and verified primary-amp normalization.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "reference_basis_id": sample.reference_basis_id,
+                             "instrument_id": sample.instrument_id, "channel_id": sample.channel_id,
+                             "quality": sample.quality, "primary_current_normalized": sample.primary_current_normalized},
+                )
+            scenario_ids.add(sample.scenario_id)
+            topology_revisions.add(sample.topology_revision)
+            sample_timestamps.add(sample.sample_timestamp)
+            instrument_ids.append(binding.instrument_id)
+            channel_ids.append(binding.channel_id)
+        if len(scenario_ids) != 1 or len(topology_revisions) != 1 or len(sample_timestamps) != 1:
+            raise DomainError(
+                code="PROTECTION_DIFFERENTIAL_SAMPLE_COHERENCE_INVALID",
+                message="ANSI 87 CT samples must share one scenario, topology revision and sample timestamp.",
+                details={"scheme_id": scheme.scheme_id, "scenario_ids": sorted(scenario_ids),
+                         "topology_revisions": sorted(topology_revisions),
+                         "sample_timestamps": sorted(sample_timestamps)},
+            )
+        result = evaluate_differential_scheme(scheme, samples=samples)
+        return DifferentialProtectionEvaluationReport(
+            scheme_id=scheme.scheme_id,
+            protection_element_id=scheme.protection_element_id,
+            protected_object_type=scheme.protected_object_type,
+            protected_object_id=scheme.protected_object_id,
+            scenario_id=next(iter(scenario_ids)),
+            topology_revision=next(iter(topology_revisions)),
+            sample_timestamp=next(iter(sample_timestamps)),
+            input_binding_ids=scheme.measurement_binding_ids,
+            instrument_ids=tuple(instrument_ids),
+            channel_ids=tuple(channel_ids),
+            result=result,
         )
 
     def delete_differential_scheme(
