@@ -22136,3 +22136,12 @@ SLD series insertion — endpoint preflight before Core creation (2026-12-18)
 - Unsupported Junction endpoints and unsupported multi-instrument series nodes now reject before Network membership is mutated, rather than relying on transaction rollback to remove a transiently created instrument.
 - Existing-equipment insertion remains identity-preserving; valid new-equipment insertion still uses the canonical creation command and transaction.
 - Source-level change only. No tests, imports, compile, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+
+
+### CT commissioning evidence — project-scoped record and lifecycle foundation (2026-12-18, reconciled to #1696 head bb21c4c3)
+- Added immutable Application-owned `CTCommissioningEvidence` records for CT ratio, polarity, secondary-winding resistance, burden and excitation observations. Records retain CT/project identity, observed value/unit, acceptance criteria, instrument and calibration reference, performed timestamp, operator, review disposition and project revision. Accepted/rejected dispositions require reviewer identity and review timestamp; no test outcome or manufacturer limit is inferred.
+- Added an Application command-journal service and compare-and-swap evidence manager. Commands are fenced by active project activation identity, carry a command UUID, and participate in the shared transaction undo journal. Snapshot validation prevents a command from changing unrelated evidence identities.
+- Extended canonical project persistence with deterministic evidence serialization, strict field decoding, duplicate evidence-ID rejection and project-identity validation. Project activation and rollback restore the evidence register alongside CT transient configuration; project save includes the evidence snapshot.
+- Corrected CT manager initialization ordering so the managers exist before Application services and extension-handler factories capture them.
+- Added focused contract/codec and command-boundary tests. Tests, import checks, full project-package round trip, Application undo/redo, activation rollback, CI and GUI acceptance have not yet been executed. This is a foundation only; CT/instrument inventory binding, calibration-source verification, commissioning measurement capture, approval policy and end-to-end protection provenance remain open.
