@@ -99,6 +99,8 @@ class LossOfExcitationRelay(RelayBase):
                 raise ValueError("ANSI 40 voltage input must be VOLTAGE in V or kV.")
             if getattr(i_in.signal_type, "value", None) != "CURRENT" or str(i_in.unit).upper() != "A":
                 raise ValueError("ANSI 40 current input must be CURRENT in A.")
+            if getattr(i_in.phase, "value", None) != self._settings_40.voltage_phase:
+                raise ValueError("ANSI 40 current and voltage phase bases must match.")
             if getattr(v_in.phase, "value", None) != self._settings_40.voltage_phase:
                 raise ValueError("ANSI 40 voltage phase does not match the configured phase.")
             _validate_terminal(v_in, generator_id=self._settings_40.generator_id,
@@ -123,6 +125,9 @@ class LossOfExcitationRelay(RelayBase):
             if not math.isfinite(z.real) or not math.isfinite(z.imag):
                 raise ValueError("ANSI 40 impedance is non-finite.")
             s = self._settings_40
+            if self.runtime_get("ansi40_operated", False):
+                return self.trip_decision(reason="ANSI 40 remains latched until explicit function reset.", timestamp=now,
+                    metadata={"impedance_r_ohm": z.real, "impedance_x_ohm": z.imag, "latched": True})
             d1 = math.hypot(z.real-s.zone1_center_r_ohm, z.imag-s.zone1_center_x_ohm)
             d2 = math.hypot(z.real-s.zone2_center_r_ohm, z.imag-s.zone2_center_x_ohm)
             zone = 1 if d1 <= s.zone1_radius_ohm else (2 if d2 <= s.zone2_radius_ohm else 0)
@@ -229,6 +234,10 @@ class OutOfStepRelay(RelayBase):
             v_in, i_in = self.get_input(self.VOLTAGE_INPUT), self.get_input(self.CURRENT_INPUT)
             if getattr(v_in.signal_type, "value", None) != "VOLTAGE" or getattr(i_in.signal_type, "value", None) != "CURRENT":
                 raise ValueError("ANSI 78 requires voltage and current phasor channels.")
+            if str(v_in.unit).upper() not in {"V", "KV"} or str(i_in.unit).upper() != "A":
+                raise ValueError("ANSI 78 requires voltage in V/kV and current in A.")
+            if getattr(v_in.phase, "value", None) != getattr(i_in.phase, "value", None):
+                raise ValueError("ANSI 78 voltage/current phase bases must match.")
             _validate_terminal(v_in, generator_id=self._settings_78.generator_id,
                 terminal_id=self._settings_78.terminal_id, terminal_role=self._settings_78.terminal_role,
                 source_id=self._settings_78.voltage_instrument_id,
@@ -244,12 +253,15 @@ class OutOfStepRelay(RelayBase):
             current = complex(i_in.value)
             if abs(current) <= 1e-12:
                 raise ValueError("ANSI 78 current magnitude is too small.")
-            voltage = complex(v_in.value)
+            voltage = complex(v_in.value) * (1000.0 if str(v_in.unit).upper() == "KV" else 1.0)
             z = voltage/current
             if not math.isfinite(z.real) or not math.isfinite(z.imag):
                 raise ValueError("ANSI 78 impedance is non-finite.")
             now = min(v.timestamp, i.timestamp)
             s = self._settings_78
+            if self.runtime_get("ansi78_operated", False):
+                return self.trip_decision(reason="ANSI 78 remains latched until explicit function reset.", timestamp=now,
+                    metadata={"impedance_r_ohm": z.real, "impedance_x_ohm": z.imag, "latched": True})
             previous = self.runtime_get("ansi78_previous")
             if previous is not None:
                 pt, pr, px, pseq = previous
