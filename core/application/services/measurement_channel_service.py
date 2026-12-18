@@ -687,10 +687,14 @@ class MeasurementChannelService:
             # acquisition layer can report loss of source availability.
             if available and self._is_voltage_instrument_channel(channel):
                 self._validate_live_voltage_source(channel)
-            if channel.sample_sequence is not None and attestation.sample_sequence <= channel.sample_sequence:
-                raise ValueError("Measurement sample sequence must increase monotonically.")
-            if channel.timestamp is not None and attestation.timestamp < channel.timestamp:
-                raise ValueError("Measurement source timestamp cannot move backwards.")
+            # Sequence and timestamp continuity are scoped to one authenticated
+            # producer clock incarnation. A verified epoch change denotes a
+            # producer restart; its sequence/timestamp may legitimately restart.
+            same_clock_epoch = channel.producer_clock_epoch == attestation.producer_clock_epoch
+            if same_clock_epoch and channel.sample_sequence is not None and attestation.sample_sequence <= channel.sample_sequence:
+                raise ValueError("Measurement sample sequence must increase monotonically within a producer clock epoch.")
+            if same_clock_epoch and channel.timestamp is not None and attestation.timestamp < channel.timestamp:
+                raise ValueError("Measurement source timestamp cannot move backwards within a producer clock epoch.")
             channel.update(
                 value,
                 _authority=self._sample_update_authority,
