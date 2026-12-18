@@ -1,11 +1,10 @@
-"""Partial, non-operational generator protection relay foundations.
+"""Generator ANSI 32 reverse-power and ANSI 24 V/Hz relay algorithms.
 
-ANSI 32 and ANSI 24 are deliberately catalogued as PARTIAL. These relay
-algorithms consume Application-validated RelayInput snapshots and produce
-ProtectionDecision values, but the canonical factory continues to reject
-PARTIAL functions until the Application configuration/activation, OEM
-characteristics, commissioning provenance and authorized action lifecycle
-are accepted. No relay in this module operates equipment directly.
+Both algorithms consume Application-validated RelayInput snapshots and
+produce ProtectionDecision values only. The canonical catalog exposes them
+as IMPLEMENTED after explicit settings/input contracts and Application-side
+source, terminal, polarity and commissioning validation. Relay evaluation
+never operates equipment directly; authorized action remains Application-owned.
 """
 from __future__ import annotations
 
