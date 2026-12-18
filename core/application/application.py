@@ -5441,6 +5441,7 @@ class Application:
             "protection.unbind_measurement",
             "protection.create_measurement_binding",
             "protection.rebind_measurement_binding",
+            "protection.commission_measurement_binding",
             "protection.set_synchronism_check_configuration",
             "protection.create_differential_scheme",
             "protection.update_differential_scheme",
@@ -6744,6 +6745,7 @@ class Application:
             "protection.unbind_measurement",
             "protection.create_measurement_binding",
             "protection.rebind_measurement_binding",
+            "protection.commission_measurement_binding",
             "protection.set_synchronism_check_configuration",
             "protection.create_differential_scheme",
             "protection.update_differential_scheme",
@@ -8023,6 +8025,7 @@ class Application:
             "protection.unbind_measurement",
             "protection.create_measurement_binding",
             "protection.rebind_measurement_binding",
+            "protection.commission_measurement_binding",
         }:
             self._event_bus.publish(ProtectionChanged(
                 operation=operation,
