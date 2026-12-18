@@ -251,3 +251,10 @@ def test_restore_rejects_changed_producer_clock_epoch_without_mutation():
             expected_producer_clock_epochs=("EDGE-BOOT-2",),
         )
     assert relay.state == before
+
+
+def test_capture_rejects_legacy_sample_state_without_clock_epoch():
+    relay = _Relay("32")
+    relay.runtime_set("ansi32_sample", (12.5, (41,), "simulation-clock-A"))
+    with pytest.raises(ValueError, match="authenticated clock epochs"):
+        capture_protection_runtime_state(relay, identity=_identity("32"))
