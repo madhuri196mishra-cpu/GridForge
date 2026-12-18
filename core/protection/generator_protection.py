@@ -127,6 +127,8 @@ class VoltsPerHertzSettings:
         object.__setattr__(self, "rated_frequency_hz", _finite_number(self.rated_frequency_hz, "rated_frequency_hz", positive=True))
         pickup = _finite_number(self.pickup_pu, "pickup_pu", positive=True)
         dropout = _finite_number(self.dropout_pu, "dropout_pu", positive=True)
+        if pickup <= 1.0:
+            raise ValueError("ANSI 24 pickup_pu must be above the rated V/Hz base (1.0 pu).")
         if dropout >= pickup:
             raise ValueError("ANSI 24 dropout_pu must be lower than pickup_pu.")
         object.__setattr__(self, "pickup_pu", pickup)
@@ -303,7 +305,7 @@ class ReversePowerRelay(_TimedGeneratorRelay):
         self.require_inputs(self.ACTIVE_POWER_INPUT)
 
     def evaluate(self, context: ProtectionContext) -> ProtectionDecision:
-        timestamp = None if context is None else context.time
+        timestamp = getattr(context, "time", None)
         if not isinstance(context, ProtectionContext):
             self._clear_timing()
             return self.invalid_decision(reason="ANSI 32 requires a valid ProtectionContext.")
