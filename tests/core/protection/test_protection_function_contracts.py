@@ -16,6 +16,14 @@ def test_ansi_24_and_32_are_catalogued_with_execution_contracts():
         assert specification.settings_contract is not None
 
 
+def test_ansi_87_differential_scheme_is_catalogued_as_partial():
+    specification = get_protection_function("87")
+    assert specification.status is ProtectionFunctionStatus.PARTIAL
+    assert specification.implementation is not None
+    assert specification.input_contract is None
+    assert specification.settings_contract is None
+
+
 def test_ansi_40_and_78_remain_partial_and_not_activation_ready():
     for code in ("40", "78"):
         specification = get_protection_function(code)
