@@ -136,3 +136,19 @@ def test_ansi24_timer_tracks_each_independent_input_epoch():
             timestamp=2.0, sequences=(11, 21),
             producer_clock_epochs=("VOLTAGE-BOOT-2", "FREQUENCY-BOOT-4"), **common,
         )
+
+
+def test_ansi32_timer_rejects_legacy_sample_state_without_epoch():
+    relay = object.__new__(ReversePowerRelay)
+    relay._runtime = {"ansi32_sample": (1.0, (40,), "edge-clock")}
+    with pytest.raises(ValueError, match="lacks authenticated producer clock epoch"):
+        relay._advance(
+            timestamp=2.0,
+            sequences=(41,),
+            timestamp_domain="edge-clock",
+            producer_clock_epochs=("EDGE-BOOT-1",),
+            pickup=True,
+            dropout=False,
+            max_sample_gap_seconds=5.0,
+            operating_delay_seconds=3.0,
+        )
