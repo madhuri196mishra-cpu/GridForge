@@ -2373,3 +2373,13 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - Runtime/project reset and failed-cycle paths clear prior diagnostic targets. A cycle from an earlier project activation is rejected.
 - Source commits: a32bc85ff0661718ca6305d26cef8f44c60d48e6; f24fc1aedd4df0ad1ba91ff1ca8a9842c03ea94c; a99af45bec24fb4b7ed06a81c592be6d4ae9d1f9; 0d8d0d5829aef8fbf1b84f8ec429474abd32f0e7; e47813750c0c24faf21cfbbd6a74fbe994d53c54; 337064d919415ae880cc3235dff486b36e5e7182.
 - Deferred acceptance: no tests/imports/compile/CI/workflows/startup/runtime/GUI/numerical checks were run. Live selection, project-switch and operator navigation journeys remain open pending the user's later verification window.
+
+
+### Control — CTL-19 execution report mapping/source navigation (2026-12-18)
+
+- Structured execution diagnostics now display their exact engineering source identity tuple(s) alongside Control ID, interlock ID and input names; no identity is reconstructed from diagnostic prose.
+- The Locate action accepts a structured Control ID, interlock ID, input identity or source identity. It rejects records with no structured identity and preserves the resolver's missing/partial/ambiguous fail-closed outcomes.
+- After resolving one component, the workspace rechecks both the active project ID and activation generation before changing selection. A project switch between resolution and selection is rejected without changing selection.
+- The Inspector focuses exactly one mapping matching the resolved component plus the supplied Control ID/input/source identities, then selects the exact source row when present. Duplicate mappings remain unselected; an unavailable source is reported as unavailable rather than inferred.
+- The execution report remains read-only. Selection uses the canonical SelectionManager control.component domain; no UI-to-Core mutation or secondary selection authority was introduced.
+- Source/fetch-back only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. CTL-19 remains IMPLEMENTED—UNACCEPTED pending the later authorized acceptance window.
