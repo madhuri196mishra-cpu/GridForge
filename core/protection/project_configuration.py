@@ -75,6 +75,8 @@ class ProtectionFunctionConfiguration:
                 raise ValueError(f"ANSI {self.function_code} requires an explicit residual_current_input configuration.")
             if "residual_current" in self.input_channel_ids:
                 raise ValueError("residual_current is a derived relay input, not a physical MeasurementChannel ID.")
+            if self.function_code == "64" and self.input_channel_ids:
+                raise ValueError("ANSI 64 uses only its explicit derived residual_current source configuration.")
         elif self.residual_current_input is not None:
             raise ValueError("Residual-current input configuration is valid only for ANSI 50N/51N/64 functions.")
         if not isinstance(self.enabled, bool):
