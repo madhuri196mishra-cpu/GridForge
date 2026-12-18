@@ -2,6 +2,7 @@ import pytest
 
 from core.measurement.measurement_channel import MeasurementPhase
 from core.protection.differential import DifferentialCurrentSample
+from core.protection.earth_fault_64 import ANSI64Settings, ANSI64REFSettings
 from core.protection.function_catalog import ProtectionFunctionStatus, get_protection_function
 from core.protection.input_contracts import CONTRACT_64, CONTRACT_64REF
 
@@ -83,3 +84,26 @@ def test_differential_sample_rejects_invalid_provenance(overrides):
     values.update(overrides)
     with pytest.raises((TypeError, ValueError)):
         DifferentialCurrentSample(**values)
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, float("nan")])
+def test_ansi_64_requires_positive_finite_pickup(value):
+    with pytest.raises((TypeError, ValueError)):
+        ANSI64Settings(pickup_a=value)
+
+
+def test_ansi_64ref_requires_distinct_explicit_current_directions():
+    settings = ANSI64REFSettings(
+        pickup_a=5.0,
+        restraint_slope=0.2,
+        phase_residual_direction="INTO_ZONE",
+        neutral_current_direction="OUT_OF_ZONE",
+    )
+    assert settings.phase_residual_direction != settings.neutral_current_direction
+    with pytest.raises(ValueError, match="explicitly be"):
+        ANSI64REFSettings(
+            pickup_a=5.0,
+            restraint_slope=0.2,
+            phase_residual_direction="UNKNOWN",
+            neutral_current_direction="INTO_ZONE",
+        )
