@@ -318,6 +318,7 @@ _SPECS = (
     ProtectionFunctionSpecification("24", "Volts-per-hertz overexcitation", ProtectionFunctionStatus.PARTIAL, VoltsPerHertzRelay, CONTRACT_24),
     ProtectionFunctionSpecification("46", "Negative-sequence / phase-balance overcurrent", ProtectionFunctionStatus.PARTIAL, NegativeSequenceOvercurrentRelay, CONTRACT_46),
     ProtectionFunctionSpecification("47", "Negative-sequence voltage", ProtectionFunctionStatus.NOT_IMPLEMENTED),
+    ProtectionFunctionSpecification("64", "Ground-fault / earth-fault protection", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("49", "Thermal overload", ProtectionFunctionStatus.PARTIAL, ThermalOverloadRelay, CONTRACT_49),
     ProtectionFunctionSpecification("67", "Directional overcurrent", ProtectionFunctionStatus.PARTIAL, DirectionalRelay, CONTRACT_67),
     ProtectionFunctionSpecification("67N", "Directional earth-fault overcurrent (zero sequence)", ProtectionFunctionStatus.NOT_IMPLEMENTED),
