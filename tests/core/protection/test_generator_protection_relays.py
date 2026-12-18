@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from core.measurement.measurement_channel import MeasurementPhase, MeasurementSignalType
 from core.protection import (
     ProtectionContext,
+    ProtectionFactory,
     ProtectionFunctionStatus,
     RelayInput,
     ReversePowerRelay,
@@ -275,3 +276,55 @@ def test_ansi24_and_ansi32_remain_partial_and_factory_blocked() -> None:
         assert specification.implementation is implementation
         assert specification.input_contract is not None
         assert specification.settings_contract is None
+
+
+def test_ansi32_latches_until_explicit_relay_reset() -> None:
+    channel = _channel(
+        identifier="power-channel",
+        value=-60_000.0,
+        signal_type=MeasurementSignalType.POWER,
+        phase=MeasurementPhase.THREE_PHASE,
+        unit="W",
+        source_id="power-meter-1",
+        timestamp=10.0,
+        sequence=1,
+    )
+    relay = ReversePowerRelay(
+        _relay(), element_id="ansi32-latch",
+        relay_inputs={"active_power": RelayInput("active_power", channel)},
+        settings=_ansi32_settings(),
+    )
+    relay.evaluate(ProtectionContext(time=10.0))
+    channel.engineering_value = 100_000.0
+    channel.timestamp = 11.0
+    channel.sample_sequence = 2
+    operated = relay.evaluate(ProtectionContext(time=11.0))
+    assert operated.trip_request is True
+
+    channel.timestamp = 12.0
+    channel.sample_sequence = 3
+    still_latched = relay.evaluate(ProtectionContext(time=12.0))
+    assert still_latched.trip_request is True
+
+    relay.reset()
+    channel.timestamp = 13.0
+    channel.sample_sequence = 4
+    reset_decision = relay.evaluate(ProtectionContext(time=13.0))
+    assert reset_decision.valid is True
+    assert reset_decision.trip_request is False
+
+
+def test_partial_generator_functions_cannot_be_composed_by_factory() -> None:
+    for code in ("24", "32"):
+        try:
+            ProtectionFactory.create_element(
+                relay=_relay(),
+                element_id=f"partial-{code}",
+                function_code=code,
+                relay_inputs={},
+                settings={},
+            )
+        except ValueError as exc:
+            assert "not implemented" in str(exc)
+        else:
+            raise AssertionError(f"ANSI {code} must remain blocked until lifecycle closure.")
