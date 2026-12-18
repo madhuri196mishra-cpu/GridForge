@@ -9,7 +9,7 @@ or equipment mutation.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import isfinite
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -241,6 +241,31 @@ class ProtectionMeasurementBinding:
             instrument_primary_side=data.get("instrument_primary_side"),
             instrument_primary_component_fingerprint=data.get("instrument_primary_component_fingerprint"),
         )
+
+    def with_commissioning(self, record: Any) -> "ProtectionMeasurementBinding":
+        """Return a new persisted binding carrying explicit commissioning evidence."""
+        from core.protection.instrument_commissioning import ProtectionInstrumentCommissioning
+        if not isinstance(record, ProtectionInstrumentCommissioning):
+            raise TypeError("record must be ProtectionInstrumentCommissioning.")
+        if (
+            record.binding_id != self.binding_id
+            or record.instrument_id != self.instrument_id
+            or record.channel_id != self.channel_id
+            or record.ratio != self.instrument_ratio
+        ):
+            raise ValueError("Commissioning record identity/ratio does not match this measurement binding.")
+        metadata = dict(self.metadata)
+        metadata["instrument_commissioning"] = record.to_dict()
+        return replace(self, metadata=metadata)
+
+    @property
+    def commissioning_record(self):
+        """Restore optional versioned commissioning evidence from persisted metadata."""
+        raw = self.metadata.get("instrument_commissioning")
+        if raw is None:
+            return None
+        from core.protection.instrument_commissioning import ProtectionInstrumentCommissioning
+        return ProtectionInstrumentCommissioning.from_dict(raw)
 
     def correlation_key(self) -> tuple[str, str, str, str, str]:
         """Return the stable correlation identity for result mapping."""
