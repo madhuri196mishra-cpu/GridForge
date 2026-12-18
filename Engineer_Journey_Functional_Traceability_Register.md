@@ -2388,3 +2388,12 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - ControlWorkspace's read-only report presents executed/failed/invalid/blocked outcomes, decision reason and diagnostics, explicit separation of Application command execution from physical readback acknowledgement, and structured interlock/input/quality/source provenance.
 - The diagnostic list and Locate action resolve the responsible Control component through exact ControlSignalMapping input/source identities; the operator status presents matched mapping inputs and four-part engineering source identities. Only a unique, current-project target is selected.
 - CTL-19 is IMPLEMENTED—UNACCEPTED. End-to-end engineer-journey, project-switch and GUI acceptance remain deferred.
+
+
+### Control — CTL-19 Inspector mapping/source focus refinement (2026-12-18)
+
+- Structured diagnostic list entries now display the exact four-part engineering source identity in addition to Control ID, component ID, interlock ID and input names.
+- Following the existing Application resolver's unique project-scoped result, ControlWorkspace selects the canonical Control component and asks ControlInspector to focus exactly one matching project mapping using the resolved component, matched inputs and source identities.
+- The Inspector selects the matching mapping row and exact source row where available. Duplicate matches remain unselected; absent mapping/source projections are reported rather than inferred.
+- Project/read-model/activation-generation fences and the read-only execution report remain unchanged. CTL-19 is IMPLEMENTED—UNACCEPTED pending engineer-journey and interactive acceptance.
+- Source/fetch-back only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
