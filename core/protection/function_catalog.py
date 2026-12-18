@@ -35,6 +35,7 @@ from core.protection.generator_protection import (
     ReversePowerRelay, ReversePowerSettings, VoltsPerHertzRelay, VoltsPerHertzSettings,
 )
 from core.protection.generator_advanced import LossOfExcitationRelay, OutOfStepRelay
+from core.protection.differential import DifferentialProtectionSchemeEvaluator
 from core.protection.generator_protection import (
     ReversePowerRelay, ReversePowerSettings, VoltsPerHertzRelay, VoltsPerHertzSettings,
 )
@@ -369,7 +370,7 @@ _SPECS = (
         ProtectionFunctionStatus.IMPLEMENTED, FrequencyProtectionRelay, CONTRACT_81,
         _ANSI81_SETTINGS,
     ),
-    ProtectionFunctionSpecification("87", "Differential protection", ProtectionFunctionStatus.NOT_IMPLEMENTED),
+    ProtectionFunctionSpecification("87", "Differential protection scheme", ProtectionFunctionStatus.PARTIAL, DifferentialProtectionSchemeEvaluator),
     ProtectionFunctionSpecification("50BF", "Breaker failure", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("74", "Trip-circuit supervision", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("86", "Lockout / master trip", ProtectionFunctionStatus.NOT_IMPLEMENTED),
