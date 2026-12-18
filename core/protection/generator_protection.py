@@ -225,7 +225,10 @@ class _TimedGeneratorRelay(RelayBase):
     _STATE_PREFIX = "generator_protection"
 
     def _clear_timing(self) -> None:
-        for key in ("sample", "pickup_started", "latched"):
+        # Measurement loss/inactivity may clear an in-progress timer, but must
+        # never clear an operated latch. Only RelayBase.reset() is an explicit
+        # reset authority for the function-local latch.
+        for key in ("sample", "pickup_started"):
             name = f"{self._STATE_PREFIX}_{key}"
             if self.runtime_has(name):
                 self.runtime_remove(name)
@@ -316,7 +319,7 @@ class ReversePowerRelay(_TimedGeneratorRelay):
             return self.no_operation(reason="ANSI 32 function, relay or static supervision is not operational.", timestamp=timestamp)
         try:
             source = self.get_input(self.ACTIVE_POWER_INPUT)
-            if source.unit != "W" or getattr(source.signal_type, "value", None) != "POWER" or getattr(source.phase, "value", None) != "THREE_PHASE":
+            if str(source.unit).strip().upper() != "W" or getattr(source.signal_type, "value", None) != "POWER" or getattr(source.phase, "value", None) != "THREE_PHASE":
                 raise ValueError("ANSI 32 requires a signed THREE_PHASE POWER channel in watts.")
             _validate_terminal(
                 source, generator_id=self._settings_32.generator_id,
@@ -407,11 +410,12 @@ class VoltsPerHertzRelay(_TimedGeneratorRelay):
         try:
             voltage_input = self.get_input(self.VOLTAGE_INPUT)
             frequency_input = self.get_input(self.FREQUENCY_INPUT)
-            if getattr(voltage_input.signal_type, "value", None) != "VOLTAGE" or voltage_input.unit not in {"V", "kV"}:
+            voltage_unit = str(voltage_input.unit).strip().upper()
+            if getattr(voltage_input.signal_type, "value", None) != "VOLTAGE" or voltage_unit not in {"V", "KV"}:
                 raise ValueError("ANSI 24 voltage input must be a VOLTAGE channel in V or kV.")
             if getattr(voltage_input.phase, "value", None) != self._settings_24.voltage_phase:
                 raise ValueError("ANSI 24 voltage phase/basis does not match its configured phase.")
-            if getattr(frequency_input.signal_type, "value", None) != "FREQUENCY" or frequency_input.unit != "Hz":
+            if getattr(frequency_input.signal_type, "value", None) != "FREQUENCY" or str(frequency_input.unit).strip().upper() != "HZ":
                 raise ValueError("ANSI 24 frequency input must be a FREQUENCY channel in Hz.")
             if getattr(frequency_input.phase, "value", None) != "NONE":
                 raise ValueError("ANSI 24 frequency input must use the NONE phase designation.")
@@ -440,7 +444,7 @@ class VoltsPerHertzRelay(_TimedGeneratorRelay):
             if skew > self._settings_24.max_sample_skew_seconds:
                 raise ValueError("ANSI 24 voltage/frequency samples exceed the configured coherence skew.")
             sample_time = min(voltage.timestamp, frequency.timestamp)
-            voltage_v = voltage.value * (1000.0 if voltage_input.unit == "kV" else 1.0)
+            voltage_v = voltage.value * (1000.0 if voltage_unit == "KV" else 1.0)
             if frequency.value <= 0.0:
                 raise ValueError("ANSI 24 frequency must be greater than zero.")
             v_per_hz_pu = (voltage_v / self._settings_24.rated_voltage_v) / (
