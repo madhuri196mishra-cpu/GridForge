@@ -30,6 +30,8 @@ from core.protection.overcurrent import (
 from core.protection.relay_functions import IEC_CURVES
 from core.protection.thermal import ThermalOverloadRelay
 from core.protection.frequency import FrequencyProtectionRelay, FrequencyProtectionSettings
+from core.protection.generator_protection import ReversePowerRelay, VoltsPerHertzRelay
+from core.protection.generator_advanced import LossOfExcitationRelay, OutOfStepRelay
 from core.protection.voltage import (
     OverVoltageRelay,
     OverVoltageSettings,
@@ -311,9 +313,9 @@ _SPECS = (
         "60", "Voltage-balance / loss-of-potential supervision",
         ProtectionFunctionStatus.NOT_IMPLEMENTED,
     ),
-    ProtectionFunctionSpecification("32", "Reverse power", ProtectionFunctionStatus.NOT_IMPLEMENTED),
-    ProtectionFunctionSpecification("40", "Loss of excitation", ProtectionFunctionStatus.NOT_IMPLEMENTED),
-    ProtectionFunctionSpecification("24", "Volts-per-hertz overexcitation", ProtectionFunctionStatus.NOT_IMPLEMENTED),
+    ProtectionFunctionSpecification("32", "Reverse power", ProtectionFunctionStatus.PARTIAL, ReversePowerRelay),
+    ProtectionFunctionSpecification("40", "Loss of excitation", ProtectionFunctionStatus.PARTIAL, LossOfExcitationRelay),
+    ProtectionFunctionSpecification("24", "Volts-per-hertz overexcitation", ProtectionFunctionStatus.PARTIAL, VoltsPerHertzRelay),
     ProtectionFunctionSpecification("46", "Negative-sequence / phase-balance overcurrent", ProtectionFunctionStatus.PARTIAL, NegativeSequenceOvercurrentRelay, CONTRACT_46),
     ProtectionFunctionSpecification("47", "Negative-sequence voltage", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("49", "Thermal overload", ProtectionFunctionStatus.PARTIAL, ThermalOverloadRelay, CONTRACT_49),
@@ -321,7 +323,7 @@ _SPECS = (
     ProtectionFunctionSpecification("67N", "Directional earth-fault overcurrent (zero sequence)", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("67G", "Directional ground-fault overcurrent (zero sequence)", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("68", "Power-swing blocking", ProtectionFunctionStatus.NOT_IMPLEMENTED),
-    ProtectionFunctionSpecification("78", "Out-of-step / pole-slip protection", ProtectionFunctionStatus.NOT_IMPLEMENTED),
+    ProtectionFunctionSpecification("78", "Out-of-step / pole-slip protection", ProtectionFunctionStatus.PARTIAL, OutOfStepRelay),
     ProtectionFunctionSpecification(
         "81", "Frequency (underfrequency/overfrequency with RoCoF confirmation)",
         ProtectionFunctionStatus.IMPLEMENTED, FrequencyProtectionRelay, CONTRACT_81,
