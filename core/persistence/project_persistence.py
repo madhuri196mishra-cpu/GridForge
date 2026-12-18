@@ -21,6 +21,7 @@ from typing import Any, Mapping, Sequence
 from core.analysis.dynamic_model_association import DynamicMachineModelAssociation
 from core.application.project import ProjectContext
 from core.application.configuration_review import ConfigurationReviewRecord
+from core.application.ct_commissioning import CTCommissioningEvidence
 from core.application.revision import ProjectRevision
 from core.application.study import StudyCaseDefinition
 from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
@@ -87,6 +88,7 @@ class LoadedProject:
     configuration_reviews: tuple[ConfigurationReviewRecord, ...] = ()
     acquisition_profiles: tuple[Mapping[str, Any], ...] = ()
     ct_transient_models: tuple[CTTransientModel, ...] = ()
+    ct_commissioning_evidence: tuple[CTCommissioningEvidence, ...] = ()
 
 
 def _reject_duplicate_json_object_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -288,6 +290,9 @@ class ProjectPersistenceService:
             ct_transient_models=self._deserialize_ct_transient_models(
                 project.get("ct_transient_models", [])
             ),
+            ct_commissioning_evidence=self._deserialize_ct_commissioning_evidence(
+                project.get("ct_commissioning_evidence", []), project_id
+            ),
         )
 
     def save(self, context: ProjectContext, network: Network,
@@ -307,7 +312,8 @@ class ProjectPersistenceService:
              temperature_instruments: TemperatureInstrumentInventory | None = None,
              configuration_reviews: Sequence[ConfigurationReviewRecord] = (),
              acquisition_profiles: Sequence[Mapping[str, Any]] = (),
-             ct_transient_models: Sequence[CTTransientModel] = ()) -> None:
+             ct_transient_models: Sequence[CTTransientModel] = (),
+             ct_commissioning_evidence: Sequence[CTCommissioningEvidence] = ()) -> None:
         if path is None:
             path = presentation
             presentation = None
@@ -339,6 +345,15 @@ class ProjectPersistenceService:
         review_element_ids = [item.element_id for item in configuration_reviews]
         if len(review_record_ids) != len(set(review_record_ids)) or len(review_element_ids) != len(set(review_element_ids)):
             raise ProjectPersistenceError("configuration_reviews contains duplicate record or element identities.")
+        if not isinstance(ct_commissioning_evidence, Sequence) or isinstance(ct_commissioning_evidence, (str, bytes)) or any(
+            not isinstance(item, CTCommissioningEvidence) for item in ct_commissioning_evidence
+        ):
+            raise TypeError("ct_commissioning_evidence must be a sequence of CTCommissioningEvidence values.")
+        if any(item.project_id != context.project_id for item in ct_commissioning_evidence):
+            raise ProjectPersistenceError("ct_commissioning_evidence contains evidence for a different project.")
+        evidence_ids = [item.evidence_id for item in ct_commissioning_evidence]
+        if len(evidence_ids) != len(set(evidence_ids)):
+            raise ProjectPersistenceError("ct_commissioning_evidence contains duplicate evidence identities.")
         if presentation is not None and not isinstance(presentation, Mapping):
             raise TypeError("presentation must be a mapping or None.")
         if presentation_collection is not None and not isinstance(presentation_collection, Mapping):
@@ -482,6 +497,9 @@ class ProjectPersistenceService:
             "acquisition_profiles": acquisition_profile_data,
             "configuration_reviews": [item.to_dict() for item in configuration_reviews],
             "ct_transient_models": self._serialize_ct_transient_models(ct_transient_models),
+            "ct_commissioning_evidence": [
+                item.to_dict() for item in sorted(ct_commissioning_evidence, key=lambda item: item.evidence_id)
+            ],
         }
         if protection_snapshot is not None:
             project["protection"] = protection_snapshot.to_dict()
@@ -1080,6 +1098,22 @@ class ProjectPersistenceService:
         return configuration
 
     @staticmethod
+    def _deserialize_ct_commissioning_evidence(data: Any, project_id: str) -> tuple[CTCommissioningEvidence, ...]:
+        """Restore validated, project-scoped CT commissioning observations."""
+        if not isinstance(data, list) or any(not isinstance(item, Mapping) for item in data):
+            raise ProjectPersistenceError("ct_commissioning_evidence must be an array of objects.")
+        try:
+            records = tuple(CTCommissioningEvidence.from_dict(item) for item in data)
+            if any(item.project_id != project_id for item in records):
+                raise ValueError("CT commissioning evidence belongs to a different project.")
+            identities = [item.evidence_id for item in records]
+            if len(identities) != len(set(identities)):
+                raise ValueError("CT commissioning evidence contains duplicate identities.")
+            return tuple(sorted(records, key=lambda item: item.evidence_id))
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid CT commissioning evidence: {exc}") from exc
+
+    @staticmethod
     def _serialize_ct_transient_models(models: Sequence[CTTransientModel]) -> list[dict[str, Any]]:
         """Serialize engineer-authored CT transient configurations deterministically."""
         if not isinstance(models, Sequence) or isinstance(models, (str, bytes)):
@@ -1162,6 +1196,7 @@ class ProjectPersistenceService:
             "measurement", "control", "control_signal_mapping", "protection", "protection_presentation",
             "draft_network", "draft_networks", "study_cases", "instrumentation_wiring", "temperature_instruments",
             "configuration_reviews", "acquisition_profiles", "ct_transient_models",
+            "ct_commissioning_evidence",
         }
         unknown = sorted(set(project) - allowed)
         if unknown:
@@ -1171,6 +1206,11 @@ class ProjectPersistenceService:
             )
         ProjectPersistenceService._deserialize_ct_transient_models(
             project.get("ct_transient_models", [])
+        )
+        metadata_for_evidence = project.get("project", {})
+        evidence_project_id = metadata_for_evidence.get("project_id", "") if isinstance(metadata_for_evidence, Mapping) else ""
+        ProjectPersistenceService._deserialize_ct_commissioning_evidence(
+            project.get("ct_commissioning_evidence", []), evidence_project_id
         )
         configuration_reviews = project.get("configuration_reviews")
         if not isinstance(configuration_reviews, list) or any(not isinstance(item, Mapping) for item in configuration_reviews):
