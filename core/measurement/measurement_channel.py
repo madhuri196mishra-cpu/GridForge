@@ -378,6 +378,7 @@ class MeasurementChannel:
         timestamp_domain: Optional[str] = None,
         sample_sequence: Optional[int] = None,
         acquisition_frame_id: Optional[str] = None,
+        producer_clock_epoch: Optional[str] = None,
         stale_after: Optional[float] = None,
     ) -> None:
 
@@ -482,6 +483,13 @@ class MeasurementChannel:
             )
         )
         self.acquisition_frame_id = self._validate_acquisition_frame_id(acquisition_frame_id)
+        if producer_clock_epoch is not None and (
+            not isinstance(producer_clock_epoch, str)
+            or not producer_clock_epoch.strip()
+            or producer_clock_epoch != producer_clock_epoch.strip()
+        ):
+            raise ValueError("producer_clock_epoch must be None or a canonical non-empty string.")
+        self.producer_clock_epoch = producer_clock_epoch
 
         self.stale_after = self._validate_stale_after(
             stale_after
@@ -489,7 +497,7 @@ class MeasurementChannel:
 
     _SAMPLE_STATE_FIELDS = frozenset({
         "raw_value", "timestamp", "timestamp_domain",
-        "sample_sequence", "acquisition_frame_id", "quality", "available",
+        "sample_sequence", "acquisition_frame_id", "producer_clock_epoch", "quality", "available",
     })
     # A project-managed channel's physical source and engineering contract
     # must not be mutable through the channel object exposed to consumers.
@@ -890,6 +898,7 @@ class MeasurementChannel:
         available: Optional[bool] = None,
         sample_sequence: Optional[int] = None,
         acquisition_frame_id: Optional[str] = None,
+        producer_clock_epoch: Optional[str] = None,
     ) -> None:
         """Update one sample; project-managed channels require their service capability."""
         authority = self._sample_update_authority
@@ -902,6 +911,7 @@ class MeasurementChannel:
         validated_domain = self._validate_timestamp_domain(timestamp_domain) if timestamp is not None else None
         if authority is not None and (
             timestamp is None or validated_domain is None or sample_sequence is None
+            or producer_clock_epoch is None
         ):
             raise ValueError(
                 "Project-managed samples require timestamp, timestamp_domain and sample_sequence."
@@ -910,6 +920,12 @@ class MeasurementChannel:
             raise TypeError("quality must be a MeasurementQuality.")
         validated_sequence = self._validate_sample_sequence(sample_sequence) if sample_sequence is not None else None
         validated_frame_id = self._validate_acquisition_frame_id(acquisition_frame_id)
+        if producer_clock_epoch is not None and (
+            not isinstance(producer_clock_epoch, str)
+            or not producer_clock_epoch.strip()
+            or producer_clock_epoch != producer_clock_epoch.strip()
+        ):
+            raise ValueError("producer_clock_epoch must be None or a canonical non-empty string.")
         self._sample_write_authority = authority
         try:
             self.raw_value = validated_value
@@ -923,6 +939,7 @@ class MeasurementChannel:
             if sample_sequence is not None:
                 self.sample_sequence = validated_sequence
             self.acquisition_frame_id = validated_frame_id
+            self.producer_clock_epoch = producer_clock_epoch
         finally:
             self._sample_write_authority = None
 
