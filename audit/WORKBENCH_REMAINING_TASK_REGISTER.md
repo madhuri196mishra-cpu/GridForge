@@ -167,7 +167,7 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 - [ ] LIB-01 Complete equipment/model libraries and searchable catalog navigation.
 - [ ] LIB-02 Complete library editors, validation, versioning and project-scoped model references.
 - [ ] LIB-03 Complete line/cable electrical data editors and manufacturer/nameplate data lifecycle. **PARTIAL — SOURCE:** project-scoped Line/Cable engineering editor now routes updates through canonical Application commands and schema validation; manufacturer/nameplate/test provenance, versioning, optional-field clearing and lifecycle acceptance remain open.
-- [ ] LIB-04 Complete transformer, generator, motor, instrument and protection model editors with explicit units and commissioning state.
+- [ ] LIB-04 Complete transformer, generator, motor, instrument and protection model editors with explicit units and commissioning state. **PARTIAL —** approved V2 CT/PT/CVT unit policy and legacy-evidence preservation are implemented; Application channel read models expose qualification; Control mapping and Protection Study evidence consumers fail closed for missing/unqualified commissioning. Unified Reports evidence disposition, remaining model-family breadth, migration/round-trip and interactive acceptance remain open.
 - [ ] REP-01 Complete unified Reports workspace and report catalog.
 - [ ] REP-02 Complete report generation for SLD, Control, Protection and Studies.
 - [ ] REP-03 Complete comparison, diagnostics, provenance and revision/evidence traceability in reports.
@@ -883,3 +883,11 @@ PR #1927 is closed with `merged=false`; its Line/Cable source was selectively in
 - MotorTransientResultPublisher now forwards the canonical StudyCompleted event's project activation into the read-model publication. MotorSimulationResult.publish_to() carries these optional provenance fields without changing solver output or Core state.
 - MotorTelemetryDashboardWidget rejects queued completion events unless their project ID and activation generation exactly match the stored summary. This prevents a delayed prior-project completion from rendering a different activation's telemetry and prevents unscoped legacy snapshots from being treated as current dashboard data.
 - SH-06 remains PARTIAL: audit other plugin/workspace consumers and event producers, and complete project-switch/reopen GUI acceptance. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
+
+
+### LIB-04 — cross-workspace commissioning qualification propagation (2026-12-19)
+- Reconciled the implementation onto current #1696 head `2896b149ab42001de315d2b7e4d3f5a0ab01c1ce`. The intervening 16 upstream commits were reviewed; their source changes did not overlap the LIB-04 qualification files. Latest Control UI, motor-dynamics and register changes were retained.
+- Application `MeasurementChannelReadService` projects instrument source family, commissioning qualification status and diagnostics. The Application derives this from active Protection binding evidence and validates binding/instrument/channel/secondary-unit identity; non-CT/PT/CVT channels are explicitly `NOT_REQUIRED`.
+- Control mapping configuration validation rejects CT/PT/CVT MeasurementChannels unless qualification is `QUALIFIED`. Runtime `ControlSignalMapping.resolve` repeats the check and fails closed with source-specific diagnostics, covering static and Dynamic Control consumers through the shared resolver.
+- Protection association validation now reports missing commissioning evidence as well as legacy-unqualified or inconsistent records. Protection Study evaluation uses this Application validation boundary; StudyReadService marks Protection results whose engineering status is not `evaluated` as ineligible evidence.
+- Status: **PARTIAL — SOURCE ONLY**. Unified Reports evidence disposition for live and archived results, remaining transformer/generator/motor model-family breadth, full persistence migration review and interactive acceptance remain open. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
