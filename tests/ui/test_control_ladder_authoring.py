@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+from core.application.services.control_service import ControlApplicationService
+
 from core.application.commands.control_commands import InsertLadderRung, INSERT_LADDER_RUNG
 from ui.control.ladder.ladder_geometry import LadderGeometryPolicy
 from ui.control.ladder.ladder_interaction import LadderInteraction
@@ -104,3 +106,73 @@ def test_ladder_rail_width_tracks_component_extent():
     assert LadderGeometryPolicy.rail_width(-1) == 480.0
     assert LadderGeometryPolicy.rail_width(0) > LadderGeometryPolicy.rail_width(-1)
     assert LadderGeometryPolicy.rail_width(8) > LadderGeometryPolicy.rail_width(0)
+
+
+class _Program:
+    def __init__(self):
+        self._rungs = {
+            "rung-a": SimpleNamespace(rung_id="rung-a", order=0, enabled=True),
+            "rung-b": SimpleNamespace(rung_id="rung-b", order=1, enabled=True),
+        }
+
+    def rungs(self):
+        return tuple(sorted(self._rungs.values(), key=lambda rung: rung.order))
+
+    def add_rung(self, rung_id, *, order=None, enabled=True):
+        if order is None:
+            order = max((rung.order for rung in self._rungs.values()), default=-1) + 1
+        rung = SimpleNamespace(rung_id=rung_id, order=order, enabled=enabled)
+        self._rungs[rung_id] = rung
+        return rung
+
+    def move_rung(self, rung_id, *, order):
+        ordered = list(self.rungs())
+        rung = self._rungs[rung_id]
+        ordered.remove(rung)
+        ordered.insert(min(int(order), len(ordered)), rung)
+        self._rungs = {
+            item.rung_id: SimpleNamespace(
+                rung_id=item.rung_id, order=index, enabled=item.enabled
+            )
+            for index, item in enumerate(ordered)
+        }
+        return self._rungs[rung_id]
+
+    def remove_rung(self, rung_id):
+        return self._rungs.pop(rung_id)
+
+    def rung(self, rung_id):
+        return self._rungs[rung_id]
+
+
+class _Transaction:
+    def __init__(self):
+        self.undo = []
+
+    def record_undo(self, callback):
+        self.undo.append(callback)
+
+
+def test_application_insert_rung_is_one_undoable_order_transition():
+    program = _Program()
+    service = object.__new__(ControlApplicationService)
+    service._configuration = SimpleNamespace(program=program)
+    transaction = _Transaction()
+
+    result = service.insert_rung(
+        transaction,
+        rung_id="rung-new",
+        order=1,
+        enabled=True,
+    )
+
+    assert result.success
+    assert [rung.rung_id for rung in program.rungs()] == [
+        "rung-a", "rung-new", "rung-b"
+    ]
+    assert len(transaction.undo) == 1
+
+    transaction.undo[0]()
+
+    assert [rung.rung_id for rung in program.rungs()] == ["rung-a", "rung-b"]
+    assert [rung.order for rung in program.rungs()] == [0, 1]
