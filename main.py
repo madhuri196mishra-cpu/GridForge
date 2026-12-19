@@ -438,6 +438,11 @@ def _build_application_impl(
     def _tool_icon(definition):
         return _tool_icon_adapter.icon_for(definition)
 
+    def _select_library_project_object(object_id: str) -> None:
+        """Resolve library inventory identity into the canonical SLD/Properties selection."""
+        canvas_composition.selection_manager.select_single(object_id)
+        _activate_workspace(SLD_WORKSPACE_ID, "sld")
+
     workspace_surface_host = ControlSurfaceHost(
         surfaces={
             "sld": canvas_composition.widget,
@@ -466,6 +471,7 @@ def _build_application_impl(
         study_runtime=study_tool_runtime,
         equipment_registry=equipment_registry,
         tool_manager=tool_manager,
+        project_selection_handler=_select_library_project_object,
         parent=None,
     )
     resources["workspace_surface_host"] = workspace_surface_host
