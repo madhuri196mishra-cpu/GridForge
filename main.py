@@ -2417,9 +2417,18 @@ def _build_application_impl(
         canvas_composition.selection_manager,
         _focus_draft_diagnostic_target,
     )
-    controller.targeted_diagnostic_reported.connect(
-        messages_panel.append_targeted_diagnostic
+
+    def _focus_library_diagnostic_target(identity: object, domain: str) -> bool | tuple[str, str]:
+        """Navigate from Libraries to the canonical SLD selection for a diagnostic."""
+        _activate_workspace(SLD_WORKSPACE_ID, "sld")
+        return _focus_draft_diagnostic_target(identity, domain)
+
+    library_messages_panel.bind_diagnostic_navigation(
+        canvas_composition.selection_manager,
+        _focus_library_diagnostic_target,
     )
+    controller.targeted_diagnostic_reported.connect(messages_panel.append_targeted_diagnostic)
+    controller.targeted_diagnostic_reported.connect(library_messages_panel.append_targeted_diagnostic)
     workspace_controller.activate_default()
     _refresh_action_presentations(engineering_context.current)
     # Initial workspace activation may not publish a ProjectWorkspaceChanged
