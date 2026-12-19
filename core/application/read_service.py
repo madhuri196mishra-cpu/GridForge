@@ -1259,6 +1259,13 @@ class StudyReadService:
             current_case_revision=current_case_revision,
             current_case_fingerprint=current_case_fingerprint,
         )
+        if str(result.study_type).strip().casefold() == "protection":
+            protection_status = getattr(result.value, "status", None)
+            if protection_status != "evaluated":
+                evidence_eligible = False
+                eligibility_reasons = tuple(eligibility_reasons) + (
+                    "PROTECTION_STUDY_ENGINEERING_EVIDENCE_INCOMPLETE",
+                )
         return StudyResultReadModel(
             study_id=result.study_id,
             project_id=result.project_id,
