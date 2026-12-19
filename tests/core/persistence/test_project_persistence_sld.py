@@ -3,6 +3,9 @@
 import pytest
 
 from core.application.project import ProjectContext
+from core.control.component_capabilities import create_control_component
+from core.control.configuration import ControlConfiguration
+from core.control.logic import LadderProgram
 from core.model.bus import Bus
 from core.model.line import Line
 from core.network import Network
@@ -664,3 +667,106 @@ def test_repeated_project_save_reopen_preserves_endpoint_identity_and_route_geom
     assert second_connection.route.points == bends
     assert second_connection.properties["core_connection_id"] == "CORE-WIRE-001"
     assert second.model.get_node("NODE-LINE").equipment_id == "LINE-001"
+
+
+def _control_configuration(project_id: str = "PROJECT-001") -> ControlConfiguration:
+    program = LadderProgram("control")
+    program.add_rung("r1")
+    program.add_component(create_control_component("coil", "C-1", {}), rung_id="r1")
+    program.add_component(create_control_component("coil", "C-2", {}), rung_id="r1")
+    source_id = program.engine.component_instance_id("C-1")
+    target_id = program.engine.component_instance_id("C-2")
+    program.engine.connect(
+        "C-1", "OUT", "C-2", "IN",
+        source_component_instance_id=source_id,
+        target_component_instance_id=target_id,
+    )
+    program.engine.add_dependency(
+        "C-1", "C-2",
+        source_component_instance_id=source_id,
+        target_component_instance_id=target_id,
+    )
+    return ControlConfiguration(project_id=project_id, program=program)
+
+
+def test_whole_project_clone_rebinds_project_provenance_and_preserves_control_incarnations(tmp_path):
+    service = ProjectPersistenceService()
+    source_path = tmp_path / "source.gridforge"
+    clone_path = tmp_path / "clone.gridforge"
+    source_context = ProjectContext("PROJECT-001", "Source", None)
+    source_control = _control_configuration()
+    source_ids = {
+        item.component_id: item.component_instance_id
+        for item in source_control.program.engine.records()
+    }
+    service.save(
+        source_context, _network(), _sld().to_dict(), source_path,
+        control_configuration=source_control,
+    )
+
+    cloned_context = service.duplicate_project(source_path, clone_path, mode="clone")
+    cloned = service.load(clone_path)
+    cloned_ids = {
+        item.component_id: item.component_instance_id
+        for item in cloned.control_configuration.program.engine.records()
+    }
+
+    assert cloned_context.project_id != source_context.project_id
+    assert cloned.context.project_id == cloned_context.project_id
+    assert cloned.context.name == "Source Copy"
+    assert cloned.presentation["project_id"] == cloned_context.project_id
+    assert cloned.control_configuration.project_id == cloned_context.project_id
+    assert cloned_ids == source_ids
+    assert cloned.control_configuration.program.connections()[0].source_component_instance_id == source_ids["C-1"]
+
+
+def test_whole_project_fork_rebinds_project_provenance_and_remaps_control_references(tmp_path):
+    service = ProjectPersistenceService()
+    source_path = tmp_path / "source.gridforge"
+    fork_path = tmp_path / "fork.gridforge"
+    source_context = ProjectContext("PROJECT-001", "Source", None)
+    source_control = _control_configuration()
+    source_ids = {
+        item.component_id: item.component_instance_id
+        for item in source_control.program.engine.records()
+    }
+    service.save(
+        source_context, _network(), _sld().to_dict(), source_path,
+        control_configuration=source_control,
+    )
+
+    fork_context = service.duplicate_project(source_path, fork_path, mode="fork")
+    forked = service.load(fork_path)
+    fork_ids = {
+        item.component_id: item.component_instance_id
+        for item in forked.control_configuration.program.engine.records()
+    }
+
+    assert fork_context.project_id != source_context.project_id
+    assert forked.context.project_id == fork_context.project_id
+    assert forked.presentation["project_id"] == fork_context.project_id
+    assert forked.control_configuration.project_id == fork_context.project_id
+    assert set(fork_ids) == set(source_ids)
+    assert all(source_ids[key] != fork_ids[key] for key in source_ids)
+    connection = forked.control_configuration.program.connections()[0]
+    dependency = forked.control_configuration.program.engine.explicit_dependencies()[0]
+    assert connection.source_component_instance_id == fork_ids["C-1"]
+    assert connection.target_component_instance_id == fork_ids["C-2"]
+    assert dependency.source_component_instance_id == fork_ids["C-1"]
+    assert dependency.target_component_instance_id == fork_ids["C-2"]
+
+
+def test_project_duplication_rejects_existing_target_and_invalid_mode_without_touching_source(tmp_path):
+    service = ProjectPersistenceService()
+    source_path = tmp_path / "source.gridforge"
+    existing_target = tmp_path / "existing.gridforge"
+    service.save(ProjectContext("PROJECT-001", "Source", None), _network(), _sld().to_dict(), source_path)
+    existing_target.mkdir()
+    source_before = (source_path / "project.json").read_bytes()
+
+    with pytest.raises(ProjectPersistenceError, match="target already exists"):
+        service.duplicate_project(source_path, existing_target, mode="clone")
+    with pytest.raises(ValueError, match="mode must be"):
+        service.duplicate_project(source_path, tmp_path / "invalid.gridforge", mode="copy")
+
+    assert (source_path / "project.json").read_bytes() == source_before
