@@ -17,6 +17,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from uuid import uuid4
 
 from core.analysis.dynamic_model_association import DynamicMachineModelAssociation
 from core.application.project import ProjectContext
@@ -301,6 +302,95 @@ class ProjectPersistenceService:
             dynamic_models, protection_configuration, control_configuration,
             measurement_definitions,
         )
+    def duplicate_project(
+        self,
+        source_path: str | Path,
+        target_path: str | Path,
+        *,
+        mode: str = "clone",
+        name: str | None = None,
+        project_id: str | None = None,
+    ) -> ProjectContext:
+        """Create a detached, validated project-package clone or independent fork.
+
+        A clone preserves Control component incarnation UUIDs. A fork delegates
+        one atomic Control-owned UUID remap to ControlConfiguration.fork_for_project.
+        All explicit project_id provenance in the canonical package is rebound to
+        the new project identity. The source package is never modified and an
+        existing destination is never overwritten.
+        """
+        if mode not in {"clone", "fork"}:
+            raise ValueError("mode must be 'clone' or 'fork'.")
+        source = normalize_package_path(source_path)
+        target = normalize_package_path(target_path)
+        if source == target or source in target.parents:
+            raise ProjectPersistenceError("Project duplication target must be outside the source package.")
+        if target.exists():
+            raise ProjectPersistenceError(f"Project duplication target already exists: {target}")
+
+        loaded = self.load(source)
+        new_project_id = str(project_id or uuid4()).strip()
+        if not new_project_id or new_project_id == loaded.context.project_id:
+            raise ValueError("A duplicated project requires a distinct non-empty project_id.")
+        new_name = str(name if name is not None else f"{loaded.context.name} Copy").strip()
+        if not new_name:
+            raise ValueError("Duplicated project name must be non-empty.")
+
+        canonical = self._migration.migrate_project(self._read_json(project_path(source)))
+        self._validate_canonical_project_data(canonical)
+        control_data = canonical.get("control")
+        control_copy = None
+        if control_data is not None:
+            try:
+                source_control = ControlConfiguration.from_dict(control_data)
+                control_copy = (
+                    source_control.clone_for_project(new_project_id)
+                    if mode == "clone"
+                    else source_control.fork_for_project(new_project_id)
+                )
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ProjectPersistenceError(f"Unable to duplicate Control configuration: {exc}") from exc
+
+        def rebind_project_identity(value: Any) -> Any:
+            if isinstance(value, Mapping):
+                return {
+                    str(key): (
+                        new_project_id if str(key) == "project_id"
+                        else rebind_project_identity(item)
+                    )
+                    for key, item in value.items()
+                }
+            if isinstance(value, list):
+                return [rebind_project_identity(item) for item in value]
+            if isinstance(value, tuple):
+                return [rebind_project_identity(item) for item in value]
+            return value
+
+        duplicated = rebind_project_identity(canonical)
+        duplicated["project"]["project_id"] = new_project_id
+        duplicated["project"]["name"] = new_name
+        if control_copy is not None:
+            duplicated["control"] = control_copy.to_dict()
+        self._validate_canonical_project_data(duplicated)
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
+        try:
+            self._write_json(temporary / MANIFEST_NAME, {
+                "format": "GridForgeProject",
+                "package_version": PACKAGE_VERSION,
+            })
+            self._write_json(temporary / "project.json", duplicated)
+            if target.exists():
+                raise ProjectPersistenceError(f"Project duplication target already exists: {target}")
+            os.replace(temporary, target)
+            temporary = Path()
+        except Exception:
+            if temporary and temporary.exists():
+                shutil.rmtree(temporary, ignore_errors=True)
+            raise
+        return ProjectContext(project_id=new_project_id, name=new_name, path=target)
+
         return LoadedProject(
             context=context,
             network=network,
