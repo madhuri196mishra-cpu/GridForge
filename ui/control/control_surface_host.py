@@ -25,6 +25,8 @@ from ui.editors.control.control_editor import ControlEditor
 from ui.editors.protection.protection_editor import ProtectionEditor
 from ui.editors.sld.sld_editor import SLDEditor
 from ui.editors.study.study_editor import StudyEditor
+from ui.editors.library.library_editor import LibraryEditor
+from ui.editors.library.library_workspace_view import LibraryWorkspaceView
 from ui.workspace.engineering_workspace_tabs import MapWorkspaceView, ReportsWorkspaceView, TopologyWorkspaceView
 
 
@@ -46,6 +48,9 @@ class ControlSurfaceHost(QWidget):
         tool_settings_provider: Any | None = None,
         icon_provider: Any | None = None,
         study_runtime: Any | None = None,
+        equipment_registry: Any | None = None,
+        tool_manager: Any | None = None,
+        project_selection_handler: Any | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -70,6 +75,7 @@ class ControlSurfaceHost(QWidget):
         self._study_runtime = study_runtime
         self._study_reports_view: ReportsWorkspaceView | None = None
         self._study_result_export_handler: Any | None = None
+        self._library_view: LibraryWorkspaceView | None = None
         self._host = EngineeringEditorHost(parent=self)
         self._shelves: dict[str, ToolShelf] = {}
         self._sld_document: Any | None = None
@@ -163,6 +169,21 @@ class ControlSurfaceHost(QWidget):
                 parent=self._host,
             ),
         )
+
+        if equipment_registry is not None or tool_manager is not None:
+            if equipment_registry is None or tool_manager is None:
+                raise ValueError("Libraries workspace requires both EquipmentRegistry and ToolManager.")
+            self._library_view = LibraryWorkspaceView(
+                application=application,
+                equipment_registry=equipment_registry,
+                tool_manager=tool_manager,
+                project_selection_handler=project_selection_handler,
+                parent=self._host,
+            )
+            self._host.register_editor(
+                "library-editor",
+                LibraryEditor(surface=self._library_view, parent=self._host),
+            )
 
         # Secondary historical views remain compatibility-only aliases; they
         # do not define WorkspaceDefinition/EditorDefinition policy.
@@ -378,6 +399,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "libraries": "library-editor",
             "reports": "study-editor",
         }
         canonical_id = aliases.get(surface_id, surface_id)
@@ -392,6 +414,14 @@ class ControlSurfaceHost(QWidget):
             widget = self._host.widget("map")
             if isinstance(widget, MapWorkspaceView):
                 widget.set_document(self._sld_document)
+
+    def bind_library_diagnostics(self, widget: QWidget) -> None:
+        """Bind an independent Messages/Validation projection to Libraries."""
+        editor = self._host.widget("library-editor")
+        bind = getattr(editor, "bind_diagnostics_widget", None) if editor is not None else None
+        if not callable(bind):
+            raise RuntimeError("Libraries editor is not configured.")
+        bind(widget)
 
     def bind_transient_result_provider(self, provider: Any) -> None:
         """Bind Study Cases immutable transient presentation data to Reports."""
@@ -414,6 +444,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "libraries": "library-editor",
         }.get(editor_type, editor_type)
         editor = self._host.widget(editor_id)
         if editor is None:
@@ -435,6 +466,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "libraries": "library-editor",
         }.get(editor_type, editor_type)
         editor = self._host.widget(editor_id)
         if editor is None:
@@ -453,6 +485,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "libraries": "library-editor",
         }.get(editor_type, editor_type)
         editor = self._host.widget(editor_id)
         if editor is None:
@@ -528,6 +561,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "libraries": "library-editor",
         }.get(editor_type, editor_type)
         editor = self._host.widget(editor_id)
         if editor is None:
@@ -561,6 +595,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "libraries": "library-editor",
         }.get(editor_type, editor_type)
         editor = self._host.widget(editor_id)
         if editor is None:
