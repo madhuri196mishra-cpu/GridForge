@@ -22506,3 +22506,14 @@ Target: PR #1696 / ui-rebuild/engineering-workbench-foundation
 
 
 [2026-12-19] SH-06 follow-up — queued Application event activation-generation fence — `ui/projection/application_event_messages.py`, `main.py`: added live ProjectLifecycle.activation_generation provider to the shared Messages/Events projection. Project event messages now require exact active project ID and generation; queued ProjectLoaded events are checked against live lifecycle identity/generation; delayed ProjectClosed events cannot clear messages belonging to a newer active project. StudyProjection's existing project/generation guard was source-reconciled and retained. Remaining: audit all workspace services/projections and non-Study event producers, plus document-specific diagnostics and asynchronous completion fences. Source-only; no tests/imports/compilation/CI/startup/runtime/GUI/numerical checks. Commits: c012a36d15eac447e8e015728e2429c496172e85, f5dc6202416fe5c2ea924818af64c54cfca39001, 238c7bbb03e95c07302ee8e7f3ff99b87f0346cd.
+
+
+### 2026-12-19 — CTL-08 structured Application execution errors at the Ladder UI boundary
+
+- Replaced direct Application command calls in `LadderInteraction.place()` with one UI-boundary command adapter for component placement, removal, movement, and signal connect/disconnect.
+- The adapter translates structured `ApplicationError` failures (including `ExecutionError`) into actionable Control status feedback containing the stable error code and message, clears only the transient preview, and returns a rejection sentinel so failed commands cannot be mistaken for successful commits.
+- Rejected commands preserve the active interaction/source selection for retry. Unexpected programming exceptions are deliberately not swallowed.
+- Added source regression coverage for structured rejection feedback/preview cleanup and successful result preservation in `tests/ui/test_ladder_interaction_errors.py`.
+- Reconciled source commit: `5f19768372ac815257d84b380de67c3db5c3ea3a`; base PR #1696 head: `372850abf8648c5655cd1c0930489bcedd146a5d`; base main: `46c5917915b0abf9a179cbfcffca4ee8cb922022`.
+- Status: **IMPLEMENTED — UNACCEPTED** for the UI error-boundary subtask; overall CTL-08 remains **PARTIAL**. SnapIntent normalization, activation ownership contract, zoom-step caller contract and icon-registration audit remain open.
+- Verification: static source review and fetch-back only. Tests, imports, compilation, CI, runtime and GUI checks were not run.

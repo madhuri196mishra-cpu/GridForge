@@ -112,7 +112,7 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 - [ ] CTL-05 Complete configuration Inspector editors and validation for every capability descriptor.
 - [ ] CTL-06 Complete component connection/disconnection with typed port validation and clear diagnostics.
 - [ ] CTL-07 Complete action binding create/edit/remove with correct distinction between Control ID, component ID and input/output identity.
-- [ ] CTL-08 Complete SnapIntent normalization, Control tool activation ownership, zoom-step caller contract, UI-boundary ExecutionError handling and unresolved icon registration audit.
+- [ ] CTL-08 Complete SnapIntent normalization, Control tool activation ownership, zoom-step caller contract, UI-boundary ExecutionError handling and unresolved icon registration audit. **Status: PARTIAL — structured ApplicationError/ExecutionError handling is implemented at `LadderInteraction.place()` for component placement/removal/move and signal connect/disconnect; failures become status feedback, clear transient preview, preserve retry state and do not swallow unexpected exceptions. Regression source added. Source commit `5f19768372ac815257d84b380de67c3db5c3ea3a`. Remaining: SnapIntent normalization audit, activation ownership contract audit, zoom-step caller contract and icon-registration audit.**
 - [ ] CTL-09 Complete signal mapping authoring from engineering source to exact Control destination, including signal type, phase/basis, unit, quality and timestamp-domain validation.
 
 ### Control execution, feedback and interlocks
@@ -359,3 +359,14 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 - Commissioning evidence additionally binds the exact instrument, measurement binding, channel, ratio, phase/sequence, terminal/Bus attachment and explicit P1/P2 or H1/H2 polarity to the authoritative channel's source, signal type and polarity sign. ANSI 87 and other instrument-dependent paths require commissioned evidence before acceptance/evaluation.
 - CT/PT/CVT binding Inspector now applies matching UI filters for signal family and phase and displays physical ratio/commissioning state; Application remains the final validation authority.
 - PRO-03 source status: IMPLEMENTED—UNACCEPTED. Static contract/service review only; per-function physical wiring/phase/polarity commissioning acceptance remains pending.
+
+
+### 2026-12-19 — CTL-08 structured Application execution errors at the Ladder UI boundary
+
+- Replaced direct Application command calls in `LadderInteraction.place()` with one UI-boundary command adapter for component placement, removal, movement, and signal connect/disconnect.
+- The adapter translates structured `ApplicationError` failures (including `ExecutionError`) into actionable Control status feedback containing the stable error code and message, clears only the transient preview, and returns a rejection sentinel so failed commands cannot be mistaken for successful commits.
+- Rejected commands preserve the active interaction/source selection for retry. Unexpected programming exceptions are deliberately not swallowed.
+- Added source regression coverage for structured rejection feedback/preview cleanup and successful result preservation in `tests/ui/test_ladder_interaction_errors.py`.
+- Reconciled source commit: `5f19768372ac815257d84b380de67c3db5c3ea3a`; base PR #1696 head: `372850abf8648c5655cd1c0930489bcedd146a5d`; base main: `46c5917915b0abf9a179cbfcffca4ee8cb922022`.
+- Status: **IMPLEMENTED — UNACCEPTED** for the UI error-boundary subtask; overall CTL-08 remains **PARTIAL**. SnapIntent normalization, activation ownership contract, zoom-step caller contract and icon-registration audit remain open.
+- Verification: static source review and fetch-back only. Tests, imports, compilation, CI, runtime and GUI checks were not run.

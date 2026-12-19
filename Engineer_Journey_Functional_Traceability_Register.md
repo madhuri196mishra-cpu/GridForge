@@ -2582,3 +2582,16 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - Existing StudyProjection already applies project + activation-generation checks to Study lifecycle events; no duplicate fence was introduced there.
 - Remaining: apply the same scope audit to every other workspace projection/service and ensure all non-Study event producers publish both identity fields. Document-level diagnostics and asynchronous completion fencing remain open.
 - Status: PARTIAL, source/fetch-back only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+
+## Control — UI-boundary structured execution rejection (CTL-08, 2026-12-19)
+
+### 2026-12-19 — CTL-08 structured Application execution errors at the Ladder UI boundary
+
+- Replaced direct Application command calls in `LadderInteraction.place()` with one UI-boundary command adapter for component placement, removal, movement, and signal connect/disconnect.
+- The adapter translates structured `ApplicationError` failures (including `ExecutionError`) into actionable Control status feedback containing the stable error code and message, clears only the transient preview, and returns a rejection sentinel so failed commands cannot be mistaken for successful commits.
+- Rejected commands preserve the active interaction/source selection for retry. Unexpected programming exceptions are deliberately not swallowed.
+- Added source regression coverage for structured rejection feedback/preview cleanup and successful result preservation in `tests/ui/test_ladder_interaction_errors.py`.
+- Reconciled source commit: `5f19768372ac815257d84b380de67c3db5c3ea3a`; base PR #1696 head: `372850abf8648c5655cd1c0930489bcedd146a5d`; base main: `46c5917915b0abf9a179cbfcffca4ee8cb922022`.
+- Status: **IMPLEMENTED — UNACCEPTED** for the UI error-boundary subtask; overall CTL-08 remains **PARTIAL**. SnapIntent normalization, activation ownership contract, zoom-step caller contract and icon-registration audit remain open.
+- Verification: static source review and fetch-back only. Tests, imports, compilation, CI, runtime and GUI checks were not run.
