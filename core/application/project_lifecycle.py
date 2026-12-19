@@ -23,6 +23,7 @@ from .project_presentation import ProjectPresentationCollection
 
 ProjectLoader = Callable[[Path], LoadedProject]
 ProjectSaver = Callable[..., None]
+ProjectDuplicator = Callable[..., ProjectContext]
 
 
 def _snapshot_value(value: Any) -> Any:
@@ -90,6 +91,7 @@ class ProjectLifecycleService:
         context: ProjectContext | None = None,
         loader: ProjectLoader | None = None,
         saver: ProjectSaver | None = None,
+        project_duplicator: ProjectDuplicator | None = None,
         presentation: Any = None,
         presentation_factory: PresentationFactory | None = None,
         serialize_presentation: PresentationSerializer | None = None,
@@ -126,6 +128,7 @@ class ProjectLifecycleService:
         self._context = context
         self._loader = loader
         self._saver = saver
+        self._project_duplicator = project_duplicator
         self._presentation = presentation
         self._presentation_factory = presentation_factory
         self._serialize_presentation = serialize_presentation
@@ -265,6 +268,35 @@ class ProjectLifecycleService:
             raise TypeError("Protection snapshot provider must return ProtectionProjectConfigurationSnapshot.")
         if snapshot.project_id != project_id or snapshot.activation_generation != activation_generation:
             raise ValueError("Protection snapshot project/generation provenance does not match the active project.")
+
+    def configure_project_duplicator(self, duplicator: ProjectDuplicator) -> None:
+        """Configure the persistence-owned whole-project clone/fork boundary."""
+        if not callable(duplicator):
+            raise TypeError("project duplicator must be callable.")
+        self._project_duplicator = duplicator
+
+    def duplicate_project(
+        self,
+        source_path: str | Path,
+        target_path: str | Path,
+        *,
+        mode: str = "clone",
+        name: str | None = None,
+        project_id: str | None = None,
+    ) -> ProjectContext:
+        """Duplicate a saved project package without activating or mutating either project."""
+        if self._project_duplicator is None:
+            raise RuntimeError("Project duplication is not configured.")
+        if mode not in {"clone", "fork"}:
+            raise ValueError("mode must be 'clone' or 'fork'.")
+        result = self._project_duplicator(
+            source_path, target_path, mode=mode, name=name, project_id=project_id
+        )
+        if not isinstance(result, ProjectContext):
+            raise TypeError("Project duplicator must return a ProjectContext.")
+        if result.path is None:
+            raise ValueError("Project duplicator returned a context without a package path.")
+        return result
 
     def configure_persistence(self, *, loader: ProjectLoader, saver: ProjectSaver) -> None:
         if not callable(loader) or not callable(saver):
