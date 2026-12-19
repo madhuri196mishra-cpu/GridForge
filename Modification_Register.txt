@@ -22556,3 +22556,6 @@ Target: PR #1696 / ui-rebuild/engineering-workbench-foundation
 - Reapplied CTL-08 structured `ApplicationError` feedback to the latest LadderInteraction source; authored regression coverage remains unexecuted.
 - Added Explorer and interaction regression source files. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
 - Reconciled source commit: `ab3dab70ba95e829fc245927b9e82b9d8bea350f`. CTL-02 remains **IN PROGRESS** pending shared-host injection and acceptance; CTL-08 remains **PARTIAL**, with the structured-error subtask **IMPLEMENTED — UNACCEPTED**.
+
+
+2026-12-19 | CTL-03 Ladder authoring and navigation (Madhuri fork; contribution pending) | Base: Subhendu workbench commit 11660413bc2a5db5dfc7809523aac4cad2737077; branch madhuri/control-ctl03-ladder-authoring-20261219 | Added InsertLadderRung command/handler/service with transactional prior-order restoration; Control Insert Before toolbar action; transient rung drag destination preview and MoveLadderRung commit; NavigationController wheel/zoom/fit integration and lifecycle disposal; dynamic component-extent canvas geometry; source regressions authored, not run | CTL-03 remains in progress; source review/fetch-back and PR reconciliation pending; no tests/imports/compilation/CI/runtime/GUI/numerical checks |
