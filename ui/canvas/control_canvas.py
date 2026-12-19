@@ -86,6 +86,7 @@ class ControlCanvas(GridScene):
         self._control_read_model = None
         self._preview_item: ControlLogicItem | None = None
         self._connection_preview: QGraphicsLineItem | None = None
+        self._rung_preview_item: QGraphicsLineItem | None = None
 
     @property
     def control_read_model(self):
@@ -99,23 +100,28 @@ class ControlCanvas(GridScene):
         self._control_read_model = read_model
         self._preview_item = None
         self._connection_preview = None
+        self._rung_preview_item = None
 
-        rung_count = len(read_model.rungs)
         max_order = max((int(r.order) for r in read_model.rungs), default=0)
+        max_position = max(
+            (int(position) for rung in read_model.rungs for position in rung.positions.values()),
+            default=-1,
+        )
+        rail_width = LadderGeometryPolicy.rail_width(max_position)
         scene_height = max(320.0, LadderGeometryPolicy.rung_y(max_order) + LadderGeometryPolicy.RUNG_HEIGHT + 60.0)
-        self.set_canvas_rect(QRectF(-110.0, -40.0, 1080.0, scene_height))
+        self.set_canvas_rect(QRectF(-110.0, -40.0, rail_width + 180.0, scene_height))
         if read_model.rungs:
             top_y = LadderGeometryPolicy.rung_line_y(0) - 26.0
             bottom_y = LadderGeometryPolicy.rung_line_y(max_order) + 26.0
             left_rail = QGraphicsLineItem(0.0, top_y, 0.0, bottom_y)
-            right_rail = QGraphicsLineItem(900.0, top_y, 900.0, bottom_y)
+            right_rail = QGraphicsLineItem(rail_width, top_y, rail_width, bottom_y)
             rail_pen = visual_pen("control", VisualState.NORMAL, width=2.5)
             left_rail.setPen(rail_pen); right_rail.setPen(rail_pen)
             left_rail.setZValue(-5.0); right_rail.setZValue(-5.0)
             self.addItem(left_rail); self.addItem(right_rail)
         for rung in read_model.rungs:
             y = LadderGeometryPolicy.rung_line_y(rung.order)
-            rung_item = QGraphicsLineItem(0.0, y, 900.0, y)
+            rung_item = QGraphicsLineItem(0.0, y, rail_width, y)
             rung_item.setPen(visual_pen("control", VisualState.DISCONNECTED, width=1.0))
             self.addItem(rung_item)
             label = _RungLabelItem(f"Rung {rung.order + 1:03d}")
@@ -275,6 +281,18 @@ class ControlCanvas(GridScene):
             LadderGeometryPolicy.rung_y(order),
         )
 
+    def update_rung_move_preview(self, order: int) -> None:
+        """Render a transient destination marker without mutating the read model."""
+        if self._rung_preview_item is None:
+            self._rung_preview_item = QGraphicsLineItem()
+            self._rung_preview_item.setOpacity(0.55)
+            self._rung_preview_item.setPen(visual_pen("control", VisualState.NORMAL, width=3.0))
+            self._rung_preview_item.setZValue(20.0)
+            self.addItem(self._rung_preview_item)
+        y = LadderGeometryPolicy.rung_line_y(int(order))
+        rect = self.sceneRect()
+        self._rung_preview_item.setLine(0.0, y, rect.right() - 70.0, y)
+
     def show_connection_preview(self, start: tuple[float, float], end: tuple[float, float]) -> None:
         if self._connection_preview is None:
             self._connection_preview = QGraphicsLineItem()
@@ -283,11 +301,12 @@ class ControlCanvas(GridScene):
         self._connection_preview.setLine(start[0], start[1], end[0], end[1])
 
     def clear_transient_preview(self) -> None:
-        for item in (self._preview_item, self._connection_preview):
+        for item in (self._preview_item, self._connection_preview, self._rung_preview_item):
             if item is not None:
                 self.removeItem(item)
         self._preview_item = None
         self._connection_preview = None
+        self._rung_preview_item = None
 
     def connection_identity_exists(self, identity: tuple[str, str, str, str]) -> bool:
         model = self._control_read_model
