@@ -39,6 +39,7 @@ class LibraryWorkspaceView(QWidget):
         application: Any,
         equipment_registry: Any,
         tool_manager: Any,
+        project_selection_handler: Any | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -51,6 +52,10 @@ class LibraryWorkspaceView(QWidget):
         self._application = application
         self._equipment_registry = equipment_registry
         self._tool_manager = tool_manager
+        if project_selection_handler is not None and not callable(project_selection_handler):
+            raise TypeError("project_selection_handler must be callable or None.")
+        self._project_selection_handler = project_selection_handler
+        self._refreshing_project_inventory = False
         self._event_bus = getattr(application, "event_bus", None)
         self._event_types = (ProjectLoaded, ProjectClosed, ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged, NetworkCommitted)
         self._event_callback = self._on_application_event
@@ -271,6 +276,7 @@ class LibraryWorkspaceView(QWidget):
         selected = self._selected_project_object_id
         network = self._application.read_network()
         elements = tuple(getattr(network, "elements", ()) or ())
+        self._refreshing_project_inventory = True
         self._project_table.setRowCount(0)
         selected_row = -1
         for element in elements:
@@ -295,11 +301,14 @@ class LibraryWorkspaceView(QWidget):
             if object_id == selected:
                 selected_row = row
         if selected_row >= 0:
+            self._project_table.blockSignals(True)
             self._project_table.selectRow(selected_row)
+            self._project_table.blockSignals(False)
         else:
             self._selected_project_object_id = None
             self._project_details.clear()
         self._project_table.resizeColumnsToContents()
+        self._refreshing_project_inventory = False
 
     def _show_project_details(self) -> None:
         row = self._project_table.currentRow()
@@ -318,9 +327,11 @@ class LibraryWorkspaceView(QWidget):
         self._project_details.addItem(f"Stable project object identity: {object_id}")
         self._project_details.addItem(f"Equipment type: {self._project_table.item(row, 1).text()}")
         self._project_details.addItem(
-            "Open the canonical Properties Inspector to edit this project instance; "
-            "this library view does not mutate Core or bypass Application."
+            "Select this project object to open its canonical SLD Properties Inspector; "
+            "edits continue through Application commands."
         )
+        if not self._refreshing_project_inventory and self._project_selection_handler is not None:
+            self._project_selection_handler(object_id)
 
     def activate_selected_equipment(self) -> None:
         self._activate_type(self._selected_definition_type)
