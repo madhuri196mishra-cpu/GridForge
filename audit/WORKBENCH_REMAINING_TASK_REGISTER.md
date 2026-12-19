@@ -167,7 +167,7 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 - [ ] LIB-01 Complete equipment/model libraries and searchable catalog navigation.
 - [ ] LIB-02 Complete library editors, validation, versioning and project-scoped model references.
 - [ ] LIB-03 Complete line/cable electrical data editors and manufacturer/nameplate data lifecycle. **PARTIAL — SOURCE:** project-scoped Line/Cable engineering editor now routes updates through canonical Application commands and schema validation; manufacturer/nameplate/test provenance, versioning, optional-field clearing and lifecycle acceptance remain open.
-- [ ] LIB-04 Complete transformer, generator, motor, instrument and protection model editors with explicit units and commissioning state.
+- [ ] LIB-04 Complete transformer, generator, motor, instrument and protection model editors with explicit units and commissioning state. **PARTIAL —** approved V2 CT/PT/CVT unit policy and legacy-evidence preservation are implemented; Application channel read models expose qualification; Control mapping and Protection Study evidence consumers fail closed for missing/unqualified commissioning. Unified Reports evidence disposition, remaining model-family breadth, migration/round-trip and interactive acceptance remain open.
 - [ ] REP-01 Complete unified Reports workspace and report catalog.
 - [ ] REP-02 Complete report generation for SLD, Control, Protection and Studies.
 - [ ] REP-03 Complete comparison, diagnostics, provenance and revision/evidence traceability in reports.
@@ -913,3 +913,11 @@ PR #1927 is closed with `merged=false`; its Line/Cable source was selectively in
 - `StudyProjection` now captures active project ID/activation generation for multi-read refreshes, stages Study Case and result projections locally, and publishes caches only after the same activation is re-confirmed. A switch during network/case/result reads discards the staged refresh.
 - `ProjectLoaded` notifications are accepted only when their event provenance matches the active activation. A delayed `ProjectClosed` notification is ignored when a replacement project is already active, preventing it from clearing the new project's Study Cases.
 - SH-06 remains PARTIAL: shared Study Results tab refresh and remaining plugin consumers still require audit, followed by project-transition GUI acceptance. Source fetch-back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
+
+
+### LIB-04 — cross-workspace commissioning qualification propagation (2026-12-19)
+- Reconciled onto current #1696 head `66eb5df46593573f19f4967428de45968d28e81e`; retained the latest upstream Study projection, Protection UI and register changes. No overlapping upstream source changes were found in this sync.
+- Application `MeasurementChannelReadService` projects instrument source family, commissioning qualification status and diagnostics. The Application derives this from active Protection binding evidence and validates binding/instrument/channel/secondary-unit identity; non-CT/PT/CVT channels are explicitly `NOT_REQUIRED`.
+- Control mapping configuration validation rejects CT/PT/CVT MeasurementChannels unless qualification is `QUALIFIED`. Runtime `ControlSignalMapping.resolve` repeats the check and fails closed with source-specific diagnostics, covering static and Dynamic Control consumers through the shared resolver.
+- Protection association validation reports missing commissioning evidence as well as legacy-unqualified or inconsistent records. Protection Study evaluation uses this Application validation boundary; StudyReadService marks Protection results whose engineering status is not `evaluated` as ineligible evidence.
+- Status: **PARTIAL — SOURCE ONLY**. Unified Reports evidence disposition for live and archived results, remaining transformer/generator/motor model-family breadth, full persistence migration review and interactive acceptance remain open. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
