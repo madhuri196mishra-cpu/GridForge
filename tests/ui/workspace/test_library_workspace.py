@@ -88,10 +88,12 @@ def test_library_workspace_is_a_canonical_default_workspace():
 def test_library_workspace_uses_registry_identity_and_tool_manager(qapp):
     registry = _Registry()
     tool_manager = _ToolManager()
+    selected_project_objects: list[str] = []
     view = LibraryWorkspaceView(
         application=_Application(),
         equipment_registry=registry,
         tool_manager=tool_manager,
+        project_selection_handler=selected_project_objects.append,
     )
 
     assert view._equipment_table.rowCount() == 2
@@ -106,4 +108,5 @@ def test_library_workspace_uses_registry_identity_and_tool_manager(qapp):
     view._project_table.setCurrentCell(0, 0)
     view._show_project_details()
     assert view._project_details.count() >= 2
-    assert "GEN-001" in view._project_details.item(0).text()
+    assert "GEN-001" in view._project_details.item(2).text()
+    assert selected_project_objects[-1] == "GEN-001"
