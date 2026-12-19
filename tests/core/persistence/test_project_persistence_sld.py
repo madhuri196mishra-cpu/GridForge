@@ -3,6 +3,10 @@
 import pytest
 
 from core.application.project import ProjectContext
+from core.application.study import StudyCaseDefinition
+from core.application.revision import ProjectRevision
+from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
+from uuid import uuid4
 from core.application.protection_runtime_state import ProtectionRuntimeIdentity, ProtectionRuntimeStateSnapshot
 from core.analysis.dynamic_model_association import DynamicMachineModelAssociation
 from core.solver.dynamics.machine_models import ClassicalMachineParameters
@@ -856,3 +860,66 @@ def test_project_duplication_resets_source_bound_runtime_provenance(tmp_path, mo
     assert source_after.protection_runtime_state == (runtime_state.to_dict(),)
     assert source_after.dynamic_models[0].project_id == source_context.project_id
     assert source_after.dynamic_models[0].activation_generation == 9
+
+
+@pytest.mark.parametrize("mode", ("clone", "fork"))
+def test_project_duplication_rebinds_study_and_presentation_scope_without_losing_authored_identity(
+    tmp_path,
+    mode,
+):
+    service = ProjectPersistenceService()
+    source_path = tmp_path / "source.gridforge"
+    duplicate_path = tmp_path / f"{mode}.gridforge"
+    source_context = ProjectContext("PROJECT-001", "Source", None)
+    study_id = uuid4()
+    source_revision = ProjectRevision(
+        model_revision=3,
+        topology_revision=2,
+        presentation_revision=4,
+        persisted_revision=1,
+    )
+    study_configuration = PowerFlowStudyConfiguration.from_mapping(
+        {"BUS-001": "SLACK", "BUS-002": "PQ"},
+        base_mva=100.0,
+    )
+    study_case = StudyCaseDefinition(
+        study_id=study_id,
+        project_id=source_context.project_id,
+        activation_generation=7,
+        source_revision=source_revision,
+        study_type="power_flow",
+        configuration={"configuration": study_configuration},
+        display_name="Project identity audit",
+        case_revision=3,
+    )
+
+    service.save(
+        source_context,
+        _network(),
+        _sld().to_dict(),
+        source_path,
+        study_cases=(study_case,),
+    )
+    duplicate_context = service.duplicate_project(
+        source_path,
+        duplicate_path,
+        mode=mode,
+    )
+    duplicated = service.load(duplicate_path)
+    source_after = service.load(source_path)
+
+    assert duplicated.context.project_id == duplicate_context.project_id
+    assert len(duplicated.study_cases) == 1
+    duplicated_case = duplicated.study_cases[0]
+    assert duplicated_case.study_id == study_id
+    assert duplicated_case.project_id == duplicate_context.project_id
+    assert duplicated_case.activation_generation == 1
+    assert duplicated_case.source_revision == source_revision
+    assert duplicated_case.case_revision == study_case.case_revision
+    assert duplicated.presentation_collection["active_document_id"] == "SLD-001"
+    duplicated_document = duplicated.presentation_collection["documents"][0]
+    assert duplicated_document["document_id"] == "SLD-001"
+    assert duplicated_document["project_id"] == duplicate_context.project_id
+    assert source_after.context.project_id == source_context.project_id
+    assert source_after.study_cases[0].project_id == source_context.project_id
+    assert source_after.presentation_collection["documents"][0]["project_id"] == source_context.project_id
