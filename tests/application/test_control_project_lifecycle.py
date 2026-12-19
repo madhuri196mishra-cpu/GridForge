@@ -87,3 +87,23 @@ def test_project_replacement_and_close_rebind_then_deactivate_control_runtime():
             application.execute_control_cycle(simulation_time=0.01)
     finally:
         application.shutdown()
+
+
+def test_application_project_duplication_uses_persistence_without_activating_the_copy(tmp_path):
+    application = create_application()
+    try:
+        source = tmp_path / "source.gridforge"
+        target = tmp_path / "clone.gridforge"
+        active_project_id = application.project_lifecycle.context.project_id
+        active_generation = application.project_lifecycle.activation_generation
+        application.save_project_as(str(source))
+
+        duplicated = application.duplicate_project(str(source), str(target), mode="clone")
+
+        assert duplicated.project_id != active_project_id
+        assert duplicated.path == target
+        assert target.is_dir()
+        assert application.project_lifecycle.context.project_id == active_project_id
+        assert application.project_lifecycle.activation_generation == active_generation
+    finally:
+        application.shutdown()
