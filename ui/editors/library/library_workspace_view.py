@@ -108,6 +108,7 @@ class LibraryWorkspaceView(QWidget):
         self._model_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._model_details = QListWidget(self)
         self._model_activate = QPushButton("Create from Selected Model", self)
+        self._model_inspect_instances = QPushButton("Inspect Existing Project Instances", self)
         model_split = QSplitter(Qt.Orientation.Horizontal, self)
         model_split.addWidget(self._model_table)
         model_split.addWidget(self._model_details)
@@ -117,6 +118,7 @@ class LibraryWorkspaceView(QWidget):
         model_layout = QVBoxLayout(model_page)
         model_layout.addWidget(model_split)
         model_layout.addWidget(self._model_activate)
+        model_layout.addWidget(self._model_inspect_instances)
         self._tabs.addTab(model_page, "Model Library")
 
         # Solver providers are executable plugin implementations, not authored
@@ -145,6 +147,9 @@ class LibraryWorkspaceView(QWidget):
         provider_layout.addWidget(provider_split)
         self._tabs.addTab(provider_page, "Simulation Providers")
 
+        self._project_type_filter: str | None = None
+        self._project_filter_label = QLabel("Showing all project equipment.", self)
+        self._project_show_all = QPushButton("Show All Project Equipment", self)
         self._project_table = QTableWidget(0, 4, self)
         self._project_table.setHorizontalHeaderLabels(
             ("Project Object ID", "Equipment Type", "Status", "Attribute Count")
@@ -165,6 +170,8 @@ class LibraryWorkspaceView(QWidget):
             "canonical Properties Inspector.",
             project_page,
         ))
+        project_layout.addWidget(self._project_filter_label)
+        project_layout.addWidget(self._project_show_all)
         project_layout.addWidget(project_split)
         self._branch_editor = QWidget(project_page)
         self._branch_editor_form = QFormLayout(self._branch_editor)
@@ -206,6 +213,8 @@ class LibraryWorkspaceView(QWidget):
         self._project_table.itemSelectionChanged.connect(self._show_project_details)
         self._equipment_activate.clicked.connect(self.activate_selected_equipment)
         self._model_activate.clicked.connect(self.activate_selected_model)
+        self._model_inspect_instances.clicked.connect(self.inspect_selected_model_instances)
+        self._project_show_all.clicked.connect(self.clear_project_type_filter)
         if self._event_bus is not None:
             subscribe = getattr(self._event_bus, "subscribe", None)
             if callable(subscribe):
@@ -438,6 +447,39 @@ class LibraryWorkspaceView(QWidget):
             "Editing boundary: this is a shared type/model definition. "
             "Project-specific values are edited on the selected project instance."
         )
+        family_routes = {
+            "transformer": (
+                "Winding, vector-group, zero-sequence test and multiport configuration "
+                "are edited by the existing TransformerConfigurationEditor in the SLD Properties Inspector."
+            ),
+            "generator": (
+                "Generator engineering values use the typed SLD Properties Inspector. "
+                "Dynamic model families remain independently plugin-owned."
+            ),
+            "motor": (
+                "Motor engineering values use the typed SLD Properties Inspector. "
+                "Dynamic model families remain independently plugin-owned."
+            ),
+            "current_transformer": (
+                "CT transient/excitation and secondary-channel editors are in the SLD Inspector; "
+                "commissioning and relay-input binding are in Protection → Measurement Bindings."
+            ),
+            "potential_transformer": (
+                "PT secondary-circuit editing is in the SLD Inspector; commissioning and "
+                "relay-input binding are in Protection → Measurement Bindings."
+            ),
+            "cvt": (
+                "CVT secondary-circuit editing is in the SLD Inspector; commissioning and "
+                "relay-input binding are in Protection → Measurement Bindings."
+            ),
+            "relay": (
+                "Relay functions, settings and measurement bindings are owned by the Protection workspace; "
+                "the shared catalogue exposes only the relay creation contract."
+            ),
+        }
+        route = family_routes.get(equipment_type)
+        if route:
+            self._model_details.addItem(f"Model editor route: {route}")
 
     def _current_project_scope(self) -> tuple[str | None, int | None]:
         lifecycle = getattr(self._application, "project_lifecycle", None)
@@ -470,6 +512,9 @@ class LibraryWorkspaceView(QWidget):
             element_type = str(getattr(element, "element_type", ""))
             attributes = getattr(element, "attributes", {}) or {}
             searchable = f"{object_id} {element_type} {attributes}".casefold()
+            normalized_type = element_type.strip().casefold().replace(" ", "_").replace("-", "_")
+            if self._project_type_filter and normalized_type != self._project_type_filter:
+                continue
             if self._search.text().strip().casefold() not in searchable:
                 continue
             row = self._project_table.rowCount()
@@ -669,6 +714,47 @@ class LibraryWorkspaceView(QWidget):
             self.refresh()
         except (ApplicationError, KeyError, RuntimeError, TypeError, ValueError) as exc:
             self._branch_editor_status.setText(f"Engineering data update rejected: {exc}")
+
+    def inspect_selected_model_instances(self) -> None:
+        """Route a catalogue model to its project-scoped instances and canonical Inspector."""
+        equipment_type = self._selected_model_type
+        if not isinstance(equipment_type, str) or not equipment_type.strip():
+            self._status.setText("Select a model definition before inspecting project instances.")
+            return
+        self._project_type_filter = equipment_type.strip().casefold()
+        self._selected_project_object_id = None
+        self._project_details.clear()
+        self._branch_editor_target = None
+        self._branch_editor.setVisible(False)
+        definition = self._equipment_registry.require(equipment_type)
+        self._project_filter_label.setText(
+            f"Showing project instances of {definition.display_name} ({equipment_type}). "
+            "Select a row to open its canonical Properties Inspector."
+        )
+        self._tabs.setCurrentIndex(3)
+        self._refresh_project_inventory()
+        if self._project_table.rowCount() == 0:
+            self._project_details.addItem(
+                f"No {definition.display_name} instances are present in the active project."
+            )
+            self._status.setText(
+                f"No project instances of {definition.display_name} were found; the shared model definition remains read-only."
+            )
+        else:
+            self._status.setText(
+                f"Found {self._project_table.rowCount()} {definition.display_name} project instance(s). "
+                "Select one to edit through the canonical Properties Inspector."
+            )
+
+    def clear_project_type_filter(self) -> None:
+        """Return the project inventory to its unfiltered read-model projection."""
+        self._project_type_filter = None
+        self._selected_project_object_id = None
+        self._project_details.clear()
+        self._branch_editor_target = None
+        self._branch_editor.setVisible(False)
+        self._project_filter_label.setText("Showing all project equipment.")
+        self._refresh_project_inventory()
 
     def activate_selected_equipment(self) -> None:
         self._activate_type(self._selected_definition_type)
