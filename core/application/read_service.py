@@ -1259,6 +1259,13 @@ class StudyReadService:
             current_case_revision=current_case_revision,
             current_case_fingerprint=current_case_fingerprint,
         )
+        if str(result.study_type).strip().casefold() == "protection":
+            protection_status = getattr(result.value, "status", None)
+            if protection_status != "evaluated":
+                evidence_eligible = False
+                eligibility_reasons = tuple(eligibility_reasons) + (
+                    "PROTECTION_STUDY_ENGINEERING_EVIDENCE_INCOMPLETE",
+                )
         return StudyResultReadModel(
             study_id=result.study_id,
             project_id=result.project_id,
@@ -3247,10 +3254,18 @@ class StudyReadService:
 class MeasurementChannelReadService:
     """Detached read boundary over the Application-owned channel lifecycle service."""
 
-    def __init__(self, measurement_service: Any) -> None:
+    def __init__(
+        self,
+        measurement_service: Any,
+        *,
+        commissioning_qualification_provider: Callable[[Any], tuple[str, tuple[str, ...]]] | None = None,
+    ) -> None:
         if measurement_service is None or not callable(getattr(measurement_service, "get", None)):
             raise TypeError("measurement_service must provide get(channel_id).")
+        if commissioning_qualification_provider is not None and not callable(commissioning_qualification_provider):
+            raise TypeError("commissioning_qualification_provider must be callable or None.")
         self._measurement_service = measurement_service
+        self._commissioning_qualification_provider = commissioning_qualification_provider
 
     def channel(self, channel_id: str) -> MeasurementChannelReadModel:
         normalized = str(channel_id).strip()
@@ -3260,6 +3275,26 @@ class MeasurementChannelReadService:
         if channel is None:
             raise KeyError(f"MeasurementChannel '{normalized}' is not available.")
         validity = channel.validity()
+        source_reference = getattr(channel, "source_terminal", None)
+        equipment_type = getattr(source_reference, "equipment_type", None)
+        equipment_type = getattr(equipment_type, "value", equipment_type)
+        source_equipment_type = str(equipment_type).strip().casefold() if equipment_type is not None else None
+        instrument_types = {
+            "ct", "current_transformer", "current_transformers",
+            "pt", "potential_transformer", "potential_transformers",
+            "cvt", "capacitive_voltage_transformer", "capacitive_voltage_transformers",
+        }
+        if source_equipment_type in instrument_types:
+            if self._commissioning_qualification_provider is None:
+                commissioning_status = "NOT COMMISSIONED"
+                commissioning_diagnostics = (
+                    "No Application commissioning-qualification provider is configured for this instrument-backed channel.",
+                )
+            else:
+                commissioning_status, commissioning_diagnostics = self._commissioning_qualification_provider(channel)
+        else:
+            commissioning_status = "NOT_REQUIRED"
+            commissioning_diagnostics = ()
         return MeasurementChannelReadModel(
             channel_id=str(channel.id),
             value=channel.engineering_value,
@@ -3274,6 +3309,9 @@ class MeasurementChannelReadService:
             stale_after=channel.stale_after,
             producer_id=getattr(channel, "producer_id", None),
             validity=validity.value,
+            source_equipment_type=source_equipment_type,
+            commissioning_status=commissioning_status,
+            commissioning_diagnostics=tuple(commissioning_diagnostics),
         )
 
     def configuration(self, channel_id: str) -> MeasurementChannelConfigurationReadModel:
