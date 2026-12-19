@@ -1427,6 +1427,7 @@ def _build_application_impl(
         "protection": (PROTECTION_WORKSPACE_ID, "protection"),
         "studies": (STUDY_WORKSPACE_ID, "study"),
         "libraries": (LIBRARY_WORKSPACE_ID, "libraries"),
+        "reports": (STUDY_WORKSPACE_ID, "study"),
     }
 
     def _navigate_from_application_chrome(workspace_id: str) -> None:
