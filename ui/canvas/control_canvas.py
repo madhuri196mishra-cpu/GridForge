@@ -291,7 +291,7 @@ class ControlCanvas(GridScene):
             self.addItem(self._rung_preview_item)
         y = LadderGeometryPolicy.rung_line_y(int(order))
         rect = self.sceneRect()
-        self._rung_preview_item.setLine(0.0, y, rect.right() - 20.0, y)
+        self._rung_preview_item.setLine(0.0, y, rect.right() - 70.0, y)
 
     def show_connection_preview(self, start: tuple[float, float], end: tuple[float, float]) -> None:
         if self._connection_preview is None:
