@@ -6,6 +6,7 @@ shared catalogue definitions in place.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from ui.core.qt import (
@@ -297,6 +298,7 @@ class LibraryWorkspaceView(QWidget):
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, object_id)
                     item.setData(Qt.ItemDataRole.UserRole + 1, self._project_scope)
+                    item.setData(Qt.ItemDataRole.UserRole + 2, dict(attributes) if isinstance(attributes, Mapping) else {})
                 self._project_table.setItem(row, column, item)
             if object_id == selected:
                 selected_row = row
@@ -326,6 +328,10 @@ class LibraryWorkspaceView(QWidget):
         self._project_details.addItem(f"Activation generation: {self._project_scope[1] if self._project_scope[1] is not None else 'unbound'}")
         self._project_details.addItem(f"Stable project object identity: {object_id}")
         self._project_details.addItem(f"Equipment type: {self._project_table.item(row, 1).text()}")
+        attributes = item.data(Qt.ItemDataRole.UserRole + 2) or {}
+        if isinstance(attributes, Mapping):
+            for key, value in sorted(attributes.items(), key=lambda pair: str(pair[0]).casefold())[:40]:
+                self._project_details.addItem(f"{key}: {value!r}")
         self._project_details.addItem(
             "Select this project object to open its canonical SLD Properties Inspector; "
             "edits continue through Application commands."
