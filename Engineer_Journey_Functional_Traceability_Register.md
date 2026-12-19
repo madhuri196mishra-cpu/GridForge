@@ -3128,3 +3128,12 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - Protection canvas, Explorer and Inspector refreshes now capture the active project identity and activation generation before reading Application relay/configuration models and revalidate before rendering.
 - A project activation transition during those reads prevents stale scene, inventory or Inspector details from being applied to the replacement project.
 - Source-only correction; remaining Protection subpanels/plugin consumers and interactive lifecycle acceptance remain open. No tests or runtime checks were run.
+
+
+### LIB-04 — commissioning qualification across Control and Studies (2026-12-19; reconciled to #1696 head 9cc545b702dd77c4a9a9e7e25b3210a2b5ed26d5)
+
+- Application MeasurementChannelReadService returns detached instrument source family, commissioning qualification status and qualification diagnostics alongside the existing sample/freshness contract. It resolves evidence from active Application-owned Protection bindings; CT/PT/CVT without an exact qualified schema-v2 record are not qualified. Non-instrument channels are marked NOT_REQUIRED.
+- Control authoring/mapping validation rejects an instrument-backed CT/PT/CVT channel unless its commissioning status is QUALIFIED. The shared runtime ControlSignalMapping resolver independently rejects NOT COMMISSIONED, LEGACY-UNQUALIFIED and INVALID channels with diagnostics; static and Dynamic Control use the same resolution boundary.
+- ProtectionConfigurationService.validate_measurement_binding_associations reports missing commissioning evidence; schema-v1 records remain legacy-unqualified and schema-v2 records must match authoritative instrument, binding, channel, phase, terminal, polarity and canonical secondary unit contract. Protection Study evaluation uses this Application validation boundary.
+- StudyReadService marks a Protection Study result as ineligible engineering evidence unless the underlying ProtectionStudyResult status is evaluated. Blocked/partial Protection outcomes therefore cannot be presented as eligible evidence through the live Study result read model.
+- Journey status: **PARTIAL — SOURCE ONLY**. Unified Reports live/archive evidence disposition, generic study source-channel lineage where relevant, persistence/migration round-trip and interactive acceptance remain open. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
