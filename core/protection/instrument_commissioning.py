@@ -152,6 +152,11 @@ class ProtectionInstrumentCommissioning:
         expected_signal = "CURRENT" if self.instrument_type == "CT" else "VOLTAGE"
         if str(signal_type).upper() != expected_signal:
             errors.append(f"commissioned {self.instrument_type} channel must expose {expected_signal}.")
+        if getattr(channel, "unit", None) != self.secondary_unit:
+            errors.append(
+                f"commissioned {self.instrument_type} MeasurementChannel unit must match canonical secondary unit "
+                f"{self.secondary_unit!r}."
+            )
         expected_polarity = 1.0 if self.polarity_convention in {"P1_TO_P2", "H1_TO_H2"} else -1.0
         if getattr(channel, "polarity", None) != expected_polarity:
             errors.append("MeasurementChannel polarity does not match the commissioned primary/secondary direction.")
