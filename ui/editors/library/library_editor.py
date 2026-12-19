@@ -111,6 +111,12 @@ class LibraryEditor(QWidget):
         if callable(refresh):
             refresh(context)
 
+    def bind_diagnostics_widget(self, widget: QWidget) -> None:
+        """Mount an independent Messages projection in this editor's Diagnostics Region."""
+        if not isinstance(widget, QWidget):
+            raise TypeError("diagnostics widget must be a QWidget.")
+        self._region_widgets["diagnostics"].set_widget(widget)
+
     def deactivate_workspace(self) -> None:
         self._editor_context = None
 
