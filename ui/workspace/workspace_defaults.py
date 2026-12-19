@@ -19,6 +19,7 @@ SLD_WORKSPACE_ID = "sld"
 CONTROL_WORKSPACE_ID = "control"
 PROTECTION_WORKSPACE_ID = "protection"
 STUDY_WORKSPACE_ID = "study"
+LIBRARY_WORKSPACE_ID = "libraries"
 
 # These IDs identify existing presentation widgets only. They are not workspace
 # placement records and are intentionally outside WorkspaceDefinition.
@@ -66,6 +67,16 @@ STUDY_EDITOR_DEFINITION = EditorDefinition(
     "study-editor", STUDY_EDITOR, "Study Editor",
     EDITOR_REGIONS + (RegionDefinition("timeline", "timeline"),),
 )
+LIBRARY_EDITOR_DEFINITION = EditorDefinition(
+    "library-editor", "library", "Libraries Editor",
+    (
+        RegionDefinition(HEADER_REGION, HEADER_REGION, minimum_size=34, preferred_size=38),
+        RegionDefinition("explorer", "explorer", visible=True, minimum_size=160, preferred_size=220),
+        RegionDefinition(CANVAS_REGION, CANVAS_REGION, minimum_size=180),
+        RegionDefinition(DIAGNOSTICS_REGION, DIAGNOSTICS_REGION, visible=True, minimum_size=90, preferred_size=120),
+        RegionDefinition(STATUS_REGION, STATUS_REGION, minimum_size=24, preferred_size=28),
+    ),
+)
 
 def _workspace(workspace_id: str, title: str, editor: EditorDefinition, central_surface: str) -> WorkspaceDefinition:
     return WorkspaceDefinition(
@@ -88,8 +99,16 @@ STUDY_WORKSPACE = WorkspaceDefinition(
     ),
     metadata={"kind": "study", "central_surface": "reports"},
 )
+LIBRARY_WORKSPACE = WorkspaceDefinition(
+    workspace_id=LIBRARY_WORKSPACE_ID,
+    title="Libraries Workspace",
+    areas=(
+        AreaDefinition("main-libraries", LIBRARY_EDITOR_DEFINITION, metadata={"role": "main"}),
+    ),
+    metadata={"kind": "libraries", "central_surface": "libraries"},
+)
 
-DEFAULT_WORKSPACES = (SLD_WORKSPACE, CONTROL_WORKSPACE, PROTECTION_WORKSPACE, STUDY_WORKSPACE)
+DEFAULT_WORKSPACES = (SLD_WORKSPACE, CONTROL_WORKSPACE, PROTECTION_WORKSPACE, STUDY_WORKSPACE, LIBRARY_WORKSPACE)
 
 def default_workspaces() -> tuple[WorkspaceDefinition, ...]:
     return DEFAULT_WORKSPACES
@@ -118,11 +137,11 @@ def validate_default_workspace() -> None:
 validate_default_workspace()
 
 __all__ = [
-    "SLD_WORKSPACE_ID", "CONTROL_WORKSPACE_ID", "PROTECTION_WORKSPACE_ID", "STUDY_WORKSPACE_ID",
+    "SLD_WORKSPACE_ID", "CONTROL_WORKSPACE_ID", "PROTECTION_WORKSPACE_ID", "STUDY_WORKSPACE_ID", "LIBRARY_WORKSPACE_ID",
     "PROJECT_PANEL_ID", "EQUIPMENT_PANEL_ID", "PROPERTIES_PANEL_ID", "ELEMENT_LIST_PANEL_ID",
     "MESSAGES_PANEL_ID", "STUDY_CASES_PANEL_ID", "CANONICAL_PANEL_IDS",
-    "SLD_WORKSPACE", "CONTROL_WORKSPACE", "PROTECTION_WORKSPACE", "STUDY_WORKSPACE",
+    "SLD_WORKSPACE", "CONTROL_WORKSPACE", "PROTECTION_WORKSPACE", "STUDY_WORKSPACE", "LIBRARY_WORKSPACE",
     "DEFAULT_WORKSPACES", "SLD_EDITOR_REGIONS", "SLD_EDITOR_DEFINITION", "CONTROL_EDITOR_DEFINITION",
-    "PROTECTION_EDITOR_DEFINITION", "STUDY_EDITOR_DEFINITION", "default_workspaces",
+    "PROTECTION_EDITOR_DEFINITION", "STUDY_EDITOR_DEFINITION", "LIBRARY_EDITOR_DEFINITION", "default_workspaces",
     "default_workspace_ids", "get_default_workspace", "get_initial_workspace", "validate_default_workspace",
 ]
