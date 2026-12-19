@@ -143,9 +143,11 @@ class LadderInteraction:
         self._select_rung(None)
         self._select_component(None)
 
-    def begin_rung_reorder(self, y: float) -> bool:
+    def begin_rung_reorder(self, x: float, y: float) -> bool:
         """Begin a presentation-only drag for the already selected rung."""
-        if self._active is not None or self._canvas.component_at(0.0, y) is not None:
+        if self._active is not None:
+            return False
+        if self._canvas.component_at(x, y) is not None or self._canvas.connection_at(x, y) is not None:
             return False
         if self._canvas.rung_at(y) is None:
             return False
