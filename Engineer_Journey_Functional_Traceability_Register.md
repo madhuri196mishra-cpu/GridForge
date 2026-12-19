@@ -2869,3 +2869,10 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - Added an explicit Control Inspector action-binding removal operation using the immutable Application `RemoveControlActionBinding` command. The selected binding is re-resolved against the current Control read model and current selected component immediately before dispatch; stale or cross-component identities refresh the projection and fail closed.
 - Removal is blocked while any project engineering signal mapping references the action decision identity. The Inspector reports the dependent mapping count and requires those mappings to be removed first, avoiding dangling mapping destinations; no cascading deletion is performed. Successful removal refreshes action, signal-mapping and interlock projections.
 - Application command validation remains authoritative. Source-only implementation and register reconciliation; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+
+### CTL-07 — action binding and signal mapping identity journeys (2026-12-19)
+- Added Inspector-handler source regressions for stale Control component/output, replaced equipment target, equipment/action mismatch, stale interlock, and successful dispatch of the current immutable `AddControlActionBinding` payload.
+- Added signal-mapping stale-projection regressions for changed Control input type, removed action binding, and MeasurementChannel signal type/phase/unit drift. All stale cases assert no Application command is dispatched.
+- The existing UI handlers retain the current-read-model checks; this contribution makes those engineer-facing rejection paths explicit without introducing a second identity authority.
+- Evidence is authored and fetched from source only; no tests or GUI interaction were executed. CTL-07 remains IN PROGRESS / UNACCEPTED pending authorized verification.
