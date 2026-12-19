@@ -336,6 +336,13 @@ class LibraryWorkspaceView(QWidget):
                 unsubscribe(event_type, callback)
         self._subscriptions.clear()
 
+    def activate_tab(self, tab_id: str) -> None:
+        """Select one stable library navigation destination."""
+        indices = {"equipment": 0, "models": 1, "project": 2}
+        if tab_id not in indices:
+            raise KeyError(f"Unknown library destination: {tab_id!r}")
+        self._tabs.setCurrentIndex(indices[tab_id])
+
     def set_editor_context(self, context: object | None) -> None:
         """Refresh project-scoped inventory when the workspace context changes."""
         self.refresh()
