@@ -2925,3 +2925,12 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - The disconnect gesture compares the selected UUID pair captured from the canvas projection with the current Application read model before constructing the command. A stale selection is rejected rather than disconnecting a newly recreated connection that happens to reuse endpoint names.
 - Added tests/ui/test_control_connection_incarnation_selection.py for graphics-item identity, selection-manager identity, and stale-selection rejection. Tests are authored only; not run.
 - Atomic independent-project-fork UUID remapping remains open. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+
+### CTL-09 — MeasurementChannel-to-Control signal mapping contract (2026-12-19)
+
+- Added Application-level resolver regression source covering exact MeasurementChannel ID resolution, source provenance preservation, and the absence of direct Core element reads for MeasurementChannel-backed inputs.
+- Added fail-closed cases for signal-family mismatch, phase/basis mismatch, unit mismatch (no implicit conversion), unavailable and invalid/unknown quality, timestamp-domain mismatch/missing domain, future and stale samples, missing/invalid publication sequence, missing/invalid freshness ceiling, non-finite engineering values and Boolean-as-analog leakage.
+- The existing canonical `ControlSignalMapping.resolve()` owns this policy and uses the Application MeasurementChannel read service; ControlInspector remains an authoring/read-model client and Application commands remain the mutation boundary.
+- No production code change was made because static inspection found the corresponding resolver gates already present. New regressions are authored and fetched back, not executed. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
+- Status: IMPLEMENTED — UNACCEPTED; authorized execution and full Control signal-mapping engineer journey remain outstanding.
