@@ -22778,3 +22778,10 @@ Verification boundary: source/patch/branch comparison and fetch-back only. No te
 - Added an explicit Control Inspector action-binding removal operation using the immutable Application `RemoveControlActionBinding` command. The selected binding is re-resolved against the current Control read model and current selected component immediately before dispatch; stale or cross-component identities refresh the projection and fail closed.
 - Removal is blocked while any project engineering signal mapping references the action decision identity. The Inspector reports the dependent mapping count and requires those mappings to be removed first, avoiding dangling mapping destinations; no cascading deletion is performed. Successful removal refreshes action, signal-mapping and interlock projections.
 - Application command validation remains authoritative. Source-only implementation and register reconciliation; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+
+### CTL-07 — stale-safe action and signal mapping identity regressions (2026-12-19)
+- Added `tests/ui/test_control_action_binding_identity.py` with source regressions for stale Control component/output, replaced equipment target, unsupported equipment action, stale interlock identity, and exact current action-binding command payload.
+- Added signal-mapping rejection coverage for a changed Control input type, removed action-binding identity, and changed MeasurementChannel signal type/phase/unit contract. These cases assert that stale Inspector projections do not dispatch a mapping command.
+- The existing Inspector handlers already re-resolve these identities from current Application read models; this contribution adds explicit regression contracts without duplicating validation policy or changing Core/Application behavior.
+- Source-only contribution. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. CTL-07 remains IMPLEMENTED—UNACCEPTED pending authorized verification and full engineer-journey acceptance.
