@@ -808,6 +808,18 @@ class Application:
                         f"Signal mapping references unavailable MeasurementChannel signal "
                         f"{source.object_id}.{source.signal}."
                     )
+                instrument_backed = measurement.source_equipment_type in {
+                    "ct", "current_transformer", "current_transformers",
+                    "pt", "potential_transformer", "potential_transformers",
+                    "cvt", "capacitive_voltage_transformer", "capacitive_voltage_transformers",
+                }
+                if instrument_backed and measurement.commissioning_status != "QUALIFIED":
+                    detail = "; ".join(measurement.commissioning_diagnostics)
+                    raise ValueError(
+                        f"Control cannot bind instrument-backed MeasurementChannel {source.object_id!r}: "
+                        f"commissioning status is {measurement.commissioning_status}."
+                        + (f" {detail}" if detail else "")
+                    )
                 if source.expected_type is not None:
                     accepted_source_types = (
                         source.expected_type
