@@ -1,7 +1,7 @@
 """Canonical Libraries workspace editor."""
 from __future__ import annotations
 
-from ui.core.qt import QLabel, QHBoxLayout, QSplitter, QVBoxLayout, QWidget, Qt
+from ui.core.qt import QLabel, QListWidget, QSplitter, QVBoxLayout, QWidget, Qt
 from ui.editors.common.editor_host import EditorRegionFrame
 
 
@@ -16,35 +16,30 @@ class LibraryEditor(QWidget):
         if not isinstance(surface, QWidget):
             raise TypeError("surface must be a QWidget.")
         self._editor_context = None
-        self._region_widgets = {}
+        self._surface = surface
         header = EditorRegionFrame("Library Header", parent=self)
         header.set_widget(QLabel("Engineering Libraries", header))
         explorer = EditorRegionFrame("Library Explorer", parent=self)
-        explorer.set_widget(QLabel("Equipment and model definitions", explorer))
+        self._navigation = QListWidget(explorer)
+        self._navigation.addItem("Equipment Library")
+        self._navigation.addItem("Model Library")
+        self._navigation.addItem("Project Models")
+        self._navigation.setCurrentRow(0)
+        explorer.set_widget(self._navigation)
         canvas = EditorRegionFrame("Library Canvas", parent=self)
         canvas.set_widget(surface)
-        inspector = EditorRegionFrame("Library Inspector", parent=self)
-        inspector.set_widget(QLabel(
-            "Select a definition to inspect its engineering schema. "
-            "Project instance values remain in the Properties Inspector.",
-            inspector,
-        ))
         diagnostics = EditorRegionFrame("Library Diagnostics", parent=self)
         diagnostics.set_widget(QLabel(
-            "Library definitions are project-independent; project inventory is read from Application.",
+            "Application event and validation projections are shared with the other workspaces.",
             diagnostics,
         ))
         status = EditorRegionFrame("Library Status", parent=self)
         status.set_widget(QLabel("Ready", status))
-        left = QSplitter(Qt.Orientation.Vertical, self)
-        left.addWidget(explorer)
         body = QSplitter(Qt.Orientation.Horizontal, self)
-        body.addWidget(left)
+        body.addWidget(explorer)
         body.addWidget(canvas)
-        body.addWidget(inspector)
         body.setStretchFactor(0, 0)
         body.setStretchFactor(1, 1)
-        body.setStretchFactor(2, 0)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(header)
@@ -53,9 +48,16 @@ class LibraryEditor(QWidget):
         root.addWidget(status)
         self._region_widgets = {
             "header": header, "explorer": explorer, "canvas": canvas,
-            "sidebar": inspector, "diagnostics": diagnostics, "status": status,
+            "diagnostics": diagnostics, "status": status,
         }
-        self._region_splitters = {"body": body, "left": left}
+        self._region_splitters = {"body": body}
+        activate_tab = getattr(surface, "activate_tab", None)
+        if not callable(activate_tab):
+            raise TypeError("Libraries surface must provide activate_tab().")
+        self._navigation.currentRowChanged.connect(
+            lambda index: activate_tab(("equipment", "models", "project")[index])
+            if 0 <= index < 3 else None
+        )
 
     def region_widget(self, region_id: str) -> QWidget | None:
         return self._region_widgets.get(region_id)
@@ -71,15 +73,20 @@ class LibraryEditor(QWidget):
         }
 
     def apply_editor_definition(self, definition: object) -> None:
+        preferred: dict[str, int] = {}
         for region in getattr(definition, "regions", ()) or ():
             region_id = getattr(region, "region_id", "")
             frame = self._region_widgets.get(region_id)
             if frame is not None:
                 frame.setVisible(bool(getattr(region, "visible", True)))
                 frame.setMinimumWidth(int(getattr(region, "minimum_size", 0) or 0))
+                value = getattr(region, "preferred_size", None)
+                if value is not None:
+                    preferred[region_id] = int(value)
         body = self._region_splitters["body"]
         if body.width() > 0:
-            body.setSizes([220, max(1, body.width() - 520), 300])
+            explorer_width = preferred.get("explorer", 220)
+            body.setSizes([explorer_width, max(1, body.width() - explorer_width)])
 
     def reset_workspace_preferences(self, definition: object) -> None:
         self.apply_editor_definition(definition)
@@ -105,17 +112,17 @@ class LibraryEditor(QWidget):
                     raise ValueError("Library splitter dimensions must be non-negative with positive extent.")
                 splitter.setSizes(list(values))
 
-    def set_editor_context(self, context: object | None) -> None:
-        self._editor_context = context
-        refresh = getattr(self._region_widgets["canvas"].contained_widget, "set_editor_context", None)
-        if callable(refresh):
-            refresh(context)
-
     def bind_diagnostics_widget(self, widget: QWidget) -> None:
         """Mount an independent Messages projection in this editor's Diagnostics Region."""
         if not isinstance(widget, QWidget):
             raise TypeError("diagnostics widget must be a QWidget.")
         self._region_widgets["diagnostics"].set_widget(widget)
+
+    def set_editor_context(self, context: object | None) -> None:
+        self._editor_context = context
+        refresh = getattr(self._surface, "set_editor_context", None)
+        if callable(refresh):
+            refresh(context)
 
     def deactivate_workspace(self) -> None:
         self._editor_context = None
