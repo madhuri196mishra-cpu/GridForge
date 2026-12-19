@@ -204,7 +204,12 @@ class ProtectionConfigurationService:
         for binding in active.measurement_bindings:
             prefix = f"binding={binding.binding_id!r}, element={binding.protection_element_id!r}"
             raw_commissioning = binding.metadata.get("instrument_commissioning")
-            if raw_commissioning is not None:
+            if raw_commissioning is None:
+                diagnostics.append(
+                    f"{prefix}: commissioning evidence is missing; instrument-backed Protection measurements "
+                    "cannot be treated as validated engineering inputs."
+                )
+            else:
                 try:
                     from core.protection.instrument_commissioning import ProtectionInstrumentCommissioning
                     commissioning = ProtectionInstrumentCommissioning.from_dict(raw_commissioning)
