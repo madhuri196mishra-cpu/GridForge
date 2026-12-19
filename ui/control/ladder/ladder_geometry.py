@@ -40,7 +40,7 @@ class LadderGeometryPolicy:
         """Return a presentation width sized to the furthest placed component."""
         if max_position < 0:
             return 480.0
-        return cls.component_x(max_position) + cls.COMPONENT_WIDTH + 80.0
+        return max(480.0, cls.component_x(max_position) + cls.COMPONENT_WIDTH + 80.0)
 
     @classmethod
     def component_rect(cls, *, order: int, position: int) -> QRectF:
