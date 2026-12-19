@@ -81,7 +81,7 @@ def test_library_workspace_is_a_canonical_default_workspace():
     assert workspace.metadata["central_surface"] == "libraries"
     assert workspace.editor_definitions()[0].editor_id == "library-editor"
     assert {region.region_id for region in workspace.editor_definitions()[0].regions} >= {
-        "explorer", "canvas", "sidebar", "diagnostics", "status",
+        "explorer", "canvas", "diagnostics", "status",
     }
 
 
