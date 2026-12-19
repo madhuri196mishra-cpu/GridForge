@@ -1628,6 +1628,7 @@ def create_application(
         context=initial_context,
         loader=load_project,
         saver=save_project,
+        project_duplicator=persistence.duplicate_project,
         activate_network=activate_network,
         project_state_activator=activate_project_state,
         project_state_validator=validate_project_candidate,
