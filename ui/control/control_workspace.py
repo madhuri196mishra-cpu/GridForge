@@ -88,11 +88,12 @@ class _LadderView(QGraphicsView):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
+        point = self.mapToScene(event.position().toPoint())
         if self._interaction.rung_reorder_active and event.buttons() & Qt.LeftButton:
-            point = self.mapToScene(event.position().toPoint())
             self._interaction.preview_rung_reorder(point.y())
             event.accept()
             return
+        self._interaction.preview(point.x(), point.y())
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
