@@ -105,7 +105,7 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 ## Tranche 4 — Control workspace
 
 ### Workspace and component authoring
-- [ ] CTL-01 Complete Control activation through shared shell and canonical Tool Shelf/action routing.
+- [ ] CTL-01 Complete Control activation through shared shell and canonical Tool Shelf/action routing. **IMPLEMENTED — UNACCEPTED (source-reviewed 2026-12-19):** canonical ControlWorkspace/ToolShelf registration, Control-specific activation ownership, active-tool projection and shared WorkspaceController navigation are present in `main.py`, `ui/control/control_surface_host.py`, `ui/control/control_workspace.py` and `ui/editors/control/control_editor.py`. Static review only; GUI and runtime acceptance remain pending.
 - [ ] CTL-02 Complete Control Explorer hierarchy and project-scoped program/routine/component navigation.
 - [ ] CTL-03 Complete ladder canvas layout, rung authoring, insertion, move preview/commit, removal, selection and zoom.
 - [ ] CTL-04 Complete palette-to-canvas journeys for NO/NC contacts, coils, set/reset, TON/TOF/TP timers, latches, logic gates, interlocks and undervoltage comparator.
@@ -370,3 +370,12 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 - Reconciled source commit: `5f19768372ac815257d84b380de67c3db5c3ea3a`; base PR #1696 head: `372850abf8648c5655cd1c0930489bcedd146a5d`; base main: `46c5917915b0abf9a179cbfcffca4ee8cb922022`.
 - Status: **IMPLEMENTED — UNACCEPTED** for the UI error-boundary subtask; overall CTL-08 remains **PARTIAL**. SnapIntent normalization, activation ownership contract, zoom-step caller contract and icon-registration audit remain open.
 - Verification: static source review and fetch-back only. Tests, imports, compilation, CI, runtime and GUI checks were not run.
+
+
+### 2026-12-19 — CTL-01 Control activation and canonical Tool Shelf/action routing
+
+- Source review confirmed `main.py` constructs the project-scoped `ControlWorkspace`, obtains its canonical `tool_definitions`, and registers the Control surface in the shared `ControlSurfaceHost`.
+- `ControlSurfaceHost` creates the Control editor with the canonical `ToolShelf`, the Control-specific activator and the active-tool provider; it does not create a second tool catalogue for the active workspace.
+- `ControlWorkspace.activate_tool_id()` resolves the canonical registry descriptor and delegates to the existing interaction owner. The composition routes editor-scoped Control tool actions through `_activate_workspace_tool`, then refreshes the owning shelf projection.
+- Workspace navigation remains owned by the shared `WorkspaceController`; no parallel Control shell or SLD-owned component was introduced.
+- Status: **IMPLEMENTED — UNACCEPTED** based on static source review. No tests, imports, compilation, CI, startup, runtime or GUI acceptance was performed. CTL-02 is the next unfinished Control task.

@@ -2595,3 +2595,14 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - Reconciled source commit: `5f19768372ac815257d84b380de67c3db5c3ea3a`; base PR #1696 head: `372850abf8648c5655cd1c0930489bcedd146a5d`; base main: `46c5917915b0abf9a179cbfcffca4ee8cb922022`.
 - Status: **IMPLEMENTED — UNACCEPTED** for the UI error-boundary subtask; overall CTL-08 remains **PARTIAL**. SnapIntent normalization, activation ownership contract, zoom-step caller contract and icon-registration audit remain open.
 - Verification: static source review and fetch-back only. Tests, imports, compilation, CI, runtime and GUI checks were not run.
+
+
+## Control — CTL-01 shared-shell activation and canonical tool routing (2026-12-19)
+
+### 2026-12-19 — CTL-01 Control activation and canonical Tool Shelf/action routing
+
+- Source review confirmed `main.py` constructs the project-scoped `ControlWorkspace`, obtains its canonical `tool_definitions`, and registers the Control surface in the shared `ControlSurfaceHost`.
+- `ControlSurfaceHost` creates the Control editor with the canonical `ToolShelf`, the Control-specific activator and the active-tool provider; it does not create a second tool catalogue for the active workspace.
+- `ControlWorkspace.activate_tool_id()` resolves the canonical registry descriptor and delegates to the existing interaction owner. The composition routes editor-scoped Control tool actions through `_activate_workspace_tool`, then refreshes the owning shelf projection.
+- Workspace navigation remains owned by the shared `WorkspaceController`; no parallel Control shell or SLD-owned component was introduced.
+- Status: **IMPLEMENTED — UNACCEPTED** based on static source review. No tests, imports, compilation, CI, startup, runtime or GUI acceptance was performed. CTL-02 is the next unfinished Control task.
