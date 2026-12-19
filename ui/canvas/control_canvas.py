@@ -100,6 +100,7 @@ class ControlCanvas(GridScene):
         self._control_read_model = read_model
         self._preview_item = None
         self._connection_preview = None
+        self._rung_preview_item = None
 
         max_order = max((int(r.order) for r in read_model.rungs), default=0)
         max_position = max(
