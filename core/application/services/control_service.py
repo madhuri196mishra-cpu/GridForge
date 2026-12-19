@@ -385,8 +385,10 @@ class ControlApplicationService:
             raise ValueError(
                 f"Rung insertion order {target_order} is outside 0 through {len(previous)}."
             )
+        append_order = max((order for _identity, order in previous), default=-1) + 1
         rung = self.program.add_rung(
             rung_id,
+            order=append_order,
             enabled=bool(payload.get("enabled", True)),
         )
         try:
