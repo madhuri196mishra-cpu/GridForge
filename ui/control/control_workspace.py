@@ -34,6 +34,7 @@ from .ladder.ladder_interaction import LadderInteraction
 from ui.events.control_update_coordinator import ControlUpdateCoordinator
 from ui.core.selection_manager import SelectionManager
 from .control_toolbar import ControlToolbar
+from .control_explorer import ControlExplorer
 
 
 class _LadderView(QGraphicsView):
@@ -85,6 +86,8 @@ class ControlWorkspace(QWidget):
             raise ValueError("ControlWorkspace requires the canonical SelectionManager.")
         self._selection_manager = selection_manager
         self._canvas = ControlCanvas()
+        self._explorer = ControlExplorer(parent=self)
+        self._explorer.selection_requested.connect(self._on_explorer_selection_requested)
         self._inspector = ControlInspector(application=application)
         self._status = ControlStatusBar()
         self._cycle_time_input = QLineEdit(self)
@@ -234,6 +237,11 @@ class ControlWorkspace(QWidget):
         return self._editor_surface
 
     @property
+    def editor_explorer(self) -> QWidget:
+        """Return the project-scoped Control hierarchy for the shared Editor Explorer region."""
+        return self._explorer
+
+    @property
     def editor_inspector(self) -> QWidget:
         return self._inspector
 
@@ -275,6 +283,7 @@ class ControlWorkspace(QWidget):
     def _presentation_refresh(self) -> None:
         try:
             model = self._application.read_control()
+            self._explorer.refresh(model)
             self._status.set_project_dirty(bool(self._application.is_dirty), active=True)
             self._toolbar.set_editing_enabled(True)
             self._refresh_history_actions()
@@ -1059,6 +1068,7 @@ class ControlWorkspace(QWidget):
 
     def _reset_project_presentation(self) -> None:
         """Clear only Control-owned transient selection and Inspector state."""
+        self._explorer.clear_project_context()
         self._interaction.clear_project_state()
         self._selection_manager.clear(domain="control.component")
         self._selection_manager.clear(domain="control.connection")
@@ -1122,7 +1132,16 @@ class ControlWorkspace(QWidget):
         self._on_component_selected(None)
         self._on_rung_selected(None)
 
+    def _on_explorer_selection_requested(self, kind: str, identity: str) -> None:
+        """Route Explorer navigation through the existing Control selection owner."""
+        if kind == "rung":
+            self._interaction._select_component(None)
+            self._interaction._select_rung(identity)
+        elif kind == "component":
+            self._interaction._select_component(identity)
+
     def _on_rung_selected(self, rung_id: str | None) -> None:
+        self._explorer.select_identity("rung", rung_id)
         try:
             model = self._application.read_control()
         except RuntimeError:
@@ -1134,6 +1153,7 @@ class ControlWorkspace(QWidget):
         self._status.set_status(f"Selected rung: {rung_id}")
 
     def _on_component_selected(self, component_id: str | None) -> None:
+        self._explorer.select_identity("component", component_id)
         self._canvas.clear_graphical_selection()
         if component_id is not None:
             item = self._canvas.find_item_by_object_id(component_id)
