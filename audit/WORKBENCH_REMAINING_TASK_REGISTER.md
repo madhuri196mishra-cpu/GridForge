@@ -106,13 +106,13 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 
 ### Workspace and component authoring
 - [ ] CTL-01 Complete Control activation through shared shell and canonical Tool Shelf/action routing. **IMPLEMENTED — UNACCEPTED (source-reviewed):** canonical Control workspace, editor-scoped ToolShelf activation and active-tool projection route through the shared WorkspaceController. Runtime/GUI acceptance pending.
-- [ ] CTL-02 Complete Control Explorer hierarchy and project-scoped program/routine/component navigation. **IN PROGRESS:** read-only Project → Ladder Program → Rungs → Components projection and workspace selection bridge are reconciled onto the latest canonical workspace source; `ControlWorkspace.editor_explorer` is exposed. Subhendu-owned `ControlSurfaceHost` still needs to inject it into `ControlEditor(explorer=...)`. Current read model has no routine collection.
-- [ ] CTL-03 Complete ladder canvas layout, rung authoring, insertion, move preview/commit, removal, selection and zoom.
+- [ ] CTL-02 Complete Control Explorer hierarchy and project-scoped program/routine/component navigation. **MERGED — INTEGRATION/ACCEPTANCE PENDING (PR #1897, merge commit `11660413bc2a5db5dfc7809523aac4cad2737077`):** read-only Project → Ladder Program → Rungs → Components projection and workspace selection bridge are in the workbench branch; `ControlWorkspace.editor_explorer` is exposed. Current `ControlSurfaceHost` still constructs `ControlEditor` without injecting this widget, so visible shared-shell Explorer integration remains outstanding. Current read model has no routine collection.
+- [ ] CTL-03 Complete ladder canvas layout, rung authoring, insertion, move preview/commit, removal, selection and zoom. **IN PROGRESS — Madhuri source implementation:** transactional `InsertLadderRung` Application command (including prior-order undo restoration); Control toolbar “Insert Before”; rung drag preview/commit via `MoveLadderRung`; `NavigationController` wheel/zoom-in/zoom-out/fit integration; component-extent-based rail and scene width; source regression coverage authored. Existing append/remove/select paths retained. Source review/fetch-back pending; no tests or GUI acceptance run.
 - [ ] CTL-04 Complete palette-to-canvas journeys for NO/NC contacts, coils, set/reset, TON/TOF/TP timers, latches, logic gates, interlocks and undervoltage comparator.
 - [ ] CTL-05 Complete configuration Inspector editors and validation for every capability descriptor.
 - [ ] CTL-06 Complete component connection/disconnection with typed port validation and clear diagnostics.
 - [ ] CTL-07 Complete action binding create/edit/remove with correct distinction between Control ID, component ID and input/output identity.
-- [ ] CTL-08 Complete SnapIntent normalization, Control tool activation ownership, zoom-step caller contract, UI-boundary ExecutionError handling and unresolved icon registration audit. **PARTIAL:** structured ApplicationError/ExecutionError handling for placement, removal, move and signal connect/disconnect implemented and source-reviewed; status feedback and transient-preview cleanup added. Remaining: SnapIntent normalization, activation ownership contract, zoom-step caller contract and icon-registration audit.
+- [ ] CTL-08 Complete SnapIntent normalization, Control tool activation ownership, zoom-step caller contract, UI-boundary ExecutionError handling and unresolved icon registration audit. **PARTIAL:** structured ApplicationError/ExecutionError handling for placement, removal, move and signal connect/disconnect implemented and source-reviewed; status feedback and transient-preview cleanup added. The NavigationController zoom-step contract is now wired into the Control Ladder view by the CTL-03 source batch. Remaining: SnapIntent normalization, activation ownership contract and icon-registration audit; full source review/acceptance pending.
 - [ ] CTL-09 Complete signal mapping authoring from engineering source to exact Control destination, including signal type, phase/basis, unit, quality and timestamp-domain validation.
 
 ### Control execution, feedback and interlocks
@@ -409,3 +409,15 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 - Reapplied CTL-08 structured `ApplicationError` feedback to the latest LadderInteraction source; authored regression coverage remains unexecuted.
 - Added Explorer and interaction regression source files. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
 - Reconciled source commit: `ab3dab70ba95e829fc245927b9e82b9d8bea350f`. CTL-02 remains **IN PROGRESS** pending shared-host injection and acceptance; CTL-08 remains **PARTIAL**, with the structured-error subtask **IMPLEMENTED — UNACCEPTED**.
+
+
+### 2026-12-19 — CTL-03 Ladder authoring and navigation implementation (Madhuri contribution)
+
+- Based the bounded implementation branch on merged PR #1897 / current workbench commit `11660413bc2a5db5dfc7809523aac4cad2737077`; PR #1897 is merged into PR #1696's workbench branch.
+- Added `InsertLadderRung` as a distinct immutable Application command and handler. Application service inserts at a zero-based position, preserves the prior rung ordering in one transaction inverse, and restores the previous order on undo.
+- Added the Control toolbar Insert Before action; added presentation-only rung drag preview and one-command commit through `MoveLadderRung`; retained existing selection, append and remove paths.
+- Wired the existing `NavigationController` to Control Ladder wheel zoom, Zoom In, Zoom Out and Fit controls; disposal follows ControlWorkspace lifecycle.
+- Replaced fixed 900-unit rung/rail extents with component-extent-based geometry and scene width.
+- Added source regression coverage for insertion command shape, undo ordering, preview/commit boundary, invalid drop rejection and dynamic rail sizing. Tests remain unexecuted.
+- Shared `ControlSurfaceHost` remains Subhendu-owned and still does not inject `control_workspace.editor_explorer` into `ControlEditor(explorer=...)`; CTL-02 is merged but not visibly integrated/accepted until that host change lands.
+- No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. CTL-03 remains **IN PROGRESS — source review pending**.
