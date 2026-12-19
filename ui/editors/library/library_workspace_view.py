@@ -114,6 +114,32 @@ class LibraryWorkspaceView(QWidget):
         model_layout.addWidget(self._model_activate)
         self._tabs.addTab(model_page, "Model Library")
 
+        # Solver providers are executable plugin implementations, not authored
+        # equipment-model schemas. Discover them through the Application-owned
+        # registry and keep them in a separate read-only catalogue.
+        self._provider_table = QTableWidget(0, 5, self)
+        self._provider_table.setHorizontalHeaderLabels(
+            ("Provider ID", "Plugin", "Version", "Backends", "Workloads")
+        )
+        self._provider_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._provider_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._provider_details = QListWidget(self)
+        provider_split = QSplitter(Qt.Orientation.Horizontal, self)
+        provider_split.addWidget(self._provider_table)
+        provider_split.addWidget(self._provider_details)
+        provider_split.setStretchFactor(0, 3)
+        provider_split.setStretchFactor(1, 2)
+        provider_page = QWidget(self)
+        provider_layout = QVBoxLayout(provider_page)
+        provider_layout.addWidget(QLabel(
+            "Simulation providers are plugin-owned solver implementations. "
+            "This catalogue is descriptive only; provider selection and execution "
+            "remain owned by Application simulation services.",
+            provider_page,
+        ))
+        provider_layout.addWidget(provider_split)
+        self._tabs.addTab(provider_page, "Simulation Providers")
+
         self._project_table = QTableWidget(0, 4, self)
         self._project_table.setHorizontalHeaderLabels(
             ("Project Object ID", "Equipment Type", "Status", "Attribute Count")
@@ -221,13 +247,98 @@ class LibraryWorkspaceView(QWidget):
                         item.setData(Qt.ItemDataRole.UserRole, definition.equipment_type)
                     self._model_table.setItem(model_row, column, item)
 
+        self._refresh_solver_provider_catalogue(query)
         self._equipment_table.resizeColumnsToContents()
         self._model_table.resizeColumnsToContents()
+        self._provider_table.resizeColumnsToContents()
         self._refresh_project_inventory()
         self._status.setText(
             f"{len(self._definitions)} registered equipment definitions; "
-            f"{self._model_table.rowCount()} expose engineering/model schemas. "
-            "Catalogue definitions are read-only; project instance edits use Application commands."
+            f"{self._model_table.rowCount()} expose engineering/model schemas; "
+            f"{self._provider_table.rowCount()} simulation providers are registered. "
+            "Definitions and provider metadata are read-only; project instance edits use Application commands."
+        )
+
+    def _refresh_solver_provider_catalogue(self, query: str) -> None:
+        registry = getattr(self._application, "solver_provider_registry", None)
+        descriptors = getattr(registry, "descriptors", None)
+        if not callable(descriptors):
+            self._provider_details.clear()
+            self._provider_details.addItem(
+                "Application does not expose the canonical SolverProviderRegistry."
+            )
+            return
+        try:
+            providers = tuple(descriptors())
+        except (RuntimeError, TypeError, ValueError) as exc:
+            self._provider_details.clear()
+            self._provider_details.addItem(f"Provider discovery failed: {exc}")
+            return
+        for descriptor in providers:
+            provider_id = str(getattr(descriptor, "provider_id", ""))
+            plugin_id = str(getattr(descriptor, "plugin_id", ""))
+            version = str(getattr(descriptor, "provider_version", ""))
+            backends = tuple(getattr(descriptor, "supported_backends", ()) or ())
+            workloads = tuple(getattr(descriptor, "workloads", ()) or ())
+            searchable = " ".join((
+                provider_id, plugin_id, version,
+                *(str(getattr(value, "value", value)) for value in backends),
+                *map(str, workloads),
+            )).casefold()
+            if query and query not in searchable:
+                continue
+            row = self._provider_table.rowCount()
+            self._provider_table.insertRow(row)
+            values = (
+                provider_id, plugin_id, version,
+                ", ".join(sorted(str(getattr(value, "value", value)) for value in backends)),
+                ", ".join(sorted(map(str, workloads))),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, provider_id)
+                self._provider_table.setItem(row, column, item)
+
+    def _show_provider_details(self) -> None:
+        self._provider_details.clear()
+        row = self._provider_table.currentRow()
+        if row < 0:
+            return
+        item = self._provider_table.item(row, 0)
+        provider_id = None if item is None else item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(provider_id, str) or not provider_id:
+            return
+        registry = getattr(self._application, "solver_provider_registry", None)
+        descriptor_getter = getattr(registry, "descriptor", None)
+        if not callable(descriptor_getter):
+            self._provider_details.addItem("Canonical provider descriptor lookup is unavailable.")
+            return
+        try:
+            descriptor = descriptor_getter(provider_id)
+        except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+            self._provider_details.addItem(f"Provider identity is no longer registered: {exc}")
+            return
+        values = (
+            ("Provider identity", getattr(descriptor, "provider_id", provider_id)),
+            ("Plugin identity", getattr(descriptor, "plugin_id", "Unavailable")),
+            ("Provider version", getattr(descriptor, "provider_version", "Unavailable")),
+            ("Contract version", getattr(descriptor, "contract_version", "Unavailable")),
+            ("Available", getattr(descriptor, "available", False)),
+            ("Deterministic", getattr(descriptor, "deterministic", False)),
+            ("Backends", tuple(sorted(str(getattr(value, "value", value)) for value in getattr(descriptor, "supported_backends", ())))),
+            ("Workloads", tuple(sorted(getattr(descriptor, "workloads", ())))),
+            ("Precisions", tuple(sorted(getattr(descriptor, "precisions", ())))),
+            ("Coupling modes", tuple(sorted(getattr(descriptor, "coupling_modes", ())))),
+            ("Checkpoint support", getattr(descriptor, "supports_checkpoint", False)),
+            ("Rollback support", getattr(descriptor, "supports_rollback", False)),
+            ("Numerical contract", getattr(descriptor, "numerical_contract_id", None) or "Not declared"),
+            ("Equivalence tolerance", getattr(descriptor, "numerical_equivalence_tolerance", None) or "Not declared"),
+        )
+        self._provider_details.addItems(f"{label}: {value}" for label, value in values)
+        self._provider_details.addItem(
+            "Execution boundary: Application resolves and orchestrates providers. "
+            "This view does not instantiate a solver or claim hardware execution."
         )
 
     def _selected_type(self, table: QTableWidget) -> str | None:
