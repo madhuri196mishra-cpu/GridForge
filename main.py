@@ -52,6 +52,7 @@ from ui.lifecycle import UILifecycle
 from ui.lifecycle.project_close_controller import ProjectCloseController
 from ui.main_window import MainWindow
 from ui.panels.panel_presentation_bridge import PanelPresentationBridge
+from ui.panels.messages_panel import MessagesPanelWidget
 from ui.plugins.plugin_context import PluginContext
 from ui.styling.style_manager import StyleManager
 from ui.plugins.plugin_manager import PluginManager
@@ -72,7 +73,7 @@ from ui.sld.sld_read_synchronizer import SLDReadSynchronizer
 from ui.workspace.project_workspace import ProjectWorkspaceLifecycle
 from ui.workspace.project_workspace_adapter import ProjectWorkspaceApplicationAdapter, ProjectWorkspaceChanged
 from ui.workspace.workspace_controller import WorkspaceController
-from ui.workspace.workspace_defaults import CONTROL_WORKSPACE_ID, PROTECTION_WORKSPACE_ID, SLD_WORKSPACE_ID, STUDY_WORKSPACE_ID, default_workspaces
+from ui.workspace.workspace_defaults import CONTROL_WORKSPACE_ID, LIBRARY_WORKSPACE_ID, PROTECTION_WORKSPACE_ID, SLD_WORKSPACE_ID, STUDY_WORKSPACE_ID, default_workspaces
 from ui.workspace.workspace_manager import WorkspaceManager
 from ui.workspace.workspace_realizer import WorkspaceRealizer
 from ui.workspace.engineering_context import EngineeringContextStore
@@ -437,6 +438,11 @@ def _build_application_impl(
     def _tool_icon(definition):
         return _tool_icon_adapter.icon_for(definition)
 
+    def _select_library_project_object(object_id: str) -> None:
+        """Resolve Library project identity into the canonical SLD Properties selection."""
+        canvas_composition.selection_manager.select_single(object_id)
+        _activate_workspace(SLD_WORKSPACE_ID, "sld")
+
     workspace_surface_host = ControlSurfaceHost(
         surfaces={
             "sld": canvas_composition.widget,
@@ -463,6 +469,9 @@ def _build_application_impl(
         ),
         icon_provider=_tool_icon,
         study_runtime=study_tool_runtime,
+        equipment_registry=equipment_registry,
+        tool_manager=tool_manager,
+        project_selection_handler=_select_library_project_object,
         parent=None,
     )
     resources["workspace_surface_host"] = workspace_surface_host
@@ -1424,18 +1433,15 @@ def _build_application_impl(
         "control": (CONTROL_WORKSPACE_ID, "control"),
         "protection": (PROTECTION_WORKSPACE_ID, "protection"),
         "studies": (STUDY_WORKSPACE_ID, "study"),
+        "libraries": (LIBRARY_WORKSPACE_ID, "libraries"),
     }
 
     def _navigate_from_application_chrome(workspace_id: str) -> None:
-        # Project and Libraries are focused surfaces hosted by the canonical
-        # SLD Explorer; they do not create parallel workspace/editor owners.
-        if workspace_id in {"project", "libraries"}:
+        # Project remains a focused SLD Explorer surface. Libraries now owns
+        # an independent canonical WorkspaceDefinition and LibraryEditor.
+        if workspace_id == "project":
             _activate_workspace(SLD_WORKSPACE_ID, "sld")
-            target_panel = (
-                detached.get("project")
-                if workspace_id == "project"
-                else detached.get("equipment")
-            )
+            target_panel = detached.get("project")
             if explorer_tabs is not None and target_panel is not None:
                 explorer_tabs.setCurrentWidget(target_panel)
             workspace_surface_host.set_region_visible("sld", "explorer", True)
@@ -1471,7 +1477,7 @@ def _build_application_impl(
         active_workspace_id=workspace_controller.active_workspace_id,
         navigation_workspace_ids={
             "project": SLD_WORKSPACE_ID,
-            "libraries": SLD_WORKSPACE_ID,
+            "libraries": LIBRARY_WORKSPACE_ID,
             "studies": STUDY_WORKSPACE_ID,
             "reports": STUDY_WORKSPACE_ID,
         },
