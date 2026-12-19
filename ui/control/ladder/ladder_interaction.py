@@ -17,6 +17,7 @@ from core.application.commands.control_commands import (
     ConnectControlSignals,
     DisconnectControlSignals,
     MoveLadderElement,
+    MoveLadderRung,
     RemoveControlComponent,
 )
 from ui.control.control_tool_palette import ControlToolDescriptor
@@ -47,6 +48,8 @@ class LadderInteraction:
         self._active: ControlToolDescriptor | None = None
         self._signal_source: ControlPortPresentation | None = None
         self._move_source: str | None = None
+        self._rung_move_source: str | None = None
+        self._rung_move_target: int | None = None
         self._selected_rung_id: str | None = None
         self._selected_component_id: str | None = None
         self._selected_connection: tuple[str, str, str, str] | None = None
@@ -75,6 +78,10 @@ class LadderInteraction:
         return self._selected_component_id
 
     @property
+    def rung_reorder_active(self) -> bool:
+        return self._rung_move_source is not None
+
+    @property
     def selected_connection(self) -> tuple[str, str, str, str] | None:
         """Return the selected canonical Control signal-connection identity."""
         return self._selected_connection
@@ -93,6 +100,8 @@ class LadderInteraction:
         self._canvas_contract.cancel()
         self._signal_source = None
         self._move_source = None
+        self._rung_move_source = None
+        self._rung_move_target = None
         self._state_machine.cancel()
 
     def clear_project_state(self) -> None:
@@ -133,6 +142,76 @@ class LadderInteraction:
         self._select_connection(None)
         self._select_rung(None)
         self._select_component(None)
+
+    def begin_rung_reorder(self, x: float, y: float) -> bool:
+        """Begin a presentation-only drag for the already selected rung."""
+        if self._active is not None:
+            return False
+        if self._canvas.component_at(x, y) is not None or self._canvas.connection_at(x, y) is not None:
+            return False
+        if self._canvas.rung_at(y) is None:
+            return False
+        rung_id = self._selected_rung_id
+        if rung_id is None:
+            return False
+        try:
+            model = self._application.read_control()
+        except RuntimeError:
+            return False
+        rung = next((item for item in model.rungs if str(item.rung_id) == str(rung_id)), None)
+        if rung is None:
+            return False
+        self._rung_move_source = str(rung_id)
+        self._rung_move_target = int(rung.order)
+        return True
+
+    def preview_rung_reorder(self, y: float) -> None:
+        """Update the transient target marker; no Application command is issued."""
+        if self._rung_move_source is None:
+            return
+        try:
+            model = self._application.read_control()
+        except RuntimeError:
+            self.cancel()
+            return
+        rung = LadderGeometryPolicy.snap_rung(y, model.rungs)
+        if rung is None:
+            self._rung_move_target = None
+            self._canvas.clear_transient_preview()
+            self._status("Move rung: choose a valid destination row.")
+            return
+        self._rung_move_target = int(rung.order)
+        self._canvas.update_rung_move_preview(self._rung_move_target)
+        self._status(f"Move rung {self._rung_move_source} to position {self._rung_move_target + 1}.")
+
+    def commit_rung_reorder(self) -> None:
+        """Commit a valid drag destination through one immutable Application command."""
+        rung_id = self._rung_move_source
+        target = self._rung_move_target
+        self._rung_move_source = None
+        self._rung_move_target = None
+        self._canvas.clear_transient_preview()
+        if rung_id is None or target is None:
+            self._status("Rung move cancelled; no valid destination was selected.")
+            return
+        try:
+            model = self._application.read_control()
+        except RuntimeError:
+            self._status("Rung move cancelled; no active Control project.")
+            return
+        current = next((item for item in model.rungs if str(item.rung_id) == rung_id), None)
+        if current is None:
+            self._status("Rung move cancelled; the selected rung no longer exists.")
+            return
+        if int(current.order) == target:
+            self._status("Rung order unchanged.")
+            return
+        result = self._execute_command(
+            MoveLadderRung(rung_id=rung_id, order=target),
+            operation="rung move",
+        )
+        if result is not _EXECUTION_REJECTED:
+            self._status(f"Rung {rung_id} moved to position {target + 1}.")
 
     def preview(self, x: float, y: float) -> None:
         descriptor = self._active
