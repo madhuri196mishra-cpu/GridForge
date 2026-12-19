@@ -634,3 +634,10 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 - Control Inspector interlock removal now re-reads the active Application Control read model and resolves the exact selected interlock identity before dispatch. A stale/missing selection refreshes the list and rejects without issuing a command.
 - The Inspector identifies action bindings that still reference the selected interlock and explains the required reconfiguration/removal instead of relying on a generic Application rejection. Application configuration validation remains authoritative and is still invoked for the actual removal.
 - This closes a stale-selection and dependency-guidance gap only; it does not add cascading deletion or weaken the existing reference invariant. Source-only implementation; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+
+### CTL-07 — stale-safe Action Binding and signal mapping follow-up (2026-12-19)
+- Added focused Inspector source regressions for action-binding source component/output, equipment target, supported action, and interlock identity revalidation, plus exact command payload dispatch for a current selection.
+- Added signal-mapping source regressions for changed Control input type, missing action-binding identity, and MeasurementChannel signal type/phase/unit drift; stale selections must fail closed without a mapping command.
+- No validation rules were moved into UI; the existing Inspector continues to resolve authoritative Application read models before constructing immutable commands.
+- Regression source only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run. CTL-07 remains unaccepted.
