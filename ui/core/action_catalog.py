@@ -59,6 +59,7 @@ _SURFACE_ACTIONS: tuple[ActionDefinition, ...] = (
     ActionDefinition("view.control_workspace", "Control", "Activate the Control workspace.", category="workspace"),
     ActionDefinition("view.protection_workspace", "Protection", "Activate the Protection workspace.", category="workspace"),
     ActionDefinition("view.study_workspace", "Study", "Activate the Study workspace.", category="workspace"),
+    ActionDefinition("view.libraries_workspace", "Libraries", "Browse canonical equipment and model definitions.", category="workspace"),
     ActionDefinition("view.topology", "Topology", "Show the topology projection.", category="workspace"),
     ActionDefinition("view.map", "Map", "Show persisted SLD geometry.", category="workspace"),
     ActionDefinition("view.reports", "Reports", "Show published study results.", category="workspace"),
