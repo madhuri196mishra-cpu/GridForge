@@ -1290,6 +1290,9 @@ class MeasurementChannelReadModel:
     stale_after: float | None
     producer_id: str | None
     validity: str
+    source_equipment_type: str | None = None
+    commissioning_status: str = "NOT_REQUIRED"
+    commissioning_diagnostics: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.channel_id, str) or not self.channel_id.strip():
@@ -1317,6 +1320,18 @@ class MeasurementChannelReadModel:
             raise ValueError("MeasurementChannelReadModel.stale_after must be finite and non-negative.")
         object.__setattr__(self, "channel_id", self.channel_id.strip())
         object.__setattr__(self, "value", _freeze(self.value))
+        if self.source_equipment_type is not None:
+            if not isinstance(self.source_equipment_type, str) or not self.source_equipment_type.strip():
+                raise ValueError("MeasurementChannelReadModel.source_equipment_type must be non-empty or None.")
+            object.__setattr__(self, "source_equipment_type", self.source_equipment_type.strip().casefold())
+        status = str(self.commissioning_status).strip().upper()
+        if status not in {"NOT_REQUIRED", "QUALIFIED", "NOT COMMISSIONED", "LEGACY-UNQUALIFIED", "INVALID"}:
+            raise ValueError("MeasurementChannelReadModel.commissioning_status is unsupported.")
+        object.__setattr__(self, "commissioning_status", status)
+        diagnostics = tuple(str(item).strip() for item in self.commissioning_diagnostics)
+        if any(not item for item in diagnostics):
+            raise ValueError("commissioning_diagnostics must contain non-empty strings.")
+        object.__setattr__(self, "commissioning_diagnostics", diagnostics)
 
 
 @dataclass(frozen=True, slots=True)
