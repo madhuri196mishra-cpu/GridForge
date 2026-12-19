@@ -815,3 +815,9 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 - Added regression source for Library workspace registration, equipment/model schema listing, project identity selection and ToolManager activation. Not executed.
 - Boundary: Model Library currently exposes canonical equipment creation/model-parameter schemas; it does not invent a plugin-owned numerical solver model catalogue. Plugin-specific model family discovery remains a separate open integration contract.
 - Manual and engineering registers updated. Static fetch-back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run. Full Libraries/Reports interactive acceptance and model-family catalogue breadth remain OPEN.
+
+### Libraries follow-on — Application-owned simulation provider discovery (2026-12-19)
+- Added a distinct read-only **Simulation Providers** tab in the canonical Libraries workspace. It reads descriptors from `Application.solver_provider_registry.descriptors()`; provider details are resolved by stable provider ID through the same registry.
+- Exposes plugin/provider identity, provider and contract versions, supported backends, workloads, precisions, coupling modes, availability, determinism, checkpoint/rollback declarations and optional numerical-equivalence metadata.
+- Explicitly distinguishes executable solver implementations from authored equipment/model creation schemas. No second model/solver registry, plugin loader, lifecycle, solver instantiation, or hardware claim was added.
+- Added regression source for generator and motor provider discovery/details and navigation. Not executed. Dynamic provider-registration refresh and interactive acceptance remain deferred; explicit workspace refresh reads the current registry.
