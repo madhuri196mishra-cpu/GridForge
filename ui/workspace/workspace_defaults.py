@@ -73,7 +73,6 @@ LIBRARY_EDITOR_DEFINITION = EditorDefinition(
         RegionDefinition(HEADER_REGION, HEADER_REGION, minimum_size=34, preferred_size=38),
         RegionDefinition("explorer", "explorer", visible=True, minimum_size=160, preferred_size=220),
         RegionDefinition(CANVAS_REGION, CANVAS_REGION, minimum_size=180),
-        RegionDefinition(SIDEBAR_REGION, SIDEBAR_REGION, visible=True, minimum_size=220, preferred_size=300),
         RegionDefinition(DIAGNOSTICS_REGION, DIAGNOSTICS_REGION, visible=True, minimum_size=90, preferred_size=120),
         RegionDefinition(STATUS_REGION, STATUS_REGION, minimum_size=24, preferred_size=28),
     ),
