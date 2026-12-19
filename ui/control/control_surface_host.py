@@ -50,6 +50,7 @@ class ControlSurfaceHost(QWidget):
         study_runtime: Any | None = None,
         equipment_registry: Any | None = None,
         tool_manager: Any | None = None,
+        project_selection_handler: Any | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -176,6 +177,7 @@ class ControlSurfaceHost(QWidget):
                 application=application,
                 equipment_registry=equipment_registry,
                 tool_manager=tool_manager,
+                project_selection_handler=project_selection_handler,
                 parent=self._host,
             )
             self._host.register_editor(
