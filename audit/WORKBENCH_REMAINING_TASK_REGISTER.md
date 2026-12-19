@@ -701,3 +701,11 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 - Ported Application lifecycle regression source covering exact prior-cycle/mapping restoration after a forced post-Control activation failure, successful project replacement, scheduler fencing, MeasurementChannel generation rebinding and close-time deactivation.
 - PR #1914 was based on the previous canonical head and overlapped the three engineering registers. Production/test source was reconciled selectively; no wholesale stale-branch merge was performed. The three canonical registers were updated on the current PR #1696 branch.
 - CTL-10 remains IMPLEMENTED — UNACCEPTED. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+
+### CTL-06 — whole-project clone/fork package lifecycle integration (2026-12-19)
+- Added `ProjectPersistenceService.duplicate_project(source_path, target_path, mode=...)` as a package-level, detached duplication boundary. It validates the source package before copying, creates a new project identity, rewrites explicit project-scoped `project_id` provenance throughout the canonical package, and refuses to overwrite an existing target or modify the source.
+- Clone mode delegates to `ControlConfiguration.clone_for_project()` and preserves all component incarnation UUIDs. Fork mode delegates to `fork_for_project()` and regenerates component incarnation UUIDs through its single mapping across Ladder elements, logical connections, explicit dependencies and action-binding references.
+- Added `ProjectLifecycleService.duplicate_project()` and composed it with `ProjectPersistenceService` in Application bootstrap; exposed `Application.duplicate_project()` without activating or mutating the source/current project.
+- Added authored package regressions for clone identity preservation, fork identity remapping, project provenance, target collision and source immutability, plus an Application lifecycle composition regression. Tests were authored and fetched back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+- Status: IMPLEMENTED — UNACCEPTED (SOURCE). Full UI duplicate/fork journey, complete project-domain provenance audit, save/reopen acceptance and authorized verification remain outstanding.
