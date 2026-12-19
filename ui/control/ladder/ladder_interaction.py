@@ -11,6 +11,8 @@ from __future__ import annotations
 from uuid import uuid4
 from typing import Any, Callable
 
+from core.application.errors import ApplicationError
+
 from core.application.commands.control_commands import (
     AddControlComponent,
     ConnectControlSignals,
@@ -24,6 +26,9 @@ from ui.control.ladder.ladder_geometry import LadderGeometryPolicy
 from ui.canvas.canvas_framework import CanvasInteractionState, CanvasStateMachine
 from ui.canvas.engineering_canvas_contract import CanvasInteractionAdapter
 from ui.core.selection_manager import SelectionManager
+
+
+_EXECUTION_REJECTED = object()
 
 
 class LadderInteraction:
@@ -193,7 +198,12 @@ class LadderInteraction:
                 return None
             component_id = str(item.object_id)
             self._select_component(component_id)
-            result = self._application.execute(RemoveControlComponent(component_id=component_id))
+            result = self._execute_command(
+                RemoveControlComponent(component_id=component_id),
+                operation="component removal",
+            )
+            if result is _EXECUTION_REJECTED:
+                return None
             if getattr(result, "success", True):
                 self._state_machine.transition(CanvasInteractionState.EQUIPMENT_COMMITTED)
             self.cancel()
@@ -227,9 +237,12 @@ class LadderInteraction:
                 self._status(error)
                 return None
 
-            result = self._application.execute(
-                MoveLadderElement(component_id=source_id, rung_id=rung.rung_id, position=position)
+            result = self._execute_command(
+                MoveLadderElement(component_id=source_id, rung_id=rung.rung_id, position=position),
+                operation="component move",
             )
+            if result is _EXECUTION_REJECTED:
+                return None
             if getattr(result, "success", False):
                 self._state_machine.transition(CanvasInteractionState.EQUIPMENT_COMMITTED)
                 self.cancel()
@@ -246,14 +259,17 @@ class LadderInteraction:
                 self._status("Select an existing Control connection.")
                 return None
             self._select_connection(identity)
-            result = self._application.execute(
+            result = self._execute_command(
                 DisconnectControlSignals(
                     source_component=identity[0],
                     source_output=identity[1],
                     target_component=identity[2],
                     target_input=identity[3],
-                )
+                ),
+                operation="signal disconnection",
             )
+            if result is _EXECUTION_REJECTED:
+                return None
             if getattr(result, "success", True):
                 self._state_machine.transition(CanvasInteractionState.CONNECTION_COMMITTED)
             self.cancel()
@@ -281,14 +297,17 @@ class LadderInteraction:
                 return None
 
             source = self._signal_source
-            result = self._application.execute(
+            result = self._execute_command(
                 ConnectControlSignals(
                     source_component=source.component_id,
                     source_output=source.port_name,
                     target_component=target.component_id,
                     target_input=target.port_name,
-                )
+                ),
+                operation="signal connection",
             )
+            if result is _EXECUTION_REJECTED:
+                return None
             if getattr(result, "success", True):
                 self._state_machine.transition(CanvasInteractionState.CONNECTION_COMMITTED)
             self.cancel()
@@ -304,15 +323,18 @@ class LadderInteraction:
             return None
         self._select_rung(str(rung.rung_id))
         position = LadderGeometryPolicy.snap_position(x)
-        result = self._application.execute(
+        result = self._execute_command(
             AddControlComponent(
                 component_id=f"control-{uuid4().hex[:12]}",
                 component_type=descriptor.component_type,
                 rung_id=str(rung.rung_id),
                 position=position,
                 configuration=dict(descriptor.configuration),
-            )
+            ),
+            operation="component placement",
         )
+        if result is _EXECUTION_REJECTED:
+            return None
         if getattr(result, "success", True):
             self._state_machine.transition(CanvasInteractionState.EQUIPMENT_COMMITTED)
         self.cancel()
@@ -334,6 +356,22 @@ class LadderInteraction:
                 f"valid insertion positions are 0 through {available}.",
             )
         return rung, position, None
+
+    def _execute_command(self, command: Any, *, operation: str) -> Any:
+        """Execute one UI-originated command and translate structured rejection to feedback.
+
+        ApplicationError is the stable headless boundary for validation, domain,
+        resource and execution failures. Unexpected programming errors deliberately
+        propagate rather than being hidden by the interaction layer.
+        """
+        try:
+            return self._application.execute(command)
+        except ApplicationError as exc:
+            self._canvas.clear_transient_preview()
+            self._status(
+                f"Control {operation} rejected [{exc.code}]: {exc.message}"
+            )
+            return _EXECUTION_REJECTED
 
     def _validate_connection(
         self,
