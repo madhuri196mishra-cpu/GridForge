@@ -792,9 +792,10 @@ def _build_application_impl(
                 str(exc),
             )
             return
+        result_label = "Cloned" if mode == "clone" else "Forked"
         QMessageBox.information(
             window,
-            f"Project {action_label}d",
+            f"Project {result_label}",
             f"{duplicate.name} was created at {target}. "
             "The currently open project and workspace were not changed.",
         )
