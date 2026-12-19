@@ -183,7 +183,10 @@ class Application:
         self._temperature_instrument_service = temperature_instrument_service
         self._measurement_channel_service = measurement_channel_service
         self._measurement_channel_read_service = (
-            MeasurementChannelReadService(measurement_channel_service)
+            MeasurementChannelReadService(
+                measurement_channel_service,
+                commissioning_qualification_provider=self._measurement_channel_commissioning_qualification,
+            )
             if measurement_channel_service is not None else None
         )
         self._dynamic_control_signal_mapping: ControlSignalMapping | None = None
@@ -804,6 +807,18 @@ class Application:
                     raise ValueError(
                         f"Signal mapping references unavailable MeasurementChannel signal "
                         f"{source.object_id}.{source.signal}."
+                    )
+                instrument_backed = measurement.source_equipment_type in {
+                    "ct", "current_transformer", "current_transformers",
+                    "pt", "potential_transformer", "potential_transformers",
+                    "cvt", "capacitive_voltage_transformer", "capacitive_voltage_transformers",
+                }
+                if instrument_backed and measurement.commissioning_status != "QUALIFIED":
+                    detail = "; ".join(measurement.commissioning_diagnostics)
+                    raise ValueError(
+                        f"Control cannot bind instrument-backed MeasurementChannel {source.object_id!r}: "
+                        f"commissioning status is {measurement.commissioning_status}."
+                        + (f" {detail}" if detail else "")
                     )
                 if source.expected_type is not None:
                     accepted_source_types = (
@@ -8481,6 +8496,89 @@ class Application:
             return ()
         return tuple(configuration.zones)
 
+
+    def _measurement_channel_commissioning_qualification(
+        self, channel: Any
+    ) -> tuple[str, tuple[str, ...]]:
+        """Resolve instrument commissioning against the active Application-owned Protection bindings."""
+        reference = getattr(channel, "source_terminal", None)
+        equipment_type = getattr(getattr(reference, "equipment_type", None), "value", None)
+        normalized_type = str(equipment_type or "").strip().casefold()
+        instrument_kind = {
+            "ct": "CT", "current_transformer": "CT", "current_transformers": "CT",
+            "pt": "PT", "potential_transformer": "PT", "potential_transformers": "PT",
+            "cvt": "CVT", "capacitive_voltage_transformer": "CVT",
+            "capacitive_voltage_transformers": "CVT",
+        }.get(normalized_type)
+        if instrument_kind is None:
+            return "NOT_REQUIRED", ()
+        service = getattr(self, "protection_configuration_service", None)
+        configuration = getattr(service, "configuration", None) if service is not None else None
+        if configuration is None:
+            return "NOT COMMISSIONED", ("Active Protection configuration is unavailable.",)
+        bindings = tuple(
+            item for item in configuration.measurement_bindings
+            if item.channel_id == str(getattr(channel, "id", ""))
+        )
+        if not bindings:
+            return "NOT COMMISSIONED", (
+                "No persisted Protection measurement binding carries commissioning evidence for this instrument channel.",
+            )
+        failures: list[str] = []
+        statuses: list[str] = []
+        expected_unit = "A" if instrument_kind == "CT" else "V"
+        for binding in bindings:
+            prefix = f"binding {binding.binding_id!r}"
+            if binding.instrument_id != getattr(channel, "source_id", None):
+                statuses.append("INVALID")
+                failures.append(f"{prefix}: instrument identity does not match the MeasurementChannel source.")
+                continue
+            if binding.measurement_type.strip().casefold() != ("current" if instrument_kind == "CT" else "voltage"):
+                statuses.append("INVALID")
+                failures.append(f"{prefix}: measurement family does not match {instrument_kind}.")
+                continue
+            if getattr(channel, "unit", None) != expected_unit:
+                statuses.append("INVALID")
+                failures.append(f"{prefix}: channel unit must be canonical {expected_unit}.")
+                continue
+            try:
+                record = binding.commissioning_record
+            except (TypeError, ValueError, KeyError) as exc:
+                statuses.append("INVALID")
+                failures.append(f"{prefix}: commissioning evidence cannot be decoded: {exc}.")
+                continue
+            if record is None:
+                statuses.append("NOT COMMISSIONED")
+                failures.append(f"{prefix}: commissioning evidence is missing.")
+                continue
+            if record.schema_version == 1:
+                statuses.append("LEGACY-UNQUALIFIED")
+                failures.append(f"{prefix}: schema-v1 commissioning evidence is legacy-unqualified.")
+                continue
+            if (
+                record.instrument_type != instrument_kind
+                or record.instrument_id != binding.instrument_id
+                or record.channel_id != binding.channel_id
+                or record.binding_id != binding.binding_id
+                or record.primary_unit != expected_unit
+                or record.secondary_unit != expected_unit
+            ):
+                statuses.append("INVALID")
+                failures.append(f"{prefix}: commissioning identity or canonical unit basis is inconsistent.")
+                continue
+            diagnostics = record.validate_binding(binding, channel)
+            if diagnostics:
+                statuses.append("INVALID")
+                failures.extend(f"{prefix}: {item}" for item in diagnostics)
+            else:
+                statuses.append("QUALIFIED")
+        if statuses and all(item == "QUALIFIED" for item in statuses):
+            return "QUALIFIED", ()
+        if "INVALID" in statuses:
+            return "INVALID", tuple(failures)
+        if "LEGACY-UNQUALIFIED" in statuses:
+            return "LEGACY-UNQUALIFIED", tuple(failures)
+        return "NOT COMMISSIONED", tuple(failures)
 
     def read_protection_measurement_bindings(
         self, *, protection_element_id: str | None = None, relay_id: str | None = None
