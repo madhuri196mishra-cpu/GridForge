@@ -3032,3 +3032,12 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - Added transactional zone create/update/delete commands and a detached Application read API. The service validates project identity, protected-object existence/type, active Relay identities, Breaker trip targets, and canonical Protection element/measurement-binding membership.
 - Command handlers use immutable zone payloads and cross-check duplicated command identity metadata. Create/update/delete each register inverse operations for Application transaction rollback and undo history.
 - Not accepted: Protection zone UI authoring, topology revision freshness, coverage validation, trip-path/coordination integration, save/reopen and GUI acceptance. No tests or runtime checks run.
+
+
+[2026-12-19 — Libraries, Reports and cross-workspace integration; reconciled to #1696 head b24384dc4f32103d4ac276b55d579248f4a2e32d]
+- Added a dedicated Libraries WorkspaceDefinition/Area/LibraryEditor and chrome/menu navigation. Project remains the SLD Explorer focus surface; Libraries no longer aliases the Equipment panel.
+- Equipment Library and Model Library read the canonical EquipmentRegistry and attached EngineeringParameterDefinition/CreationDefinition schemas. Equipment/model activation uses ToolManager. Project Models are read-only Application.read_network projections; project-specific edits remain through PropertiesPanelWidget and Application commands.
+- Project object identity is (project_id, activation_generation, object_id). Selecting an object hands its exact object ID to SelectionManager and returns to SLD Properties. Project lifecycle and relevant network events refresh the inventory; subscriptions dispose with the view.
+- Added an independent Library Messages panel fed by the same ApplicationEventMessagesProjection and ValidationProjection. Action failures and targeted diagnostics are mirrored; diagnostic navigation activates SLD before focusing the exact target.
+- Reports navigation reuses the existing StudyEditor/ReportsWorkspaceView and StudyProjection identity for live/archive/transient/comparison views; no duplicate result authority.
+- Added regression source for workspace registration, model-schema catalogue, project identity selection and ToolManager activation. Tests not executed. Plugin-owned numerical model-family catalogue integration and interactive workspace acceptance remain OPEN.
