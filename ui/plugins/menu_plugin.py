@@ -333,6 +333,7 @@ def default_menus() -> tuple[MenuSpec, ...]:
             a("view.control_workspace", "Control Workspace"),
             a("view.protection_workspace", "Protection Workspace"),
             a("view.study_workspace", "Study Workspace"),
+            a("view.libraries_workspace", "Libraries", separator_before=True),
             a("view.topology", "Network Topology", separator_before=True),
             a("view.map", "Geographic / Layout Map"),
             a("view.reports", "Study Reports"),
