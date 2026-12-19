@@ -2940,3 +2940,10 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - Ported Application lifecycle regression source covering exact prior-cycle/mapping restoration after a forced post-Control activation failure, successful project replacement, scheduler fencing, MeasurementChannel generation rebinding and close-time deactivation.
 - PR #1914 was based on the previous canonical head and overlapped the three engineering registers. Production/test source was reconciled selectively; no wholesale stale-branch merge was performed. The three canonical registers were updated on the current PR #1696 branch.
 - CTL-10 remains IMPLEMENTED — UNACCEPTED. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+
+### CTL-06 — whole-project clone/fork package lifecycle integration (2026-12-19)
+- Engineer-facing Application API now exposes `duplicate_project(source_path, target_path, mode="clone"|"fork")` through the Application-owned ProjectLifecycleService and ProjectPersistenceService composition.
+- The source package is validated before duplication; clone preserves Control component incarnation UUIDs, while independent fork remaps all Control-owned incarnation references using the existing single-map ControlConfiguration contract. Both rebind explicit project_id provenance and create a distinct package without activating it.
+- Added source regressions for whole-package clone/fork, component/connection/dependency identity, presentation project provenance, collision/source immutability and Application lifecycle non-activation.
+- Evidence status: source authored and fetched back; no tests or GUI journey executed. UI workflow, broader project-domain provenance audit, save/reopen and end-to-end acceptance remain open. CTL-06 remains IMPLEMENTED — UNACCEPTED.
