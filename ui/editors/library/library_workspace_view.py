@@ -501,7 +501,7 @@ class LibraryWorkspaceView(QWidget):
 
     def activate_tab(self, tab_id: str) -> None:
         """Select one stable library navigation destination."""
-        indices = {"equipment": 0, "models": 1, "project": 2}
+        indices = {"equipment": 0, "models": 1, "providers": 2, "project": 3}
         if tab_id not in indices:
             raise KeyError(f"Unknown library destination: {tab_id!r}")
         self._tabs.setCurrentIndex(indices[tab_id])
