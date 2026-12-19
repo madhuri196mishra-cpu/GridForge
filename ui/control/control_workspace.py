@@ -76,6 +76,9 @@ class _LadderView(QGraphicsView):
     def fit_content(self) -> None:
         self._navigation.fit_content()
 
+    def dispose(self) -> None:
+        self._navigation.dispose()
+
     def mousePressEvent(self, event) -> None:
         if event.button() == 1:
             point = self.mapToScene(event.position().toPoint())
@@ -1270,6 +1273,7 @@ class ControlWorkspace(QWidget):
         except (RuntimeError, TypeError):
             pass
         self._interaction.clear_project_state()
+        self._view.dispose()
         self._coordinator.dispose()
 
 
