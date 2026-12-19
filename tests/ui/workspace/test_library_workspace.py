@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
 
 from core.application.creation_schema import EngineeringParameterDefinition
 from ui.editors.library.library_workspace_view import LibraryWorkspaceView
