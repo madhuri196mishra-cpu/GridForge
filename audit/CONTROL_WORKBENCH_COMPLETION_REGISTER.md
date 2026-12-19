@@ -358,3 +358,10 @@ Source presence is not acceptance. An authored test is not a passed test. Static
 - Ported Application lifecycle regression source covering exact prior-cycle/mapping restoration after a forced post-Control activation failure, successful project replacement, scheduler fencing, MeasurementChannel generation rebinding and close-time deactivation.
 - PR #1914 was based on the previous canonical head and overlapped the three engineering registers. Production/test source was reconciled selectively; no wholesale stale-branch merge was performed. The three canonical registers were updated on the current PR #1696 branch.
 - CTL-10 remains IMPLEMENTED — UNACCEPTED. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+
+### CTL-06 — whole-project clone/fork package lifecycle integration (2026-12-19)
+- Added the persistence-owned package duplication API with clone/fork mode selection, a new project identity, recursive rebinding of explicit project_id provenance, canonical source validation and fail-closed destination collision handling.
+- Connected the API through ProjectLifecycleService and Application bootstrap; Application.duplicate_project() creates a detached package and does not activate it or change the current project.
+- Clone preserves Control component incarnation UUIDs; fork remaps component, Ladder element, connection, dependency and action-binding incarnation references atomically through ControlConfiguration.
+- Added regression source for clone/fork persistence, provenance rebinding, source immutability, collision handling and lifecycle composition. Not executed. CTL-06 remains IMPLEMENTED — UNACCEPTED pending full UI and save/reopen acceptance and authorized verification.
