@@ -399,6 +399,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "library": "library-editor",
             "libraries": "library-editor",
             "reports": "study-editor",
         }
@@ -444,6 +445,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "library": "library-editor",
             "libraries": "library-editor",
         }.get(editor_type, editor_type)
         editor = self._host.widget(editor_id)
@@ -466,6 +468,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "library": "library-editor",
             "libraries": "library-editor",
         }.get(editor_type, editor_type)
         editor = self._host.widget(editor_id)
@@ -485,6 +488,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "library": "library-editor",
             "libraries": "library-editor",
         }.get(editor_type, editor_type)
         editor = self._host.widget(editor_id)
@@ -561,6 +565,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "library": "library-editor",
             "libraries": "library-editor",
         }.get(editor_type, editor_type)
         editor = self._host.widget(editor_id)
@@ -595,6 +600,7 @@ class ControlSurfaceHost(QWidget):
             "control": "control-editor",
             "protection": "protection-editor",
             "study": "study-editor",
+            "library": "library-editor",
             "libraries": "library-editor",
         }.get(editor_type, editor_type)
         editor = self._host.widget(editor_id)
