@@ -2909,3 +2909,12 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - Core `LogicComponentRecord` now owns a validated immutable UUID; LogicEngine exposes active identity; Ladder element references carry it and restore preserves it. AddControlComponent allocates the UUID at immutable command construction; the Application service passes it into Core. Application read models expose it; RemoveControlComponent accepts an expected UUID and the service rejects mismatches. Removal undo and in-place replacement rollback restore the original UUID.
 - Control persistence now writes nested schema v2 with component and Ladder-reference UUIDs. Schema v1 loads through deterministic UUIDv5 migration scoped to project/program/component; migrated configurations save as v2. V2 Ladder-reference mismatch and duplicate component UUID checks fail closed.
 - Added source regressions in `tests/core/control/test_component_incarnation_identity.py`; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run. Remaining: endpoint/action-binding reference propagation, stale-safe UI command/selection callers, atomic fork remapping and full CTL-06 journey acceptance.
+
+
+### CTL-10 — Control project activation/bootstrap/deactivation lifecycle (2026-12-19)
+
+- Corrected the transactional rollback gap in `core/application/bootstrap.py`: project activation snapshots the exact pre-candidate `ControlCycleService` and restores it alongside the previous Control configuration, ControlEngine generation and signal-mapping owner.
+- Reason: candidate activation rebuilds the cycle when installing its mapping. The previous compensation restored the mapping fields but did not restore the cycle object, so a later activation-stage failure could leave the restored project executing with the rejected candidate cycle/mapping.
+- Added Application lifecycle regression source for failed activation after Control state installation, exact cycle/mapping restoration, successful project replacement, scheduler stop/fencing, MeasurementChannel project/generation rebinding and close-time deactivation.
+- Existing Application lifecycle remains authoritative: `ProjectLifecycleService` transaction/rollback, Application transition fence, `ControlEngine`, `ControlApplicationService`, and `MeasurementChannelService`. No second runtime owner or UI lifecycle logic introduced.
+- Status: IMPLEMENTED — UNACCEPTED. Static source/fetch-back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
