@@ -60,6 +60,7 @@ class LibraryWorkspaceView(QWidget):
         self._selected_definition_type: str | None = None
         self._selected_model_type: str | None = None
         self._selected_project_object_id: str | None = None
+        self._project_scope: tuple[str | None, int | None] = (None, None)
 
         self._search = QLineEdit(self)
         self._search.setObjectName("LibrarySearch")
@@ -249,7 +250,24 @@ class LibraryWorkspaceView(QWidget):
             "Project-specific values are edited on the selected project instance."
         )
 
+    def _current_project_scope(self) -> tuple[str | None, int | None]:
+        lifecycle = getattr(self._application, "project_lifecycle", None)
+        context = getattr(lifecycle, "context", None)
+        project_id = getattr(context, "project_id", None)
+        generation = getattr(lifecycle, "activation_generation", None)
+        normalized_project = project_id.strip() if isinstance(project_id, str) and project_id.strip() else None
+        try:
+            normalized_generation = int(generation) if generation is not None else None
+        except (TypeError, ValueError):
+            normalized_generation = None
+        return normalized_project, normalized_generation
+
     def _refresh_project_inventory(self) -> None:
+        scope = self._current_project_scope()
+        if scope != self._project_scope:
+            self._selected_project_object_id = None
+            self._project_details.clear()
+            self._project_scope = scope
         selected = self._selected_project_object_id
         network = self._application.read_network()
         elements = tuple(getattr(network, "elements", ()) or ())
@@ -272,6 +290,7 @@ class LibraryWorkspaceView(QWidget):
                 item = QTableWidgetItem(str(value))
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, object_id)
+                    item.setData(Qt.ItemDataRole.UserRole + 1, self._project_scope)
                 self._project_table.setItem(row, column, item)
             if object_id == selected:
                 selected_row = row
@@ -294,6 +313,8 @@ class LibraryWorkspaceView(QWidget):
             return
         self._selected_project_object_id = object_id
         self._project_details.clear()
+        self._project_details.addItem(f"Project scope: {self._project_scope[0] or 'unbound'}")
+        self._project_details.addItem(f"Activation generation: {self._project_scope[1] if self._project_scope[1] is not None else 'unbound'}")
         self._project_details.addItem(f"Stable project object identity: {object_id}")
         self._project_details.addItem(f"Equipment type: {self._project_table.item(row, 1).text()}")
         self._project_details.addItem(
