@@ -3113,3 +3113,12 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 ### SH-06 — Motor telemetry activation-scoped projection (2026-12-19)
 - Motor telemetry read-model summaries now retain project_id and activation_generation. Publisher forwards those values from StudyCompleted; dashboard queued-event delivery compares both values with the stored summary before chart updates.
 - Missing, partial or mismatched provenance is not rendered as active telemetry. This is a UI projection fence; it does not alter solver calculations or engineering result ownership. Other plugin consumers and GUI acceptance remain outstanding. No tests/runtime checks run.
+
+
+### LIB-04 — commissioning qualification across Control and Studies (2026-12-19; reconciled to #1696 head 2896b149)
+
+- Application MeasurementChannelReadService now returns detached instrument source family, commissioning qualification status and qualification diagnostics alongside the existing sample/freshness contract. It resolves evidence from active Application-owned Protection bindings; CT/PT/CVT without an exact qualified schema-v2 record are not qualified. Non-instrument channels are marked NOT_REQUIRED.
+- Control authoring/mapping validation rejects an instrument-backed CT/PT/CVT channel unless its commissioning status is QUALIFIED. The shared runtime ControlSignalMapping resolver independently rejects NOT COMMISSIONED, LEGACY-UNQUALIFIED and INVALID channels with diagnostics; static and Dynamic Control use the same resolution boundary.
+- ProtectionConfigurationService.validate_measurement_binding_associations reports missing commissioning evidence; schema-v1 records remain legacy-unqualified and schema-v2 records must match the authoritative instrument, binding, channel, phase, terminal, polarity and canonical secondary unit contract. Protection Study evaluation uses this existing Application validation boundary.
+- StudyReadService marks a Protection Study result as ineligible engineering evidence unless the underlying ProtectionStudyResult status is evaluated. Blocked/partial Protection outcomes therefore cannot be presented as eligible evidence through the live Study result read model.
+- Journey status: **PARTIAL — SOURCE ONLY**. Unified Reports live/archive evidence disposition, generic study source-channel lineage where relevant, persistence/migration round-trip and interactive acceptance remain open. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
