@@ -4486,6 +4486,21 @@ class Application:
     def save_project_as(self, path: str) -> ProjectContext:
         return self._save_project_scoped(path, save_as=True)
 
+    def duplicate_project(
+        self,
+        source_path: str,
+        target_path: str,
+        *,
+        mode: str = "clone",
+        name: str | None = None,
+        project_id: str | None = None,
+    ) -> ProjectContext:
+        """Create a detached whole-project clone or independent fork package."""
+        self._study_service.ensure_no_active_studies()
+        return self.project_lifecycle.duplicate_project(
+            source_path, target_path, mode=mode, name=name, project_id=project_id
+        )
+
     def close_project(self, *, decision: ProjectTransitionDecision | str | None = None) -> ProjectContext | None:
         self._study_service.ensure_no_active_studies()
         if not self._prepare_project_transition(decision, discard_before_transition=False):
