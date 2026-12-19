@@ -22509,3 +22509,23 @@ Target: PR #1696 / ui-rebuild/engineering-workbench-foundation
 
 
 [2026-12-19] SH-06 — queued Protection event and Control result activation fences — ui/protection/protection_workspace.py, ui/control/control_workspace.py: Protection worker-event queue now snapshots project ID/activation generation and drops queued deliveries if the live activation changes; optional event identity metadata is checked, and no-project queued delivery is restricted to ProjectClosed. Control cycle result presentation now requires exact active project ID and activation generation before the existing Control runtime-generation check. Commits: 2bcde867185badd983d3c4cbf98b3329b1394ae5, 6d9ec1c3bb01e4f42d96dd1f07382c00c19a9de5. Source-only review/fetch-back; no tests/imports/compilation/CI/startup/runtime/GUI/numerical checks run. SH-06 remains PARTIAL; event producer metadata, remaining asynchronous completion paths and project/document acceptance remain open.
+
+
+### 2026-12-19 — CTL-02 project-scoped Control Explorer hierarchy
+
+- Added `ui/control/control_explorer.py`, a read-only tree projection of the immutable `ControlProgramReadModel`: Project → Ladder Program → ordered Rungs → Components, with a separate Unassigned components group for components not attached to a current rung.
+- Explorer nodes carry only stable project/program/rung/component identities; it does not create or mutate engineering state. Rung/component navigation emits typed selection requests and is routed through the existing `LadderInteraction` selection owner and canonical `SelectionManager` path.
+- `ControlWorkspace` refreshes the hierarchy from `Application.read_control()`, mirrors canvas selection into the Explorer, clears project-bound nodes on deactivation, and avoids restoring a selected identity across a project switch.
+- Exposed `ControlWorkspace.editor_explorer` for injection into the existing `ControlEditor` Explorer region. `ControlEditor` already accepts an `explorer` widget, but `ControlSurfaceHost` currently does not pass it; this is an explicit Subhendu-owned shared-host integration dependency and was not changed by Madhuri.
+- The current Control read model has one Ladder Program and Rungs, not a routine collection; no synthetic routine layer was invented.
+- Added source regression coverage for hierarchy, selection identity, programmatic selection feedback suppression and project-switch selection clearing in `tests/ui/test_control_explorer.py`.
+- Source commit: `cb1e1ed891e5061669dfd05695bfd88817172b28`; base PR #1696 head: `214a781728535497b723c46a5a67915479400869`.
+- Status: **IN PROGRESS** — Explorer projection and workspace selection bridge implemented; visible shared Editor-region injection awaits Subhendu's `ControlSurfaceHost` wiring. Static source review only; no tests/imports/compilation/CI/startup/runtime/GUI/numerical checks were run.
+
+
+### 2026-12-19 — CTL-08 structured Application execution errors at the Ladder UI boundary
+
+- `LadderInteraction.place()` routes component placement/removal/move and signal connect/disconnect through a shared UI-boundary command adapter.
+- Structured `ApplicationError`/`ExecutionError` failures become status feedback with stable code/message; transient preview is cleared, retry interaction/source selection is preserved, and unexpected programming exceptions are not swallowed.
+- Added source regression coverage in `tests/ui/test_ladder_interaction_errors.py`.
+- Status: **IMPLEMENTED — UNACCEPTED for this subtask; CTL-08 remains PARTIAL**. Remaining: SnapIntent normalization, activation ownership, zoom-step caller contract and icon-registration audit. Source commit is carried forward in this reconciled branch; no runtime acceptance claimed.

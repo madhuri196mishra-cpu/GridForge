@@ -105,14 +105,14 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 ## Tranche 4 — Control workspace
 
 ### Workspace and component authoring
-- [ ] CTL-01 Complete Control activation through shared shell and canonical Tool Shelf/action routing.
-- [ ] CTL-02 Complete Control Explorer hierarchy and project-scoped program/routine/component navigation.
+- [ ] CTL-01 Complete Control activation through shared shell and canonical Tool Shelf/action routing. **IMPLEMENTED — UNACCEPTED (source-reviewed):** `main.py`, `ui/control/control_surface_host.py`, `ui/control/control_workspace.py` and `ui/editors/control/control_editor.py` already register the canonical Control workspace, editor-scoped ToolShelf activation and active-tool projection through the shared WorkspaceController. Runtime/GUI acceptance remains pending.
+- [ ] CTL-02 Complete Control Explorer hierarchy and project-scoped program/routine/component navigation. **IN PROGRESS:** read-only Project → Ladder Program → Rungs → Components projection and workspace selection bridge implemented in `ui/control/control_explorer.py` and `ui/control/control_workspace.py`; `ControlWorkspace.editor_explorer` exposed. Subhendu-owned `ControlSurfaceHost` must pass this widget to the existing `ControlEditor(explorer=...)` region before visible shell integration. Current read model has no routine collection; no synthetic routine layer added.
 - [ ] CTL-03 Complete ladder canvas layout, rung authoring, insertion, move preview/commit, removal, selection and zoom.
 - [ ] CTL-04 Complete palette-to-canvas journeys for NO/NC contacts, coils, set/reset, TON/TOF/TP timers, latches, logic gates, interlocks and undervoltage comparator.
 - [ ] CTL-05 Complete configuration Inspector editors and validation for every capability descriptor.
 - [ ] CTL-06 Complete component connection/disconnection with typed port validation and clear diagnostics.
 - [ ] CTL-07 Complete action binding create/edit/remove with correct distinction between Control ID, component ID and input/output identity.
-- [ ] CTL-08 Complete SnapIntent normalization, Control tool activation ownership, zoom-step caller contract, UI-boundary ExecutionError handling and unresolved icon registration audit.
+- [ ] CTL-08 Complete SnapIntent normalization, Control tool activation ownership, zoom-step caller contract, UI-boundary ExecutionError handling and unresolved icon registration audit. **PARTIAL:** structured ApplicationError/ExecutionError handling for placement, removal, move and signal connect/disconnect implemented and source-reviewed; stable status feedback, preview cleanup and retry-state preservation added. Remaining: SnapIntent normalization, activation ownership contract, zoom-step caller contract and icon-registration audit.
 - [ ] CTL-09 Complete signal mapping authoring from engineering source to exact Control destination, including signal type, phase/basis, unit, quality and timestamp-domain validation.
 
 ### Control execution, feedback and interlocks
@@ -366,3 +366,22 @@ The branch contains a substantial SLD four-region foundation, canonical Tool She
 - ProtectionWorkspace now captures the active project ID and ProjectLifecycle activation generation when a worker-published non-Study Application event enters the Qt queue. Delivery is discarded if the live activation changed; optional event project/generation metadata must agree. A no-project queued event is accepted only for ProjectClosed, preventing delayed close notifications from clearing a newly opened project's Protection presentation or selection.
 - ControlWorkspace now independently checks each completed ControlCycleResult project ID and activation generation against the live ProjectLifecycle before presentation, in addition to the existing control-runtime-generation check. Missing, malformed, stale or foreign activation identity fails closed and clears stale execution presentation.
 - SH-06 remains PARTIAL. Remaining: audit event producers for project/generation metadata, audit other asynchronous workspace completion paths, and complete document/project transition and GUI acceptance. Source-only review/fetch-back; no tests/imports/compilation/CI/startup/runtime/GUI/numerical checks.
+
+
+### 2026-12-19 — CTL-02 project-scoped Control Explorer hierarchy
+
+- Added `ui/control/control_explorer.py`, a read-only tree projection of the immutable `ControlProgramReadModel`: Project → Ladder Program → ordered Rungs → Components, with a separate Unassigned components group for components not attached to a current rung.
+- Explorer nodes carry only stable project/program/rung/component identities; it does not create or mutate engineering state. Rung/component navigation emits typed selection requests and is routed through the existing `LadderInteraction` selection owner and canonical `SelectionManager` path.
+- `ControlWorkspace` refreshes the hierarchy from `Application.read_control()`, mirrors canvas selection into the Explorer, clears project-bound nodes on deactivation, and avoids restoring a selected identity across a project switch.
+- Exposed `ControlWorkspace.editor_explorer` for injection into the existing `ControlEditor` Explorer region. `ControlEditor` already accepts an `explorer` widget, but `ControlSurfaceHost` currently does not pass it; this is an explicit Subhendu-owned shared-host integration dependency and was not changed by Madhuri.
+- The current Control read model has one Ladder Program and Rungs, not a routine collection; no synthetic routine layer was invented.
+- Added source regression coverage for hierarchy, selection identity, programmatic selection feedback suppression and project-switch selection clearing in `tests/ui/test_control_explorer.py`.
+- Source commit: `cb1e1ed891e5061669dfd05695bfd88817172b28`; base PR #1696 head: `214a781728535497b723c46a5a67915479400869`.
+- Status: **IN PROGRESS** — Explorer projection and workspace selection bridge implemented; visible shared Editor-region injection awaits Subhendu's `ControlSurfaceHost` wiring. Static source review only; no tests/imports/compilation/CI/startup/runtime/GUI/numerical checks were run.
+
+### 2026-12-19 — CTL-08 structured Application execution errors at the Ladder UI boundary
+
+- `LadderInteraction.place()` routes component placement/removal/move and signal connect/disconnect through a shared UI-boundary command adapter.
+- Structured `ApplicationError`/`ExecutionError` failures become status feedback with stable code/message; transient preview is cleared, retry interaction/source selection is preserved, and unexpected programming exceptions are not swallowed.
+- Added source regression coverage in `tests/ui/test_ladder_interaction_errors.py`.
+- Status: **IMPLEMENTED — UNACCEPTED for this subtask; CTL-08 remains PARTIAL**. Remaining: SnapIntent normalization, activation ownership, zoom-step caller contract and icon-registration audit. Source commit is carried forward in this reconciled branch; no runtime acceptance claimed.
