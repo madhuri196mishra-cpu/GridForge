@@ -93,7 +93,11 @@ class LibraryEditor(QWidget):
             frame = self._region_widgets.get(region_id)
             if frame is not None:
                 frame.setVisible(bool(getattr(region, "visible", True)))
-                frame.setMinimumWidth(int(getattr(region, "minimum_size", 0) or 0))
+                minimum = int(getattr(region, "minimum_size", 0) or 0)
+                if region_id in {"explorer", "canvas"}:
+                    frame.setMinimumWidth(minimum)
+                elif region_id in {"header", "diagnostics", "status"}:
+                    frame.setMinimumHeight(minimum)
                 value = getattr(region, "preferred_size", None)
                 if value is not None:
                     preferred[region_id] = int(value)
