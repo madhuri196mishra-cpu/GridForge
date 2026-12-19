@@ -20,6 +20,7 @@ from ui.core.qt import (
 from core.application.errors import ApplicationError
 from core.application.commands.control_commands import (
     AddLadderRung,
+    InsertLadderRung,
     DisconnectControlSignals,
     MoveLadderRung,
     RemoveControlComponent,
@@ -27,6 +28,7 @@ from core.application.commands.control_commands import (
     SetLadderRungEnabled,
 )
 from ui.canvas.control_canvas import ControlCanvas
+from ui.canvas.navigation_controller import NavigationController
 from .control_tool_palette import ControlToolDescriptor, ControlToolRegistry
 from .control_inspector import ControlInspector
 from .control_status_bar import ControlStatusBar
@@ -42,22 +44,35 @@ class _LadderView(QGraphicsView):
         super().__init__(scene, parent)
         self.setObjectName("ControlLadderView")
         self._interaction = interaction
+        self._navigation = NavigationController(self)
         self.setMouseTracking(True)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-    def mouseMoveEvent(self, event) -> None:
-        point = self.mapToScene(event.position().toPoint())
-        self._interaction.preview(point.x(), point.y())
-        super().mouseMoveEvent(event)
-
     def showEvent(self, event) -> None:
         super().showEvent(event)
         scene = self.scene()
         if scene is not None and scene.items():
-            self.fitInView(scene.sceneRect(), Qt.KeepAspectRatio)
+            self._navigation.fit_content()
+
+    def wheelEvent(self, event) -> None:
+        if self._navigation.handle_wheel(event):
+            return
+        super().wheelEvent(event)
+
+    def zoom_in(self) -> None:
+        self._navigation.zoom_in()
+
+    def zoom_out(self) -> None:
+        self._navigation.zoom_out()
+
+    def fit_content(self) -> None:
+        self._navigation.fit_content()
+
+    def dispose(self) -> None:
+        self._navigation.dispose()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == 1:
@@ -66,8 +81,25 @@ class _LadderView(QGraphicsView):
                 self._interaction.place(point.x(), point.y())
             else:
                 self._interaction.select_at(point.x(), point.y())
+                self._interaction.begin_rung_reorder(point.x(), point.y())
             return
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        point = self.mapToScene(event.position().toPoint())
+        if self._interaction.rung_reorder_active and event.buttons() & Qt.LeftButton:
+            self._interaction.preview_rung_reorder(point.y())
+            event.accept()
+            return
+        self._interaction.preview(point.x(), point.y())
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton and self._interaction.rung_reorder_active:
+            self._interaction.commit_rung_reorder()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class ControlWorkspace(QWidget):
@@ -145,6 +177,7 @@ class ControlWorkspace(QWidget):
         self._toolbar = ControlToolbar(
             application=application,
             on_add_rung=self._add_rung,
+            on_insert_rung=self._insert_rung_before_selected,
             on_remove_rung=self._remove_rung,
             on_toggle_rung=self._toggle_rung,
             on_move_rung_up=self._move_rung_up,
@@ -187,6 +220,20 @@ class ControlWorkspace(QWidget):
         cycle_time_layout.addStretch(1)
         self._refresh_scheduler_controls("stopped")
         surface_layout.addLayout(cycle_time_layout)
+        navigation_layout = QHBoxLayout()
+        navigation_layout.setContentsMargins(6, 2, 6, 2)
+        navigation_layout.addWidget(QLabel("Canvas navigation", self._editor_surface))
+        zoom_in_button = QPushButton("Zoom In", self._editor_surface)
+        zoom_out_button = QPushButton("Zoom Out", self._editor_surface)
+        fit_button = QPushButton("Fit", self._editor_surface)
+        zoom_in_button.clicked.connect(self._view.zoom_in)
+        zoom_out_button.clicked.connect(self._view.zoom_out)
+        fit_button.clicked.connect(self._view.fit_content)
+        navigation_layout.addWidget(zoom_in_button)
+        navigation_layout.addWidget(zoom_out_button)
+        navigation_layout.addWidget(fit_button)
+        navigation_layout.addStretch(1)
+        surface_layout.addLayout(navigation_layout)
         surface_layout.addWidget(self._toolbar, 0)
         surface_layout.addWidget(self._view, 1)
         surface_layout.addWidget(self._execution_report, 0)
@@ -891,6 +938,27 @@ class ControlWorkspace(QWidget):
         order = max((int(rung.order) for rung in model.rungs), default=-1) + 1
         self._execute_control_command(AddLadderRung(rung_id=f"control-rung-{uuid4().hex[:12]}", order=order))
 
+    def _insert_rung_before_selected(self) -> None:
+        rung_id = self._interaction.selected_rung_id
+        if rung_id is None:
+            self._status.set_status("Select a ladder rung before inserting a new rung.")
+            return
+        try:
+            model = self._application.read_control()
+        except RuntimeError:
+            self._status.set_status("Insert Rung requires an active project.")
+            return
+        selected = next((item for item in model.rungs if str(item.rung_id) == str(rung_id)), None)
+        if selected is None:
+            self._status.set_status("The selected rung is no longer in the active project.")
+            return
+        self._execute_control_command(
+            InsertLadderRung(
+                rung_id=f"control-rung-{uuid4().hex[:12]}",
+                order=int(selected.order),
+            )
+        )
+
     def _remove_rung(self) -> None:
         rung_id = self._interaction.selected_rung_id
         if rung_id is None:
@@ -1200,6 +1268,7 @@ class ControlWorkspace(QWidget):
         except (RuntimeError, TypeError):
             pass
         self._interaction.clear_project_state()
+        self._view.dispose()
         self._coordinator.dispose()
 
 
