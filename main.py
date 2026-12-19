@@ -441,8 +441,9 @@ def _build_application_impl(
 
     def _select_library_project_object(object_id: str) -> None:
         """Resolve Library project identity into the canonical SLD Properties selection."""
-        canvas_composition.selection_manager.select_single(object_id)
         _activate_workspace(SLD_WORKSPACE_ID, "sld")
+        canvas_composition.selection_manager.select_single(object_id)
+        engineering_context.update(selected_ids=(object_id,))
 
     workspace_surface_host = ControlSurfaceHost(
         surfaces={
