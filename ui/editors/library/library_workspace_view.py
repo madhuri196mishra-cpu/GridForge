@@ -20,11 +20,18 @@ from ui.core.qt import (
     QVBoxLayout,
     QWidget,
     Qt,
+    Signal,
+)
+from core.application.events import (
+    ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged, NetworkCommitted,
+    ProjectClosed, ProjectLoaded,
 )
 
 
 class LibraryWorkspaceView(QWidget):
     """Search canonical equipment/model definitions and inspect project instances."""
+
+    _refresh_requested = Signal(object)
 
     def __init__(
         self,
@@ -44,6 +51,11 @@ class LibraryWorkspaceView(QWidget):
         self._application = application
         self._equipment_registry = equipment_registry
         self._tool_manager = tool_manager
+        self._event_bus = getattr(application, "event_bus", None)
+        self._event_types = (ProjectLoaded, ProjectClosed, ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged, NetworkCommitted)
+        self._event_callback = self._on_application_event
+        self._refresh_requested.connect(self._refresh_from_event)
+        self._subscriptions: list[tuple[type, Any]] = []
         self._definitions: tuple[Any, ...] = ()
         self._selected_definition_type: str | None = None
         self._selected_model_type: str | None = None
@@ -126,6 +138,13 @@ class LibraryWorkspaceView(QWidget):
         self._project_table.itemSelectionChanged.connect(self._show_project_details)
         self._equipment_activate.clicked.connect(self.activate_selected_equipment)
         self._model_activate.clicked.connect(self.activate_selected_model)
+        if self._event_bus is not None:
+            subscribe = getattr(self._event_bus, "subscribe", None)
+            if callable(subscribe):
+                for event_type in self._event_types:
+                    subscribe(event_type, self._event_callback)
+                    self._subscriptions.append((event_type, self._event_callback))
+        self.destroyed.connect(self._dispose_event_subscriptions)
         self.refresh()
 
     @staticmethod
@@ -141,7 +160,9 @@ class LibraryWorkspaceView(QWidget):
         for parameter in tuple(getattr(definition, "engineering_parameters", ()) or ()):
             values.append(
                 f"Parameter {parameter.parameter_id}: {parameter.display_name}; "
-                f"unit={parameter.unit}; required={parameter.required}"
+                f"unit={parameter.unit}; datatype={parameter.datatype}; "
+                f"required_before_create={parameter.required_before_create}; "
+                f"default={parameter.default_value!r}; min={parameter.minimum}; max={parameter.maximum}"
             )
         creation = getattr(definition, "creation_definition", None)
         if creation is not None:
@@ -300,6 +321,20 @@ class LibraryWorkspaceView(QWidget):
             f"Activated {definition.display_name} through the canonical ToolManager "
             f"({getattr(tool, 'tool_id', definition.tool_id)})."
         )
+
+    def _on_application_event(self, event: object) -> None:
+        """Marshal project/network lifecycle refreshes onto this widget thread."""
+        self._refresh_requested.emit(event)
+
+    def _refresh_from_event(self, _event: object) -> None:
+        self.refresh()
+
+    def _dispose_event_subscriptions(self, _object: object | None = None) -> None:
+        unsubscribe = getattr(self._event_bus, "unsubscribe", None)
+        if callable(unsubscribe):
+            for event_type, callback in self._subscriptions:
+                unsubscribe(event_type, callback)
+        self._subscriptions.clear()
 
     def set_editor_context(self, context: object | None) -> None:
         """Refresh project-scoped inventory when the workspace context changes."""
