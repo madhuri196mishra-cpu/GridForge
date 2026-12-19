@@ -401,7 +401,6 @@ class ControlSurfaceHost(QWidget):
             "study": "study-editor",
             "libraries": "library-editor",
             "reports": "study-editor",
-            "libraries": "library-editor",
         }
         canonical_id = aliases.get(surface_id, surface_id)
         self._host.activate(canonical_id, area=area, region_id=region_id, context=context)
