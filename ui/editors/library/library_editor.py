@@ -62,6 +62,20 @@ class LibraryEditor(QWidget):
     def region_widget(self, region_id: str) -> QWidget | None:
         return self._region_widgets.get(region_id)
 
+    def region_visibility(self, region_id: str) -> bool | None:
+        frame = self._region_widgets.get(region_id)
+        return None if frame is None else not frame.isHidden()
+
+    def set_region_visible(self, region_id: str, visible: bool, *, user: bool = True) -> None:
+        if not isinstance(visible, bool):
+            raise TypeError("visible must be bool.")
+        frame = self._region_widgets.get(region_id)
+        if frame is None:
+            raise KeyError(f"Unknown Libraries region: {region_id!r}")
+        if region_id in {"header", "canvas", "status"} and not visible:
+            raise ValueError(f"Structural region {region_id!r} cannot be hidden.")
+        frame.setVisible(visible)
+
     def workspace_region_visibility(self) -> dict[str, bool]:
         return {key: not value.isHidden() for key, value in self._region_widgets.items()}
 
