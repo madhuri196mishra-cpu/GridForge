@@ -13,7 +13,7 @@ from .commands.control_commands import (
     ADD_CONTROL_COMPONENT, REMOVE_CONTROL_COMPONENT,
     CONNECT_CONTROL_SIGNALS, DISCONNECT_CONTROL_SIGNALS,
     ADD_LOGIC_DEPENDENCY, REMOVE_LOGIC_DEPENDENCY,
-    ADD_LADDER_RUNG, REMOVE_LADDER_RUNG, MOVE_LADDER_ELEMENT,
+    ADD_LADDER_RUNG, INSERT_LADDER_RUNG, REMOVE_LADDER_RUNG, MOVE_LADDER_ELEMENT,
     UPDATE_CONTROL_COMPONENT, SET_LADDER_RUNG_ENABLED, MOVE_LADDER_RUNG,
     ADD_CONTROL_ACTION_BINDING, REMOVE_CONTROL_ACTION_BINDING, ADD_CONTROL_INTERLOCK, REMOVE_CONTROL_INTERLOCK,
     ADD_DYNAMIC_CONTROL_ASSOCIATION, REMOVE_DYNAMIC_CONTROL_ASSOCIATION,
@@ -66,6 +66,7 @@ class ControlCommandHandlers:
             ADD_LOGIC_DEPENDENCY: self._guard(self.add_dependency),
             REMOVE_LOGIC_DEPENDENCY: self._guard(self.remove_dependency),
             ADD_LADDER_RUNG: self._guard(self.add_rung),
+            INSERT_LADDER_RUNG: self._guard(self.insert_rung),
             REMOVE_LADDER_RUNG: self._guard(self.remove_rung),
             MOVE_LADDER_ELEMENT: self._guard(self.move_element),
             UPDATE_CONTROL_COMPONENT: self._guard(self.update_component),
@@ -117,6 +118,9 @@ class ControlCommandHandlers:
 
     def add_rung(self, command, context, transaction):
         return self._service.add_rung(transaction, **dict(command.payload))
+
+    def insert_rung(self, command, context, transaction):
+        return self._service.insert_rung(transaction, **dict(command.payload))
 
     def remove_rung(self, command, context, transaction):
         return self._service.remove_rung(transaction, **dict(command.payload))
