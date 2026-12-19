@@ -72,7 +72,7 @@ from ui.sld.sld_read_synchronizer import SLDReadSynchronizer
 from ui.workspace.project_workspace import ProjectWorkspaceLifecycle
 from ui.workspace.project_workspace_adapter import ProjectWorkspaceApplicationAdapter, ProjectWorkspaceChanged
 from ui.workspace.workspace_controller import WorkspaceController
-from ui.workspace.workspace_defaults import CONTROL_WORKSPACE_ID, PROTECTION_WORKSPACE_ID, SLD_WORKSPACE_ID, STUDY_WORKSPACE_ID, default_workspaces
+from ui.workspace.workspace_defaults import CONTROL_WORKSPACE_ID, LIBRARY_WORKSPACE_ID, PROTECTION_WORKSPACE_ID, SLD_WORKSPACE_ID, STUDY_WORKSPACE_ID, default_workspaces
 from ui.workspace.workspace_manager import WorkspaceManager
 from ui.workspace.workspace_realizer import WorkspaceRealizer
 from ui.workspace.engineering_context import EngineeringContextStore
@@ -463,6 +463,8 @@ def _build_application_impl(
         ),
         icon_provider=_tool_icon,
         study_runtime=study_tool_runtime,
+        equipment_registry=equipment_registry,
+        tool_manager=tool_manager,
         parent=None,
     )
     resources["workspace_surface_host"] = workspace_surface_host
@@ -1424,6 +1426,7 @@ def _build_application_impl(
         "control": (CONTROL_WORKSPACE_ID, "control"),
         "protection": (PROTECTION_WORKSPACE_ID, "protection"),
         "studies": (STUDY_WORKSPACE_ID, "study"),
+        "libraries": (LIBRARY_WORKSPACE_ID, "libraries"),
     }
 
     def _navigate_from_application_chrome(workspace_id: str) -> None:
@@ -1445,10 +1448,10 @@ def _build_application_impl(
         activate_workspace=_navigate_from_application_chrome,
         active_workspace_id=workspace_controller.active_workspace_id,
     )
-    # Project, Libraries and Reports do not yet have independent canonical
-    # WorkspaceDefinitions and activation routes. Keep their navigation visible
-    # but disabled rather than presenting an unrelated editor as a false target.
-    for workspace_id in ("project", "libraries", "reports"):
+    # Project remains a future workspace. Libraries now has its own canonical
+    # Editor/Area; Reports is the existing Study Results surface and routes to
+    # the Study workspace rather than creating a duplicate report authority.
+    for workspace_id in ("project",):
         window.set_workspace_navigation_enabled(
             workspace_id,
             False,
@@ -1583,6 +1586,7 @@ def _build_application_impl(
         "view.control_workspace": lambda: _activate_workspace(CONTROL_WORKSPACE_ID, "control"),
         "view.protection_workspace": lambda: _activate_workspace(PROTECTION_WORKSPACE_ID, "protection"),
         "view.study_workspace": lambda: _activate_workspace(STUDY_WORKSPACE_ID, "study"),
+        "view.libraries_workspace": lambda: _activate_workspace(LIBRARY_WORKSPACE_ID, "libraries"),
         "view.topology": lambda: _activate_surface("topology"),
         "view.map": lambda: _activate_surface("map"),
         "view.reports": lambda: _activate_workspace(STUDY_WORKSPACE_ID, "study"),
