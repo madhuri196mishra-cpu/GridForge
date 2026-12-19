@@ -23,6 +23,7 @@ class LibraryEditor(QWidget):
         self._navigation = QListWidget(explorer)
         self._navigation.addItem("Equipment Library")
         self._navigation.addItem("Model Library")
+        self._navigation.addItem("Simulation Providers")
         self._navigation.addItem("Project Equipment")
         self._navigation.setCurrentRow(0)
         explorer.set_widget(self._navigation)
@@ -55,7 +56,7 @@ class LibraryEditor(QWidget):
         if not callable(activate_tab):
             raise TypeError("Libraries surface must provide activate_tab().")
         self._navigation.currentRowChanged.connect(
-            lambda index: activate_tab(("equipment", "models", "project")[index])
+            lambda index: activate_tab(("equipment", "models", "providers", "project")[index])
             if 0 <= index < 3 else None
         )
 
