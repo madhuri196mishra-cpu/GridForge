@@ -204,7 +204,12 @@ class ProtectionConfigurationService:
         for binding in active.measurement_bindings:
             prefix = f"binding={binding.binding_id!r}, element={binding.protection_element_id!r}"
             raw_commissioning = binding.metadata.get("instrument_commissioning")
-            if raw_commissioning is not None:
+            if raw_commissioning is None:
+                diagnostics.append(
+                    f"{prefix}: commissioning evidence is missing; instrument-backed Protection measurements "
+                    "cannot be treated as validated engineering inputs."
+                )
+            else:
                 try:
                     from core.protection.instrument_commissioning import ProtectionInstrumentCommissioning
                     commissioning = ProtectionInstrumentCommissioning.from_dict(raw_commissioning)
@@ -580,6 +585,12 @@ class ProtectionConfigurationService:
         from core.protection.instrument_commissioning import ProtectionInstrumentCommissioning
         if not isinstance(commissioning, ProtectionInstrumentCommissioning):
             raise TypeError("commissioning must be ProtectionInstrumentCommissioning.")
+        if not commissioning.is_qualified:
+            raise DomainError(
+                code="PROTECTION_COMMISSIONING_LEGACY_UNQUALIFIED",
+                message="Schema-v1 commissioning evidence is legacy-unqualified and cannot authorize protection measurements. Recommission with explicitly confirmed canonical units.",
+                details={"binding_id": str(binding_id), "schema_version": commissioning.schema_version},
+            )
         active = self._require_configuration()
         try:
             previous = active.get_measurement_binding(str(binding_id).strip())
