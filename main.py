@@ -1612,6 +1612,7 @@ def _build_application_impl(
         "view.control_workspace": lambda: _activate_workspace(CONTROL_WORKSPACE_ID, "control"),
         "view.protection_workspace": lambda: _activate_workspace(PROTECTION_WORKSPACE_ID, "protection"),
         "view.study_workspace": lambda: _activate_workspace(STUDY_WORKSPACE_ID, "study"),
+        "view.libraries_workspace": lambda: _activate_workspace(LIBRARY_WORKSPACE_ID, "libraries"),
         "view.topology": lambda: _activate_surface("topology"),
         "view.map": lambda: _activate_surface("map"),
         "view.reports": lambda: _activate_workspace(STUDY_WORKSPACE_ID, "study"),
@@ -1781,6 +1782,8 @@ def _build_application_impl(
                 and active_context.path is not None
                 and not project_workspace_adapter.is_dirty
             )
+        if action_id == "view.libraries_workspace":
+            return True
         if action_id in {"project.save", "project.save_as", "project.close",
                          "study.cases", "view.sld_workspace", "view.control_workspace",
                          "view.protection_workspace", "view.study_workspace",
