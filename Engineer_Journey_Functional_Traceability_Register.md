@@ -2967,3 +2967,10 @@ The master register explicitly distinguishes IMPLEMENTED—UNACCEPTED, PARTIAL, 
 - The source package is validated before duplication; clone preserves Control component incarnation UUIDs, while independent fork remaps all Control-owned incarnation references using the existing single-map ControlConfiguration contract. Both rebind explicit project_id provenance and create a distinct package without activating it.
 - Added source regressions for whole-package clone/fork, component/connection/dependency identity, presentation project provenance, collision/source immutability and Application lifecycle non-activation.
 - Evidence status: source authored and fetched back; no tests or GUI journey executed. UI workflow, broader project-domain provenance audit, save/reopen and end-to-end acceptance remain open. CTL-06 remains IMPLEMENTED — UNACCEPTED.
+
+ 
+[2026-12-19 — CTL-06 engineer-facing clone/fork workflow]
+- File-surface Clone Project and Fork Project actions are registered in the canonical action catalog and routed through the existing UIActionRouter.
+- The composition root only collects the destination path and reports the result; project package duplication remains an Application operation. ProjectWorkspaceApplicationAdapter requires a saved, clean source and delegates to Application.duplicate_project().
+- The duplicate is intentionally detached. No active project/document/workspace switch or workspace-change publication occurs.
+- Adapter regression source covers delegation and rejection of dirty or unsaved projects. Source only; tests and GUI journey not executed. End-to-end clone/fork save/reopen and identity/provenance acceptance remain OPEN.
