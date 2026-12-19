@@ -334,6 +334,9 @@ class ControlSignalMapping:
                         "stale_after": channel.stale_after,
                         "producer_id": channel.producer_id,
                         "validity": channel.validity,
+                        "source_equipment_type": channel.source_equipment_type,
+                        "commissioning_status": channel.commissioning_status,
+                        "commissioning_diagnostics": channel.commissioning_diagnostics,
                     }
                 elif source.domain == "core":
                     read_model = read_service.element(source.element_type, source.object_id)
@@ -419,6 +422,23 @@ class ControlSignalMapping:
                         f"accepted units are {destination.accepted_units}; no implicit conversion is performed."
                     )
                     signal_quality = ControlSignalQuality.WRONG_TYPE
+
+                source_equipment_type = str(envelope.get("source_equipment_type") or "").strip().casefold()
+                instrument_backed = source_equipment_type in {
+                    "ct", "current_transformer", "current_transformers",
+                    "pt", "potential_transformer", "potential_transformers",
+                    "cvt", "capacitive_voltage_transformer", "capacitive_voltage_transformers",
+                }
+                if instrument_backed:
+                    commissioning_status = str(envelope.get("commissioning_status", "")).strip().upper()
+                    if commissioning_status != "QUALIFIED":
+                        diagnostics.append(
+                            f"Instrument-backed MeasurementChannel '{source.object_id}' cannot feed Control: "
+                            f"commissioning status is {commissioning_status or 'UNKNOWN'}."
+                        )
+                        for item in envelope.get("commissioning_diagnostics", ()):
+                            diagnostics.append(str(item))
+                        signal_quality = ControlSignalQuality.INVALID
 
                 # Validate canonical MeasurementChannel snapshots against the
                 # active cycle time. A connected graph edge is not availability.
