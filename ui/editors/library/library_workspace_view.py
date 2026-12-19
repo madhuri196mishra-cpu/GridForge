@@ -260,6 +260,7 @@ class LibraryWorkspaceView(QWidget):
         )
 
     def _refresh_solver_provider_catalogue(self, query: str) -> None:
+        self._provider_details.clear()
         registry = getattr(self._application, "solver_provider_registry", None)
         descriptors = getattr(registry, "descriptors", None)
         if not callable(descriptors):
@@ -274,6 +275,8 @@ class LibraryWorkspaceView(QWidget):
             self._provider_details.clear()
             self._provider_details.addItem(f"Provider discovery failed: {exc}")
             return
+        if not providers:
+            self._provider_details.addItem("No solver providers are currently registered with Application.")
         for descriptor in providers:
             provider_id = str(getattr(descriptor, "provider_id", ""))
             plugin_id = str(getattr(descriptor, "plugin_id", ""))
@@ -284,6 +287,8 @@ class LibraryWorkspaceView(QWidget):
                 provider_id, plugin_id, version,
                 *(str(getattr(value, "value", value)) for value in backends),
                 *map(str, workloads),
+                *map(str, getattr(descriptor, "precisions", ()) or ()),
+                *map(str, getattr(descriptor, "coupling_modes", ()) or ()),
             )).casefold()
             if query and query not in searchable:
                 continue
@@ -335,7 +340,7 @@ class LibraryWorkspaceView(QWidget):
             ("Numerical contract", getattr(descriptor, "numerical_contract_id", None) or "Not declared"),
             ("Equivalence tolerance", getattr(descriptor, "numerical_equivalence_tolerance", None) or "Not declared"),
         )
-        self._provider_details.addItems(f"{label}: {value}" for label, value in values)
+        self._provider_details.addItems([f"{label}: {value}" for label, value in values])
         self._provider_details.addItem(
             "Execution boundary: Application resolves and orchestrates providers. "
             "This view does not instantiate a solver or claim hardware execution."
