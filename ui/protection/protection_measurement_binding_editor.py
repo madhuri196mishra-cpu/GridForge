@@ -101,6 +101,17 @@ class ProtectionMeasurementBindingEditor(QGroupBox):
         self._commission_secondary = QLineEdit(self)
         self._commission_secondary.setObjectName("ProtectionCommissioningSecondaryRating")
         self._commission_secondary.setValidator(QDoubleValidator(0.000000001, 1.0e15, 9, self))
+        self._commission_primary_unit = QComboBox(self)
+        self._commission_primary_unit.setObjectName("ProtectionCommissioningPrimaryDisplayUnit")
+        self._commission_secondary_unit = QComboBox(self)
+        self._commission_secondary_unit.setObjectName("ProtectionCommissioningSecondaryDisplayUnit")
+        self._commission_display_factors = {"primary": 1.0, "secondary": 1.0}
+        self._commission_primary_unit.currentIndexChanged.connect(
+            lambda *_: self._convert_commission_display_value("primary", self._commission_primary, self._commission_primary_unit)
+        )
+        self._commission_secondary_unit.currentIndexChanged.connect(
+            lambda *_: self._convert_commission_display_value("secondary", self._commission_secondary, self._commission_secondary_unit)
+        )
         self._commission_polarity = QComboBox(self)
         self._commission_revision = QLineEdit(self)
         self._commission_revision.setObjectName("ProtectionCommissioningRevision")
@@ -134,7 +145,9 @@ class ProtectionMeasurementBindingEditor(QGroupBox):
         layout.addWidget(self._existing_bindings)
         commissioning_form = QFormLayout()
         commissioning_form.addRow("Primary rating", self._commission_primary)
+        commissioning_form.addRow("Primary display unit", self._commission_primary_unit)
         commissioning_form.addRow("Secondary rating", self._commission_secondary)
+        commissioning_form.addRow("Secondary display unit", self._commission_secondary_unit)
         commissioning_form.addRow("Polarity convention", self._commission_polarity)
         commissioning_form.addRow("Commissioning revision", self._commission_revision)
         commissioning_form.addRow("Binding ratio", self._commission_ratio)
@@ -192,6 +205,9 @@ class ProtectionMeasurementBindingEditor(QGroupBox):
         self._commission.setEnabled(False)
         self._commission_primary.clear()
         self._commission_secondary.clear()
+        self._commission_primary_unit.clear()
+        self._commission_secondary_unit.clear()
+        self._commission_display_factors = {"primary": 1.0, "secondary": 1.0}
         self._commission_revision.clear()
         self._commission_polarity.clear()
         self._commission_ratio.setText("Select a persisted binding.")
@@ -645,7 +661,12 @@ class ProtectionMeasurementBindingEditor(QGroupBox):
                 detail = "Current project links and explicit instrument ratio agree."
 
             commissioning_record = (getattr(binding, "metadata", {}) or {}).get("instrument_commissioning")
-            commissioning_state = "COMMISSIONED" if isinstance(commissioning_record, Mapping) else "NOT COMMISSIONED"
+            commissioning_state = (
+                "LEGACY-UNQUALIFIED" if isinstance(commissioning_record, Mapping)
+                and int(commissioning_record.get("schema_version", 1)) == 1
+                else "COMMISSIONED" if isinstance(commissioning_record, Mapping)
+                else "NOT COMMISSIONED"
+            )
             endpoint_label = (
                 f"{endpoint_kind}:{endpoint_id}:{endpoint_role}"
                 if endpoint_kind == "terminal"
@@ -669,6 +690,41 @@ class ProtectionMeasurementBindingEditor(QGroupBox):
             )
 
 
+
+    def _populate_commission_unit_choices(self, instrument_type: str) -> None:
+        """Offer explicit display units while keeping stored ratings canonical."""
+        choices = (("A", 1.0), ("kA", 1000.0)) if instrument_type == "CT" else (("V", 1.0), ("kV", 1000.0))
+        self._commission_primary.clear()
+        self._commission_secondary.clear()
+        self._commission_display_factors = {"primary": 1.0, "secondary": 1.0}
+        for combo in (self._commission_primary_unit, self._commission_secondary_unit):
+            combo.clear()
+            for label, factor in choices:
+                combo.addItem(label, (choices[0][0], factor))
+            combo.setCurrentIndex(0)
+
+    def _convert_commission_display_value(self, field: str, line: QLineEdit, combo: QComboBox) -> None:
+        """Change the displayed unit without changing the canonical physical quantity."""
+        try:
+            new_factor = self._display_unit_factor(combo)
+        except (TypeError, ValueError):
+            return
+        old_factor = float(self._commission_display_factors.get(field, 1.0))
+        raw = line.text().strip()
+        if raw:
+            try:
+                canonical_value = float(raw) * old_factor
+                line.setText(f"{canonical_value / new_factor:.12g}")
+            except (TypeError, ValueError, OverflowError):
+                line.clear()
+        self._commission_display_factors[field] = new_factor
+
+    @staticmethod
+    def _display_unit_factor(combo: QComboBox) -> float:
+        data = combo.currentData()
+        if not isinstance(data, (tuple, list)) or len(data) != 2:
+            raise ValueError("Select an explicit commissioning display unit.")
+        return float(data[1])
 
     def _select_binding_for_commissioning(self, *_: Any) -> None:
         if self._refreshing:
@@ -697,18 +753,35 @@ class ProtectionMeasurementBindingEditor(QGroupBox):
             if instrument_type == "CT"
             else ("H1_TO_H2", "H2_TO_H1")
         )
+        self._populate_commission_unit_choices(instrument_type)
         self._commission_polarity.clear()
         self._commission_polarity.addItem("Select explicitly…", None)
         for choice in choices:
             self._commission_polarity.addItem(choice, choice)
         record = (getattr(binding, "metadata", {}) or {}).get("instrument_commissioning")
-        if isinstance(record, Mapping):
-            self._commission_primary.setText(str(record.get("primary_rating", "")))
-            self._commission_secondary.setText(str(record.get("secondary_rating", "")))
+        if isinstance(record, Mapping) and int(record.get("schema_version", 1)) == 2:
+            entry_units = (record.get("metadata", {}) or {}).get("entry_display_units", {})
+            primary_display = str(entry_units.get("primary", self._commission_primary_unit.currentText()))
+            secondary_display = str(entry_units.get("secondary", self._commission_secondary_unit.currentText()))
+            self._commission_primary_unit.setCurrentText(primary_display)
+            self._commission_secondary_unit.setCurrentText(secondary_display)
+            self._commission_primary.setText(
+                str(float(record.get("primary_rating", 0.0)) / self._display_unit_factor(self._commission_primary_unit))
+            )
+            self._commission_secondary.setText(
+                str(float(record.get("secondary_rating", 0.0)) / self._display_unit_factor(self._commission_secondary_unit))
+            )
             self._commission_revision.setText(str(record.get("commissioning_revision", "")))
             self._commission_polarity.setCurrentText(str(record.get("polarity_convention", "")))
             self._commission_status.setText(
-                "Existing commissioning evidence loaded; update only against an approved revision."
+                "Qualified schema-v2 evidence loaded. Ratings are stored canonically; display units are explicit."
+            )
+        elif isinstance(record, Mapping):
+            self._commission_primary.clear()
+            self._commission_secondary.clear()
+            self._commission_revision.clear()
+            self._commission_status.setText(
+                "LEGACY-UNQUALIFIED schema-v1 evidence retained unchanged. Re-enter and explicitly confirm both ratings and canonical unit basis to recommission."
             )
         else:
             self._commission_primary.clear()
@@ -743,8 +816,12 @@ class ProtectionMeasurementBindingEditor(QGroupBox):
         instrument = self._network_elements.get(str(binding.instrument_id))
         instrument_type = self._instrument_kind(instrument) if instrument is not None else None
         try:
-            primary_rating = float(self._commission_primary.text().strip())
-            secondary_rating = float(self._commission_secondary.text().strip())
+            primary_display = self._commission_primary_unit.currentText()
+            secondary_display = self._commission_secondary_unit.currentText()
+            primary_unit = str(self._commission_primary_unit.currentData()[0])
+            secondary_unit = str(self._commission_secondary_unit.currentData()[0])
+            primary_rating = float(self._commission_primary.text().strip()) * self._display_unit_factor(self._commission_primary_unit)
+            secondary_rating = float(self._commission_secondary.text().strip()) * self._display_unit_factor(self._commission_secondary_unit)
             if not math.isfinite(primary_rating) or not math.isfinite(secondary_rating):
                 raise ValueError("Primary and secondary ratings must be finite.")
             if primary_rating <= 0 or secondary_rating <= 0:
@@ -760,7 +837,7 @@ class ProtectionMeasurementBindingEditor(QGroupBox):
                 )
             commissioning = ProtectionInstrumentCommissioning(
                 commissioning_id=str(uuid4()),
-                schema_version=1,
+                schema_version=2,
                 instrument_type=str(instrument_type),
                 instrument_id=str(binding.instrument_id),
                 binding_id=str(binding.binding_id),
@@ -777,7 +854,15 @@ class ProtectionMeasurementBindingEditor(QGroupBox):
                     else str(endpoint.get("terminal_role", ""))
                 ),
                 commissioning_revision=self._commission_revision.text().strip(),
-                metadata={"source": "ProtectionMeasurementBindingEditor"},
+                metadata={
+                    "source": "ProtectionMeasurementBindingEditor",
+                    "entry_display_units": {
+                        "primary": primary_display,
+                        "secondary": secondary_display,
+                    },
+                },
+                primary_unit=primary_unit,
+                secondary_unit=secondary_unit,
             )
             if _active_project_scope(self._application) != scope:
                 raise RuntimeError("Project activation changed before commissioning could be submitted.")
