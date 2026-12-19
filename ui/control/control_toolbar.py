@@ -18,6 +18,7 @@ class ControlToolbar(QWidget):
         *,
         application: Any,
         on_add_rung: Callable[[], None],
+        on_insert_rung: Callable[[], None] | None = None,
         on_remove_rung: Callable[[], None],
         on_toggle_rung: Callable[[], None],
         on_move_rung_up: Callable[[], None],
@@ -43,7 +44,8 @@ class ControlToolbar(QWidget):
 
         groups = [
             ("Rung", (
-                ("Add Rung", on_add_rung, "Create a new ladder rung."),
+                ("Add Rung", on_add_rung, "Append a new ladder rung."),
+                *((("Insert Before", on_insert_rung, "Insert a new rung before the selected rung."),) if on_insert_rung is not None else ()),
                 ("Remove Rung", on_remove_rung, "Remove the selected ladder rung."),
                 ("Move Up", on_move_rung_up, "Move the selected rung upward."),
                 ("Enable / Disable", on_toggle_rung, "Toggle the selected rung state."),
