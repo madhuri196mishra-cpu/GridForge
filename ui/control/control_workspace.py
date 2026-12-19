@@ -51,11 +51,6 @@ class _LadderView(QGraphicsView):
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-    def mouseMoveEvent(self, event) -> None:
-        point = self.mapToScene(event.position().toPoint())
-        self._interaction.preview(point.x(), point.y())
-        super().mouseMoveEvent(event)
-
     def showEvent(self, event) -> None:
         super().showEvent(event)
         scene = self.scene()
