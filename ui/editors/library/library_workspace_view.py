@@ -322,6 +322,12 @@ class LibraryWorkspaceView(QWidget):
         object_id = None if item is None else item.data(Qt.ItemDataRole.UserRole)
         if not isinstance(object_id, str) or not object_id:
             return
+        row_scope = item.data(Qt.ItemDataRole.UserRole + 1)
+        if row_scope != self._current_project_scope():
+            self._selected_project_object_id = None
+            self._project_details.clear()
+            self.refresh()
+            return
         self._selected_project_object_id = object_id
         self._project_details.clear()
         self._project_details.addItem(f"Project scope: {self._project_scope[0] or 'unbound'}")
