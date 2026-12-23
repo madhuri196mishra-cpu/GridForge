@@ -23746,3 +23746,6 @@ Date: 2026-12-23
 
 
 [2026-12-23] SLD-15 lineage follow-through: extracted the existing SLD-42 root-to-parent insertion ancestry validation into `SLDService._resolve_insertion_lineage` without changing the persisted contract. It retains stable root identity, ordered lineage, depth consistency, immediate-parent consistency and fail-closed malformed provenance handling. Added a source regression advancing three successive insertion leads and rejecting duplicate/mismatched root, depth and parent metadata. Tests not executed; repeated 3+ device UI/Core insertion, undo/redo and save/reopen remain acceptance work.
+
+
+[2026-12-23] SLD-14/15 — added Application-level three-CT stacked insertion journey coverage in tests/application/test_sld_command_lifecycle.py. Covers sequential CT insertion across Bus→CT and CT→CT primary leads, both endpoint positions, Core terminal binding, active Core/SLD wire identities, insertion lineage/provenance on inserted nodes and replacement wires, and three-command undo/redo. Save/reopen identity preservation remains open. No test execution, imports, compilation, CI, startup, runtime, GUI or numerical checks performed.
