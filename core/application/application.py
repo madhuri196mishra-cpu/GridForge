@@ -51,6 +51,13 @@ from .commands.control_commands import (
 from .dynamic_control_cycle import DynamicControlCycleResult, DynamicControlCycleService
 from core.control.dynamic.runtime import DynamicControlRuntime, GlobalStateLayout
 from .control_cycle import ControlCycleCancelled, ControlCycleResult, ControlCycleService
+from .report_document import (
+    EngineeringReportDocument,
+    build_control_cycle_report as _build_control_cycle_report,
+    build_protection_cycle_report as _build_protection_cycle_report,
+    build_sld_document_report as _build_sld_document_report,
+    build_study_result_report as _build_study_result_report,
+)
 from .control_signal_mapping import ControlSignalMapping, ControlSignalResolutionError
 from .control_diagnostic_navigation import (
     ControlDiagnosticNavigationResolution,
@@ -722,6 +729,269 @@ class Application:
         if self._control_cycle is None:
             raise RuntimeError("Application Control-cycle runtime is not configured.")
         return self._control_cycle
+
+    def build_control_cycle_report(self, cycle_result: ControlCycleResult) -> EngineeringReportDocument:
+        """Build a detached report for a cycle from the currently active project generation."""
+        if not isinstance(cycle_result, ControlCycleResult):
+            raise TypeError("cycle_result must be a ControlCycleResult.")
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("An active project is required to build a Control report.")
+            if (
+                cycle_result.project_id != context.project_id
+                or cycle_result.activation_generation != lifecycle.activation_generation
+            ):
+                raise RuntimeError("Control cycle belongs to a stale or different project activation.")
+            return _build_control_cycle_report(cycle_result)
+
+    def export_control_cycle_report(self, cycle_result: ControlCycleResult) -> str:
+        """Return the canonical JSON representation of one active-generation Control report."""
+        return self.build_control_cycle_report(cycle_result).to_json()
+
+    def build_sld_report(self, document_id: str | None = None) -> EngineeringReportDocument:
+        """Build a project-scoped SLD snapshot with fresh Application validation evidence."""
+        if document_id is not None and (
+            not isinstance(document_id, str) or not document_id.strip()
+        ):
+            raise ValueError("document_id must be a non-empty string when supplied.")
+        if document_id is not None:
+            document_id = document_id.strip()
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("An active project is required to build an SLD report.")
+            activation_generation = lifecycle.activation_generation
+            source_revision = self.revision
+            active_document = self.presentation
+            diagnostics: list[str] = []
+            network_diagnostics: list[str] = []
+            collection_documents: tuple[Any, ...] = ()
+            collection_snapshot_available = False
+
+            try:
+                presentation_configuration = lifecycle.capture_presentation_configuration()
+                collection_provider = presentation_configuration.collection_snapshot_provider
+                if callable(collection_provider):
+                    collection = collection_provider()
+                    collection_documents = tuple(getattr(collection, "documents", ()))
+                    if active_document is None:
+                        active_document = getattr(collection, "active_document", None)
+                    collection_snapshot_available = True
+                    if not collection_documents and active_document is not None:
+                        diagnostics.append(
+                            "Project presentation collection is empty while an active SLD document exists."
+                        )
+                else:
+                    diagnostics.append(
+                        "Project presentation collection snapshot provider is unavailable; only the active document can be reported."
+                    )
+            except Exception as exc:
+                diagnostics.append(
+                    f"Project presentation collection snapshot failed: {type(exc).__name__}: {exc}"
+                )
+
+            documents = collection_documents
+            if not documents and active_document is not None:
+                documents = (active_document,)
+
+            if document_id is None:
+                target_document = active_document
+            else:
+                target_document = next(
+                    (
+                        item for item in documents
+                        if getattr(item, "document_id", None) == document_id
+                    ),
+                    active_document
+                    if getattr(active_document, "document_id", None) == document_id
+                    else None,
+                )
+            if target_document is None:
+                raise KeyError(f"SLD document {document_id!r} is not available in the active project.")
+            if getattr(target_document, "project_id", None) != context.project_id:
+                raise RuntimeError("SLD document project identity does not match the active project.")
+            collection_member = collection_snapshot_available and any(
+                item is target_document for item in collection_documents
+            )
+            if not collection_member:
+                diagnostics.append(
+                    "Selected SLD document is not confirmed as a member of the project presentation collection snapshot."
+                )
+
+            network_elements: dict[str, Any] = {}
+            network_available = False
+            try:
+                network_snapshot = self.read_network()
+                network_elements = {
+                    item.object_id: item for item in network_snapshot.elements
+                }
+                network_available = True
+            except Exception as exc:
+                message = (
+                    f"Application Core network read model unavailable: {type(exc).__name__}: {exc}"
+                )
+                diagnostics.append(message)
+                network_diagnostics.append(message)
+
+            validation: ValidationResult | None
+            try:
+                validation = self.validate_project()
+            except Exception as exc:
+                validation = None
+                diagnostics.append(
+                    f"Application project/SLD validation unavailable: {type(exc).__name__}: {exc}"
+                )
+
+            if (
+                lifecycle.context is not context
+                or lifecycle.activation_generation != activation_generation
+                or self.revision != source_revision
+            ):
+                raise RuntimeError("Project or source revision changed while the SLD report snapshot was being captured.")
+
+            return _build_sld_document_report(
+                project_id=context.project_id,
+                activation_generation=activation_generation,
+                source_revision=source_revision,
+                document=target_document,
+                network_elements=network_elements,
+                validation=validation,
+                diagnostics=tuple(diagnostics),
+                network_available=network_available,
+                network_diagnostics=tuple(network_diagnostics),
+                collection_member=collection_member,
+            )
+
+    def export_sld_report(self, document_id: str | None = None) -> str:
+        """Return canonical JSON for one project-scoped SLD document report."""
+        return self.build_sld_report(document_id).to_json()
+
+    def build_study_report(
+        self, record_id: UUID, *, source: str = "live"
+    ) -> EngineeringReportDocument:
+        """Build a report from an existing live or archived Study result without rerunning it."""
+        if not isinstance(record_id, UUID):
+            raise TypeError("Study report record identity must be a UUID.")
+        if not isinstance(source, str) or source.strip().lower() not in {"live", "archive"}:
+            raise ValueError("source must be 'live' or 'archive'.")
+        normalized_source = source.strip().lower()
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("An active project is required to build a Study report.")
+            activation_generation = lifecycle.activation_generation
+            if normalized_source == "live":
+                record = self._study_read_service.result(
+                    record_id,
+                    project_id=context.project_id,
+                    activation_generation=activation_generation,
+                    current_revision=self.revision,
+                )
+                if record is None:
+                    raise KeyError(f"Live Study result {record_id} is unavailable in the active project generation.")
+                if (
+                    record.project_id != context.project_id
+                    or record.activation_generation != activation_generation
+                ):
+                    raise RuntimeError("Live Study result belongs to a different project activation.")
+                payload = json.loads(self.export_study_result(record_id))
+            else:
+                record = self._study_read_service.archived_result(
+                    record_id,
+                    project_id=context.project_id,
+                )
+                if record is None:
+                    raise KeyError(f"Archived Study result {record_id} is unavailable in the active project.")
+                payload = json.loads(self.export_archived_study_result(record_id))
+
+            if (
+                lifecycle.context is not context
+                or lifecycle.activation_generation != activation_generation
+            ):
+                raise RuntimeError("Project activation changed while the Study report snapshot was being captured.")
+            return _build_study_result_report(
+                record=record,
+                source=normalized_source,
+                export_payload=payload,
+            )
+
+    def export_study_report(self, record_id: UUID, *, source: str = "live") -> str:
+        """Return canonical JSON for one existing live or archived Study report."""
+        return self.build_study_report(record_id, source=source).to_json()
+
+    def build_protection_cycle_report(
+        self, execution_result: ProtectionExecutionResult
+    ) -> EngineeringReportDocument:
+        """Build a detached report and re-read its exact durable audit evidence."""
+        if not isinstance(execution_result, ProtectionExecutionResult):
+            raise TypeError("execution_result must be a ProtectionExecutionResult.")
+        if not isinstance(execution_result.cycle_id, str) or not execution_result.cycle_id.strip():
+            raise ValueError("Protection report generation requires a canonical cycle identity.")
+        if (
+            execution_result.source_revision is None
+            or execution_result.evaluation_time is None
+            or execution_result.timestamp_domain is None
+        ):
+            raise ValueError("Protection report generation requires captured revision and evaluation-time provenance.")
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("An active project is required to build a Protection report.")
+            if (
+                execution_result.project_id != context.project_id
+                or execution_result.activation_generation != lifecycle.activation_generation
+            ):
+                raise RuntimeError("Protection cycle belongs to a stale or different project activation.")
+
+            audit_records: tuple[ProtectionExecutionAuditRecord, ...] = ()
+            audit_integrity_status = "not_configured"
+            audit_integrity_diagnostics: tuple[str, ...] = ()
+            if self._protection_execution_audit_store is None:
+                audit_integrity_diagnostics = (
+                    "Protection execution audit storage is not configured.",
+                )
+            else:
+                if execution_result.audit_persistence_status != "duplicate":
+                    try:
+                        audit_records = self.read_protection_execution_audit_cycle(
+                            project_id=context.project_id,
+                            cycle_id=execution_result.cycle_id,
+                        )
+                    except Exception as exc:
+                        audit_integrity_diagnostics += (
+                            f"Exact-cycle audit read failed: {type(exc).__name__}: {exc}",
+                        )
+                else:
+                    audit_integrity_diagnostics += (
+                        "Duplicate cycle identity was suppressed; existing records are not attributed to this duplicate attempt.",
+                    )
+                try:
+                    valid, first_invalid_sequence = self.verify_protection_execution_audit_integrity()
+                    audit_integrity_status = "verified" if valid else "failed"
+                    if not valid:
+                        audit_integrity_diagnostics += (
+                            f"Audit hash-chain integrity failed at sequence {first_invalid_sequence}.",
+                        )
+                except Exception as exc:
+                    audit_integrity_status = "unavailable"
+                    audit_integrity_diagnostics += (
+                        f"Audit hash-chain verification unavailable: {type(exc).__name__}: {exc}",
+                    )
+            return _build_protection_cycle_report(
+                execution_result,
+                audit_records=audit_records,
+                audit_integrity_status=audit_integrity_status,
+                audit_integrity_diagnostics=audit_integrity_diagnostics,
+            )
+
+    def export_protection_cycle_report(self, execution_result: ProtectionExecutionResult) -> str:
+        """Return canonical JSON for one active-generation Protection report."""
+        return self.build_protection_cycle_report(execution_result).to_json()
 
     @property
     def control_runtime_generation(self) -> int:
@@ -1545,6 +1815,7 @@ class Application:
             lifecycle = self.project_lifecycle
             project = lifecycle.context
             generation = lifecycle.activation_generation
+            cycle_source_revision = self.revision if project is not None else None
             audit_time: float | None = None
             try:
                 candidate_time = float(evaluation_time)
@@ -1676,6 +1947,13 @@ class Application:
                             ),
                             cycle_id=cycle_id,
                             audit_persistence_status="duplicate",
+                            project_id=str(project.project_id),
+                            activation_generation=generation,
+                            source_revision=cycle_source_revision,
+                            evaluation_time=audit_time,
+                            timestamp_domain=evaluation_time_domain,
+                            configuration_revision=getattr(configuration_snapshot, "revision", None),
+                            configuration_content_identity=getattr(configuration_snapshot, "content_identity", None),
                         )
                         self._event_bus.publish(ProtectionChanged(
                             operation="cycle_evaluated",
@@ -1765,6 +2043,13 @@ class Application:
                 diagnostics=(
                     tuple(result.diagnostics) + tuple(audit_errors)
                 ),
+                project_id=None if project is None else str(project.project_id),
+                activation_generation=generation if project is not None else None,
+                source_revision=cycle_source_revision,
+                evaluation_time=audit_time,
+                timestamp_domain=evaluation_time_domain,
+                configuration_revision=getattr(configuration_snapshot, "revision", None),
+                configuration_content_identity=getattr(configuration_snapshot, "content_identity", None),
             )
 
             # Protection evaluation can be invoked by non-project tooling, but
@@ -6755,6 +7040,7 @@ class Application:
                     raise ValueError("Measurement-backed Control requires an explicit cycle time in the trusted clock domain.")
                 timestamp_domain = trusted_domain
             scope = self._project_scope_metadata()
+            cycle_source_revision = self.revision
             self._event_bus.publish(ControlExecutionStarted(metadata={**scope, "simulation_time": t}))
             try:
                 result = self.control_cycle.execute(
@@ -6812,6 +7098,8 @@ class Application:
                 feedback_not_before=feedback_not_before,
                 feedback_timestamp_domain=feedback_timestamp_domain,
                 control_runtime_generation=runtime_generation,
+                source_revision=cycle_source_revision,
+                cycle_id=uuid4(),
             )
 
     def _control_scheduler_snapshot_unlocked(self) -> Mapping[str, Any]:
