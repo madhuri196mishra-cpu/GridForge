@@ -245,3 +245,23 @@ The implementation is sufficiently mature to stop broad feature development and 
 - CT/PT/CVT deletion through the SLD selection batch now advances instrumentation freshness and transactionally recomposes Protection runtime from the active MeasurementChannel collection. Relay deletion advances protection-equipment freshness and follows the same runtime recomposition boundary.
 - If runtime composition fails against the post-delete network, the outer deletion transaction rolls back rather than leaving stale protection state. Undo/redo recognizes child equipment deletions and rebuilds runtime against the restored/reapplied network.
 - Core model revision, topology revision, instrumentation revision and protection-equipment revision remain distinct. Source regressions authored, not executed.
+
+
+### SLD-14/15 — stacked CT conductor identity and insertion (2026-12-23)
+- Reconciled against current #1696 head `d22cade3210356015938b5bf32ca52070f0bae7e` after preserving the five intervening upstream commits.
+- Core phase-domain projection now represents each in-service CT P1/P2 as explicit equipment-terminal nodes and one intermediate conductor node with exactly two continuity incidences. Simple Wire segments and role-specific Junction conductor nodes are projected from explicit physical conductor inventories; PT/CVT shunt primary terminals remain distinct and are not joined galvanically.
+- Application stacked insertion is bounded to a newly created CT inserted at an existing CT P1/P2 endpoint. The old Bus attachment is disconnected through the canonical command/transaction path; the replacement Simple Wire joins old and new CT terminal identities without collapsing both sides onto a Bus. PT/CVT primary and CT secondary endpoints remain rejected. Existing ordinary equipment-terminal insertion is preserved.
+- Added source regressions for a three-CT chain, insertion endpoint validation, Simple Wire/Junction projection, PT/CVT shunt separation and the solver-equivalent safety gate. Tests were not executed.
+- **PARTIAL / NOT ACCEPTED:** first/middle/last interactive insertion, reverse endpoint permutations, persisted SLD-42 lineage/order through repeated 3+ insertion, rollback/undo/redo, deletion and save/reopen remain outstanding. Solver use remains blocked until explicit commissioned CT/PT/CVT equivalents are implemented.
+
+
+### SLD-15 — deterministic multi-instrument insertion lineage (2026-12-23)
+- Refactored the existing SLD-42 lineage validation/advancement into `SLDService._resolve_insertion_lineage`; the persisted property contract is unchanged (`insertion_root_connection_id`, ordered `insertion_lineage`, `insertion_depth`, immediate `insertion_parent_connection_id`).
+- Added source regressions for deterministic three-stage lineage advancement and fail-closed duplicate/mismatched ancestry, root, depth and parent metadata.
+- Source only; tests were not executed. Actual repeated 3+ instrument Core/SLD insertion, rollback/undo/redo and save/reopen remain unaccepted.
+
+
+### SLD-14/15 — three-CT stacked insertion journey (2026-12-23)
+- Added source-level Application acceptance coverage for a three-CT series chain, including a CT terminal selected at the second connection endpoint and a CT-to-CT segment with both ends instrument-owned.
+- Added expected insertion provenance for CT-1/CT-2/CT-3 nodes and all final replacement wires; added three-step undo/redo checks.
+- Not closed: save/reopen identity, full P1/P2 × endpoint-orientation matrix, and failure-injection coverage across every child command. No tests executed.
