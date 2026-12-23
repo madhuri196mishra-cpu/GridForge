@@ -3577,3 +3577,22 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 ### SH-07 Messages diagnostic provenance gate
 - Messages diagnostics now require complete document/project/activation provenance before document activation and object resolution. Legacy unqualified targets are retained for visibility but cannot navigate against the currently active document by accident. The SLD-only selection-domain allowlist remains authoritative; no cross-discipline selection writes were introduced.
 - Cross-workspace navigation and acceptance remain open. Source-only correction; no execution checks run.
+
+
+### SLD-14/15 — stacked CT series conductor journey (2026-12-23)
+- Added source implementation for explicit CT P1/P2 phase-domain terminal identities, per-instrument intermediate conductor segments, Simple Wire/Junction continuity projection, and CT-only transactional stacked insertion onto an existing CT primary endpoint.
+- Three-CT graph-chain source regression added. PT/CVT shunt primary terminals remain non-galvanic; uncommissioned instrument equivalents remain blocked from solver assembly.
+- This extends the existing SLD-42 persistent insertion-lineage source contract but does not claim full lineage/order acceptance for repeated multi-instrument insertion.
+- Outstanding engineer journey: first/middle/last insertion; both endpoint orientations; deterministic 3+ device lineage and adjacency; failed-operation rollback; undo/redo; delete dependencies; save/reopen identity/route preservation; Inspector/diagnostic refresh. Tests not executed and GUI journey unverified.
+
+
+### SLD-15 — persistent insertion lineage regression (2026-12-23)
+- Extracted the existing SLD-42 lineage calculation/validation into a directly testable SLDService helper while preserving the root, ordered lineage, depth and immediate-parent properties.
+- Added a three-successive-insertion source regression plus malformed lineage/root/depth/parent rejection cases. Not executed.
+- Still required: full first/middle/last and reversed-endpoint CT insertion journeys with lineage verified on both replacement wires and inserted equipment nodes, followed by rollback, undo/redo, deletion and save/reopen.
+
+
+### SLD-14/15 — three-CT Application journey coverage (2026-12-23)
+- Added an Application-level three-CT insertion journey covering a CT primary endpoint in the second connection position and a subsequent CT-to-CT lead with both CT primary endpoints selected.
+- Captures final Core terminal bindings, active Core/SLD replacement-wire identities, and insertion root/ordered lineage/depth/immediate-parent provenance on each inserted CT node and replacement wire.
+- Adds three-step project undo/redo assertions. Save/reopen identity acceptance remains outstanding. Source-only review; no tests or runtime checks executed.
