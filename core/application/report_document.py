@@ -11,8 +11,10 @@ from enum import Enum
 import json
 from types import MappingProxyType
 from typing import Any, Mapping
+import math
 
 from .control_cycle import ControlCycleResult
+from .protection_execution import ProtectionExecutionResult
 from .revision import ProjectRevision
 
 
@@ -33,6 +35,15 @@ def _freeze_value(value: Any) -> Any:
     if isinstance(value, (tuple, list)):
         return tuple(_freeze_value(item) for item in value)
     raise TypeError(f"Unsupported report value type: {type(value).__module__}.{type(value).__qualname__}.")
+
+
+def _report_float(value: float | None) -> Any:
+    if value is None or math.isfinite(value):
+        return value
+    label = "nan" if math.isnan(value) else (
+        "positive_infinity" if value > 0 else "negative_infinity"
+    )
+    return {"$type": "non_finite_float", "value": label}
 
 
 def _plain_value(value: Any) -> Any:
@@ -274,8 +285,210 @@ def build_control_cycle_report(result: ControlCycleResult) -> EngineeringReportD
     )
 
 
+def build_protection_cycle_report(
+    result: ProtectionExecutionResult,
+    *,
+    audit_records: tuple[Any, ...] = (),
+    audit_integrity_status: str = "unavailable",
+    audit_integrity_diagnostics: tuple[str, ...] = (),
+) -> EngineeringReportDocument:
+    """Build a detached Protection report from one Application-scoped cycle."""
+    if not isinstance(result, ProtectionExecutionResult):
+        raise TypeError("result must be a ProtectionExecutionResult.")
+    if (
+        result.project_id is None
+        or result.activation_generation is None
+        or result.cycle_id is None
+        or result.evaluation_time is None
+        or result.timestamp_domain is None
+    ):
+        raise ValueError("Protection report generation requires complete Application cycle identity and time provenance.")
+    if not isinstance(audit_integrity_status, str) or not audit_integrity_status.strip():
+        raise ValueError("audit_integrity_status must be a non-empty string.")
+
+    decision_records = tuple({
+        "relay_id": str(item.relay_id),
+        "element_id": str(item.element_id),
+        "function_code": item.function_code,
+        "pickup": item.pickup,
+        "operate": item.operate,
+        "trip_request": item.trip_request,
+        "blocked": item.blocked,
+        "valid": item.valid,
+        "operating_time_seconds": _report_float(item.operating_time),
+        "timestamp": item.timestamp,
+        "reason": item.reason,
+    } for item in result.decisions)
+
+    element_records = tuple({
+        "element_id": item.element_id,
+        "relay_id": item.relay_id,
+        "function_code": item.function_code,
+        "status": item.status.value,
+        "diagnostics": item.diagnostics,
+        "cycle_abort_reason": item.cycle_abort_reason,
+        "project_id": item.project_id,
+        "activation_generation": item.activation_generation,
+        "configuration_revision": item.configuration_revision,
+        "evaluation_time": item.evaluation_time,
+        "timestamp_domain": item.timestamp_domain,
+        "failure_category": item.failure_category,
+    } for item in result.element_cycle_outcomes)
+
+    dispatch_records = []
+    for item in result.outcomes:
+        decision = item.protection_decision
+        control = item.control_decision
+        command = item.command
+        application_result = item.application_result
+        verification = item.postcondition_verification
+        dispatch_records.append({
+            "relay_id": str(decision.relay_id),
+            "element_id": str(decision.element_id),
+            "function_code": decision.function_code,
+            "protection_actionable": decision.actionable,
+            "control_decision": None if control is None else {
+                "control_id": control.control_id,
+                "action_type": control.action_type.value,
+                "target_equipment_type": control.target_equipment_type,
+                "target_equipment_id": control.target_equipment_id,
+                "reason": control.reason,
+                "simulation_time": control.simulation_time,
+                "valid": control.valid,
+            },
+            "command": None if command is None else {
+                "command_id": str(command.command_id),
+                "command_type": command.command_type,
+            },
+            "application_result": None if application_result is None else {
+                "success": application_result.success,
+                "message": application_result.message,
+            },
+            "status": item.status,
+            "diagnostic": item.diagnostic,
+            "core_state_observation": item.core_state_observation,
+            "physical_acknowledgement": item.physical_acknowledgement,
+            "postcondition_verification": None if verification is None else {
+                "status": verification.status.value,
+                "expected_state": verification.expected_state,
+                "observed_state": verification.observed_state,
+                "diagnostic": verification.diagnostic,
+                "observed_at": verification.observed_at,
+                "timestamp_domain": verification.timestamp_domain,
+            },
+        })
+
+    audit_payloads = []
+    for item in sorted(tuple(audit_records), key=lambda record: getattr(record, "sequence", 0)):
+        audit_payloads.append({
+            "sequence": item.sequence,
+            "project_id": item.project_id,
+            "activation_generation": item.activation_generation,
+            "cycle_id": item.cycle_id,
+            "record_type": item.record_type,
+            "record_key": item.record_key,
+            "occurred_at": item.occurred_at,
+            "timestamp_domain": item.timestamp_domain,
+            "recorded_at": item.recorded_at,
+            "relay_id": item.relay_id,
+            "element_id": item.element_id,
+            "function_code": item.function_code,
+            "command_id": item.command_id,
+            "target_type": item.target_type,
+            "target_id": item.target_id,
+            "status": item.status,
+            "payload": item.payload,
+            "previous_hash": item.previous_hash,
+            "record_hash": item.record_hash,
+        })
+
+    audit_record = {
+        "persistence_status": result.audit_persistence_status,
+        "integrity_status": audit_integrity_status,
+        "integrity_diagnostics": tuple(audit_integrity_diagnostics),
+        "persisted_record_count": len(audit_payloads),
+        "configuration_revision": result.configuration_revision,
+        "configuration_content_identity": result.configuration_content_identity,
+    }
+    cycle_diagnostics = tuple({
+        "message": message,
+        "stage": "protection_cycle",
+    } for message in result.diagnostics)
+
+    sections = (
+        ReportSection(
+            section_id="cycle_summary",
+            title="Protection cycle summary",
+            status="available",
+            records=({
+                "cycle_id": result.cycle_id,
+                "evaluation_time": result.evaluation_time,
+                "timestamp_domain": result.timestamp_domain,
+                "decision_count": len(result.decisions),
+                "element_outcome_count": len(result.element_cycle_outcomes),
+                "dispatch_outcome_count": len(result.outcomes),
+                "command_count": len(result.commands),
+                "control_decision_count": len(result.control_decisions),
+                "application_result_count": len(result.application_results),
+                "audit_persistence_status": result.audit_persistence_status,
+                "configuration_revision": result.configuration_revision,
+                "configuration_content_identity": result.configuration_content_identity,
+            },),
+        ),
+        ReportSection(
+            section_id="decisions",
+            title="Protection decisions",
+            status="available" if decision_records else "empty",
+            records=decision_records,
+        ),
+        ReportSection(
+            section_id="element_outcomes",
+            title="Per-element evaluation and dispatch outcomes",
+            status="available" if element_records else "empty",
+            records=element_records,
+        ),
+        ReportSection(
+            section_id="dispatch_outcomes",
+            title="Application dispatch and postcondition evidence",
+            status="available" if dispatch_records else "empty",
+            records=tuple(dispatch_records),
+        ),
+        ReportSection(
+            section_id="audit_evidence",
+            title="Durable Protection audit evidence",
+            status="available",
+            diagnostics=tuple(audit_integrity_diagnostics),
+            records=({"summary": audit_record}, *tuple(audit_payloads)),
+        ),
+        ReportSection(
+            section_id="diagnostics",
+            title="Protection cycle diagnostics",
+            status="available" if cycle_diagnostics else "empty",
+            records=cycle_diagnostics,
+        ),
+    )
+    return EngineeringReportDocument(
+        discipline="protection",
+        title="Protection execution report",
+        project_id=result.project_id,
+        activation_generation=result.activation_generation,
+        source_identity=f"protection-cycle:{result.cycle_id}",
+        source_revision=result.source_revision,
+        sections=sections,
+    )
+
+
 __all__ = [
     "ReportSection",
     "EngineeringReportDocument",
     "build_control_cycle_report",
+    "build_protection_cycle_report",
+]
+
+
+__all__ = [
+    "ReportSection",
+    "EngineeringReportDocument",
+    "build_control_cycle_report",
+    "build_protection_cycle_report",
 ]
