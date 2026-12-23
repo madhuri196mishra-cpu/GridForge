@@ -420,7 +420,7 @@ def build_protection_cycle_report(
 
     audit_record = {
         "persistence_status": result.audit_persistence_status,
-        "integrity_status": audit_integrity_status,
+        "store_hash_chain_integrity_status": audit_integrity_status,
         "integrity_diagnostics": effective_audit_diagnostics,
         "persisted_record_count": len(audit_payloads),
         "configuration_revision": result.configuration_revision,
@@ -430,6 +430,15 @@ def build_protection_cycle_report(
         "message": message,
         "stage": "protection_cycle",
     } for message in result.diagnostics)
+    audit_section_status = (
+        "available"
+        if audit_payloads
+        and audit_integrity_status == "verified"
+        and result.audit_persistence_status == "persisted"
+        else "partial"
+        if audit_payloads or audit_integrity_status in {"verified", "failed"}
+        else "unavailable"
+    )
 
     sections = (
         ReportSection(
@@ -472,7 +481,7 @@ def build_protection_cycle_report(
         ReportSection(
             section_id="audit_evidence",
             title="Durable Protection audit evidence",
-            status="available",
+            status=audit_section_status,
             diagnostics=effective_audit_diagnostics,
             records=({"summary": audit_record}, *tuple(audit_payloads)),
         ),
