@@ -262,7 +262,6 @@ def build_control_cycle_report(result: ControlCycleResult) -> EngineeringReportD
             records=diagnostic_records,
         ),
     )
-    runtime_generation = result.control_runtime_generation or 0
     source_identity = f"control-cycle:{result.cycle_id}"
     return EngineeringReportDocument(
         discipline="control",
