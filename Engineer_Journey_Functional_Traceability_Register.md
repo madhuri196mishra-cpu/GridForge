@@ -3572,3 +3572,16 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 ### SH-07 Control diagnostic navigation — resolver-backed affordance
 - The Control diagnostic Locate affordance now performs a read-only Application resolver preflight for the selected row and is enabled only for one exact resolved component in the originating project activation. Partial/missing/ambiguous results and resolver errors remain visible without a misleading active navigation control. The activation click repeats all checks before selection.
 - Source-only correction; no execution checks run. Cross-workspace and accessibility/interactive acceptance remain open.
+
+
+### SLD-14/15 — stacked CT series conductor journey (2026-12-23)
+- Added source implementation for explicit CT P1/P2 phase-domain terminal identities, per-instrument intermediate conductor segments, Simple Wire/Junction continuity projection, and CT-only transactional stacked insertion onto an existing CT primary endpoint.
+- Three-CT graph-chain source regression added. PT/CVT shunt primary terminals remain non-galvanic; uncommissioned instrument equivalents remain blocked from solver assembly.
+- This extends the existing SLD-42 persistent insertion-lineage source contract but does not claim full lineage/order acceptance for repeated multi-instrument insertion.
+- Outstanding engineer journey: first/middle/last insertion; both endpoint orientations; deterministic 3+ device lineage and adjacency; failed-operation rollback; undo/redo; delete dependencies; save/reopen identity/route preservation; Inspector/diagnostic refresh. Tests not executed and GUI journey unverified.
+
+
+### SLD-15 — persistent insertion lineage regression (2026-12-23)
+- Extracted the existing SLD-42 lineage calculation/validation into a directly testable SLDService helper while preserving the root, ordered lineage, depth and immediate-parent properties.
+- Added a three-successive-insertion source regression plus malformed lineage/root/depth/parent rejection cases. Not executed.
+- Still required: full first/middle/last and reversed-endpoint CT insertion journeys with lineage verified on both replacement wires and inserted equipment nodes, followed by rollback, undo/redo, deletion and save/reopen.
