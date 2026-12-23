@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any, Mapping
 from threading import Event
+from uuid import UUID
 
 from core.control.context import ControlExecutionContext
 from core.control.engine import ControlEngine, ControlEvaluationResult
@@ -17,6 +18,7 @@ from core.control.logic.engine import LogicEvaluationCancelled
 from .control_execution import ControlExecutionResult, ControlExecutionService
 from .control_signal_mapping import ControlSignalMapping
 from .read_service import ReadService
+from .revision import ProjectRevision
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +65,8 @@ class ControlCycleResult:
     feedback_not_before: float | None = None
     feedback_timestamp_domain: str | None = None
     control_runtime_generation: int | None = None
+    source_revision: ProjectRevision | None = None
+    cycle_id: UUID | None = None
 
     def __post_init__(self) -> None:
         if (self.project_id is None) != (self.activation_generation is None):
@@ -98,6 +102,10 @@ class ControlCycleResult:
             or self.control_runtime_generation < 1
         ):
             raise ValueError("control_runtime_generation must be a positive integer or None.")
+        if self.cycle_id is not None and not isinstance(self.cycle_id, UUID):
+            raise TypeError("cycle_id must be a UUID or None.")
+        if self.source_revision is not None and not isinstance(self.source_revision, ProjectRevision):
+            raise TypeError("source_revision must be a ProjectRevision or None.")
         if not isinstance(self.evaluation, ControlEvaluationResult):
             raise TypeError("evaluation must be a ControlEvaluationResult.")
         if not isinstance(self.execution, ControlExecutionResult):
