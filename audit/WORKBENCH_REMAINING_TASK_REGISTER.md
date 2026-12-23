@@ -1358,3 +1358,9 @@ Static review found `_refresh_signal_mapping_lists()` cleared the selected actio
 ### SLD-15 lineage follow-through (2026-12-23)
 - Existing SLD-42 persistent lineage contract was isolated into a deterministic SLDService resolver and retained without changing serialized property names or immediate-parent semantics.
 - Added three-stage lineage and malformed-provenance regression source. This verifies the lineage calculation contract at source level only; repeated multi-device insertion and persistence acceptance remain open.
+
+
+### SLD-14/15 — Application acceptance expansion (2026-12-23)
+- Added a three-CT Application journey covering stacked insertion on a CT primary endpoint at either side of a selected connection and a CT-to-CT primary lead.
+- Acceptance assertions cover Core terminal binding, replacement connection identity in Core and SLD, insertion lineage/provenance on inserted CT nodes and both replacement wires, and three-command undo/redo.
+- Still open: save/reopen identity preservation; transactional failure injection at each Core child-command boundary; full orientation matrix for P1/P2 at both connection ends. Test source has not been executed per source-only instruction.
