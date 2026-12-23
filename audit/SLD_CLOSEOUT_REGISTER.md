@@ -259,3 +259,9 @@ The implementation is sufficiently mature to stop broad feature development and 
 - Refactored the existing SLD-42 lineage validation/advancement into `SLDService._resolve_insertion_lineage`; the persisted property contract is unchanged (`insertion_root_connection_id`, ordered `insertion_lineage`, `insertion_depth`, immediate `insertion_parent_connection_id`).
 - Added source regressions for deterministic three-stage lineage advancement and fail-closed duplicate/mismatched ancestry, root, depth and parent metadata.
 - Source only; tests were not executed. Actual repeated 3+ instrument Core/SLD insertion, rollback/undo/redo and save/reopen remain unaccepted.
+
+
+### SLD-14/15 — three-CT stacked insertion journey (2026-12-23)
+- Added source-level Application acceptance coverage for a three-CT series chain, including a CT terminal selected at the second connection endpoint and a CT-to-CT segment with both ends instrument-owned.
+- Added expected insertion provenance for CT-1/CT-2/CT-3 nodes and all final replacement wires; added three-step undo/redo checks.
+- Not closed: save/reopen identity, full P1/P2 × endpoint-orientation matrix, and failure-injection coverage across every child command. No tests executed.
