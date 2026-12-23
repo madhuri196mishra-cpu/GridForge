@@ -173,6 +173,8 @@ def build_control_cycle_report(result: ControlCycleResult) -> EngineeringReportD
         raise ValueError("Control report generation requires project and activation identity.")
     if result.cycle_id is None:
         raise ValueError("Control report generation requires an Application-assigned cycle identity.")
+    if result.source_revision is None:
+        raise ValueError("Control report generation requires the captured input ProjectRevision.")
 
     outcome_by_id: dict[str, str] = {}
     for outcome_name, decisions in (
@@ -301,8 +303,9 @@ def build_protection_cycle_report(
         or result.cycle_id is None
         or result.evaluation_time is None
         or result.timestamp_domain is None
+        or result.source_revision is None
     ):
-        raise ValueError("Protection report generation requires complete Application cycle identity and time provenance.")
+        raise ValueError("Protection report generation requires complete Application cycle identity, time and revision provenance.")
     if not isinstance(audit_integrity_status, str) or not audit_integrity_status.strip():
         raise ValueError("audit_integrity_status must be a non-empty string.")
 
