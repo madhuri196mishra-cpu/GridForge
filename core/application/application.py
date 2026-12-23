@@ -754,6 +754,8 @@ class Application:
         """Build a detached report and re-read its exact durable audit evidence."""
         if not isinstance(execution_result, ProtectionExecutionResult):
             raise TypeError("execution_result must be a ProtectionExecutionResult.")
+        if not isinstance(execution_result.cycle_id, str) or not execution_result.cycle_id.strip():
+            raise ValueError("Protection report generation requires a canonical cycle identity.")
         with self._execution_lock:
             lifecycle = self.project_lifecycle
             context = lifecycle.context
