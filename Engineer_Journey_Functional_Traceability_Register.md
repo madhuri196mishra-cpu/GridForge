@@ -3590,3 +3590,9 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 - Extracted the existing SLD-42 lineage calculation/validation into a directly testable SLDService helper while preserving the root, ordered lineage, depth and immediate-parent properties.
 - Added a three-successive-insertion source regression plus malformed lineage/root/depth/parent rejection cases. Not executed.
 - Still required: full first/middle/last and reversed-endpoint CT insertion journeys with lineage verified on both replacement wires and inserted equipment nodes, followed by rollback, undo/redo, deletion and save/reopen.
+
+
+### SLD-14/15 — three-CT Application journey coverage (2026-12-23)
+- Added an Application-level three-CT insertion journey covering a CT primary endpoint in the second connection position and a subsequent CT-to-CT lead with both CT primary endpoints selected.
+- Captures final Core terminal bindings, active Core/SLD replacement-wire identities, and insertion root/ordered lineage/depth/immediate-parent provenance on each inserted CT node and replacement wire.
+- Adds three-step project undo/redo assertions. Save/reopen identity acceptance remains outstanding. Source-only review; no tests or runtime checks executed.
