@@ -23,6 +23,8 @@ from core.application.results import ApplicationResult
 from core.control.decision import ControlDecision
 from core.protection.decision import ProtectionDecision
 
+from .revision import ProjectRevision
+
 
 class StaleProtectionExecutionError(RuntimeError):
     """Active project/configuration provenance changed before command dispatch."""
@@ -175,6 +177,13 @@ class ProtectionExecutionResult:
     element_cycle_outcomes: tuple[ProtectionElementCycleOutcome, ...] = ()
     cycle_id: str | None = None
     audit_persistence_status: str = "not_configured"
+    project_id: str | None = None
+    activation_generation: int | None = None
+    source_revision: ProjectRevision | None = None
+    evaluation_time: float | None = None
+    timestamp_domain: str | None = None
+    configuration_revision: int | None = None
+    configuration_content_identity: str | None = None
 
     def __post_init__(self) -> None:
         sequence_fields = (
@@ -204,6 +213,48 @@ class ProtectionExecutionResult:
             raise ValueError("cycle_id must be a non-empty string or None.")
         if not isinstance(self.audit_persistence_status, str) or not self.audit_persistence_status.strip():
             raise ValueError("audit_persistence_status must be a non-empty string.")
+        if (self.project_id is None) != (self.activation_generation is None):
+            raise ValueError("Protection result project_id and activation_generation must be provided together.")
+        if self.project_id is not None and (
+            not isinstance(self.project_id, str)
+            or not self.project_id.strip()
+            or self.project_id != self.project_id.strip()
+        ):
+            raise ValueError("project_id must be a canonical non-empty string.")
+        if self.activation_generation is not None and (
+            isinstance(self.activation_generation, bool)
+            or not isinstance(self.activation_generation, int)
+            or self.activation_generation < 1
+        ):
+            raise ValueError("activation_generation must be a positive integer.")
+        if self.source_revision is not None and not isinstance(self.source_revision, ProjectRevision):
+            raise TypeError("source_revision must be a ProjectRevision or None.")
+        if (self.evaluation_time is None) != (self.timestamp_domain is None):
+            raise ValueError("evaluation_time and timestamp_domain must be provided together.")
+        if self.evaluation_time is not None and (
+            isinstance(self.evaluation_time, bool)
+            or not isinstance(self.evaluation_time, (int, float))
+            or not math.isfinite(self.evaluation_time)
+            or self.evaluation_time < 0
+        ):
+            raise ValueError("evaluation_time must be finite and non-negative.")
+        if self.timestamp_domain is not None and (
+            not isinstance(self.timestamp_domain, str)
+            or not self.timestamp_domain.strip()
+            or self.timestamp_domain != self.timestamp_domain.strip()
+        ):
+            raise ValueError("timestamp_domain must be a canonical non-empty string.")
+        if self.configuration_revision is not None and (
+            isinstance(self.configuration_revision, bool)
+            or not isinstance(self.configuration_revision, int)
+            or self.configuration_revision < 0
+        ):
+            raise ValueError("configuration_revision must be a non-negative integer.")
+        if self.configuration_content_identity is not None and (
+            not isinstance(self.configuration_content_identity, str)
+            or not self.configuration_content_identity.strip()
+        ):
+            raise ValueError("configuration_content_identity must be a non-empty string or None.")
 
 
 class ProtectionExecutionService:
