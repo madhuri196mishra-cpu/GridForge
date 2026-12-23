@@ -27,6 +27,7 @@ from core.application.commands.phase_domain_conductor_commands import CreatePhas
 from core.model.endpoint_reference import EndpointReference
 from core.model.line import Line
 from core.model.cable import Cable
+from core.persistence.project_persistence import ProjectPersistenceService
 from core.application.events import SLDPresentationChanged
 from core.application.errors import ExecutionError, ValidationError
 from core.application.services.sld_service import SLDService
@@ -465,6 +466,21 @@ def test_atomic_selection_batch_rejects_duplicate_and_unsupported_children():
 
 def test_atomic_selection_batch_rolls_back_sld_removal_when_later_core_wire_child_fails():
     application, document = _application()
+    persistence = ProjectPersistenceService()
+
+    def save_project(context, network, presentation, path, presentation_collection=None, **_snapshots):
+        return persistence.save(
+            context,
+            network,
+            presentation,
+            path,
+            presentation_collection=presentation_collection,
+        )
+
+    application.project_lifecycle.configure_persistence(
+        loader=persistence.load,
+        saver=save_project,
+    )
     network = application.project_lifecycle.network
     network.add_junction(Junction("batch-junction-a"))
     network.add_junction(Junction("batch-junction-b"))
@@ -2163,3 +2179,208 @@ def test_connected_bus_selection_delete_is_dependency_closed_and_one_project_und
         "wire-delete-connected-bus"
     )
     assert not document.model.has_node("bus-1")
+
+
+def test_three_ct_stacked_insertion_preserves_series_identity_and_project_undo_redo(tmp_path):
+    from core.application.commands.insertion_commands import InsertEquipmentIntoConnectionCommand
+    from core.application.commands.model_commands import CreateBusCommand
+    from core.application.commands.simple_wire_commands import CreateSimpleWireConnectionCommand
+    from core.model.endpoint_reference import EndpointReference
+
+    application, document = _application()
+    network = application.project_lifecycle.network
+    service = application._sld_service
+    assert service is not None
+    service._endpoint_anchor_resolver = lambda node, _endpoint: tuple(node.position)
+    service._symbol_presentation_factory = lambda _kind: SymbolBase(
+        "ct-primary", "ct"
+    ).to_dict()
+
+    application.execute(CreateBusCommand(
+        bus_id="bus-2", name="Bus 2", nominal_voltage_kv=132.0,
+        voltage_pu=1.0, angle_deg=0.0, frequency_hz=50.0, in_service=True,
+    ))
+    application.execute(AddSLDNodeCommand(
+        node_id="bus-1", equipment_id="bus-1", element_type="BUS", x=0.0, y=0.0,
+    ))
+    application.execute(AddSLDNodeCommand(
+        node_id="bus-2", equipment_id="bus-2", element_type="BUS", x=300.0, y=0.0,
+    ))
+    application.execute(CreateSimpleWireConnectionCommand(
+        connection_id="wire-three-ct",
+        endpoint_a=EndpointReference.bus("bus-1", "attachment-0"),
+        endpoint_b=EndpointReference.bus("bus-2", "attachment-0"),
+        presentation_route={"routing_mode": "direct", "ownership": "auto", "points": []},
+    ))
+
+    def insert_ct(connection_id, equipment_id, x):
+        presentation = document.model.get_connection(f"sld-wire-{connection_id}")
+        source_node = document.model.get_node(presentation.source_node_id)
+        target_node = document.model.get_node(presentation.target_node_id)
+        route = presentation.route
+        command = InsertEquipmentIntoConnectionCommand(
+            connection_id=connection_id,
+            equipment_type="current_transformer",
+            equipment_id=equipment_id,
+            insertion_position=(x, 0.0),
+            terminal_anchors={"P1": (-5.0, 0.0), "P2": (5.0, 0.0)},
+            route_geometry={
+                "presentation_id": presentation.connection_id,
+                "core_connection_id": connection_id,
+                "source_endpoint": presentation.source_endpoint.to_dict(),
+                "target_endpoint": presentation.target_endpoint.to_dict(),
+                "source": tuple(source_node.position),
+                "target": tuple(target_node.position),
+                "points": route.points,
+                "route_ownership": route.ownership,
+                "routing_mode": route.routing_mode,
+            },
+        )
+        result = application.execute(command)
+        assert result.success, result.message
+
+    application.clear_history()
+    insert_ct("wire-three-ct", "CT-1", 150.0)
+    # The next insertion targets the first replacement lead, so the existing
+    # CT primary is the second endpoint of the selected connection.
+    insert_ct("wire-three-ct-A", "CT-2", 75.0)
+    # The final insertion is between two CT primary terminals, exercising
+    # both endpoint orientations in the same three-device series chain.
+    insert_ct("wire-three-ct-A-B", "CT-3", 112.5)
+
+    ct1 = network.get_by_identity("CT-1")
+    ct2 = network.get_by_identity("CT-2")
+    ct3 = network.get_by_identity("CT-3")
+    terminals1 = {terminal.role: terminal for terminal in ct1.terminals}
+    terminals2 = {terminal.role: terminal for terminal in ct2.terminals}
+    terminals3 = {terminal.role: terminal for terminal in ct3.terminals}
+
+    assert terminals1["P1"].endpoint is None
+    assert terminals1["P2"].endpoint is network.get_by_identity("bus-2")
+    assert terminals2["P1"].endpoint is network.get_by_identity("bus-1")
+    assert terminals2["P2"].endpoint is None
+    assert terminals3["P1"].endpoint is None
+    assert terminals3["P2"].endpoint is None
+
+    active_wire_ids = (
+        "wire-three-ct-A-A",
+        "wire-three-ct-A-B-A",
+        "wire-three-ct-A-B-B",
+        "wire-three-ct-B",
+    )
+    for connection_id in active_wire_ids:
+        assert network.connectivity.contains(connection_id)
+        assert document.model.has_connection(f"sld-wire-{connection_id}")
+
+    expected_lineage = {
+        "CT-1": ("wire-three-ct", ("wire-three-ct",), 1, "wire-three-ct"),
+        "CT-2": ("wire-three-ct", ("wire-three-ct", "wire-three-ct-A"), 2, "wire-three-ct-A"),
+        "CT-3": ("wire-three-ct", ("wire-three-ct", "wire-three-ct-A", "wire-three-ct-A-B"), 3, "wire-three-ct-A-B"),
+    }
+    for equipment_id, expected in expected_lineage.items():
+        node = document.model.get_node(f"sld-core-{equipment_id}")
+        assert (
+            node.properties["insertion_root_connection_id"],
+            tuple(node.properties["insertion_lineage"]),
+            node.properties["insertion_depth"],
+            node.properties["insertion_parent_connection_id"],
+        ) == expected
+
+    expected_wire_lineage = {
+        "wire-three-ct-A-A": ("wire-three-ct", ("wire-three-ct", "wire-three-ct-A"), 2, "wire-three-ct-A"),
+        "wire-three-ct-A-B-A": ("wire-three-ct", ("wire-three-ct", "wire-three-ct-A", "wire-three-ct-A-B"), 3, "wire-three-ct-A-B"),
+        "wire-three-ct-A-B-B": ("wire-three-ct", ("wire-three-ct", "wire-three-ct-A", "wire-three-ct-A-B"), 3, "wire-three-ct-A-B"),
+        "wire-three-ct-B": ("wire-three-ct", ("wire-three-ct",), 1, "wire-three-ct"),
+    }
+    for connection_id, expected in expected_wire_lineage.items():
+        connection = document.model.get_connection(f"sld-wire-{connection_id}")
+        assert (
+            connection.properties["insertion_root_connection_id"],
+            tuple(connection.properties["insertion_lineage"]),
+            connection.properties["insertion_depth"],
+            connection.properties["insertion_parent_connection_id"],
+        ) == expected
+
+    assert not network.connectivity.contains("wire-three-ct")
+    assert not network.connectivity.contains("wire-three-ct-A")
+    assert not network.connectivity.contains("wire-three-ct-A-B")
+    assert all(document.model.has_node(f"sld-core-{equipment_id}") for equipment_id in ("CT-1", "CT-2", "CT-3"))
+    network.validate()
+    assert application.undo_count() == 3
+
+    application.undo()
+    assert network.connectivity.contains("wire-three-ct-A-B")
+    with pytest.raises(KeyError):
+        network.get_by_identity("CT-3")
+    assert document.model.has_connection("sld-wire-wire-three-ct-A-B")
+    assert not document.model.has_node("sld-core-CT-3")
+
+    application.undo()
+    assert network.connectivity.contains("wire-three-ct-A")
+    with pytest.raises(KeyError):
+        network.get_by_identity("CT-2")
+    assert document.model.has_connection("sld-wire-wire-three-ct-A")
+    assert not document.model.has_node("sld-core-CT-2")
+
+    application.undo()
+    assert network.connectivity.contains("wire-three-ct")
+    for equipment_id in ("CT-1", "CT-2", "CT-3"):
+        with pytest.raises(KeyError):
+            network.get_by_identity(equipment_id)
+        assert not document.model.has_node(f"sld-core-{equipment_id}")
+    assert application.redo_count() == 3
+
+    application.redo()
+    application.redo()
+    application.redo()
+    for equipment_id in ("CT-1", "CT-2", "CT-3"):
+        assert network.get_by_identity(equipment_id).id == equipment_id
+        assert document.model.has_node(f"sld-core-{equipment_id}")
+    for connection_id in active_wire_ids:
+        assert network.connectivity.contains(connection_id)
+        assert document.model.has_connection(f"sld-wire-{connection_id}")
+    assert application.undo_count() == 3
+    network.validate()
+
+    package_path = tmp_path / "three-ct-series.gridforge"
+    application.save_project(str(package_path))
+    saved_project_id = application.project_lifecycle.context.project_id
+    application.open_project(str(package_path))
+
+    restored_network = application.project_lifecycle.network
+    restored_document = application.presentation
+    assert application.project_lifecycle.context.project_id == saved_project_id
+    assert {restored_network.get_by_identity(equipment_id).id for equipment_id in ("CT-1", "CT-2", "CT-3")} == {
+        "CT-1", "CT-2", "CT-3",
+    }
+    assert restored_network.connectivity.contains("wire-three-ct-A-A")
+    assert restored_network.connectivity.contains("wire-three-ct-A-B-A")
+    assert restored_network.connectivity.contains("wire-three-ct-A-B-B")
+    assert restored_network.connectivity.contains("wire-three-ct-B")
+    assert not restored_network.connectivity.contains("wire-three-ct")
+    assert not restored_network.connectivity.contains("wire-three-ct-A")
+    assert not restored_network.connectivity.contains("wire-three-ct-A-B")
+    assert all(
+        restored_document.model.has_node(f"sld-core-{equipment_id}")
+        for equipment_id in ("CT-1", "CT-2", "CT-3")
+    )
+    for equipment_id, expected in expected_lineage.items():
+        node = restored_document.model.get_node(f"sld-core-{equipment_id}")
+        assert (
+            node.properties["insertion_root_connection_id"],
+            tuple(node.properties["insertion_lineage"]),
+            node.properties["insertion_depth"],
+            node.properties["insertion_parent_connection_id"],
+        ) == expected
+    for connection_id, expected in expected_wire_lineage.items():
+        connection = restored_document.model.get_connection(f"sld-wire-{connection_id}")
+        assert (
+            connection.properties["insertion_root_connection_id"],
+            tuple(connection.properties["insertion_lineage"]),
+            connection.properties["insertion_depth"],
+            connection.properties["insertion_parent_connection_id"],
+        ) == expected
+    for equipment_id in ("CT-1", "CT-2", "CT-3"):
+        ct = restored_network.get_by_identity(equipment_id)
+        assert {terminal.role for terminal in ct.terminals} >= {"P1", "P2"}
+    restored_network.validate()
