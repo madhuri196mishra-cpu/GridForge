@@ -91,6 +91,26 @@ def assemble_phase_domain_admittance(
     if provenance != (impedances.project_id, impedances.activation_generation, impedances.topology_revision):
         raise ValueError("Phase-domain graph and impedance snapshot provenance do not match.")
 
+    # Topology projection is not an electrical equivalent. CT primary segments
+    # are currently topological continuity only, while PT/CVT primary nodes
+    # intentionally have no internal shunt impedance. Do not let a numerical
+    # phase-domain solver silently interpret those placeholders as ideal CTs
+    # or open-circuit PT/CVTs. A separately commissioned instrument equivalent
+    # must be supplied before admittance assembly can proceed.
+    instrument_sources = tuple(sorted({
+        str(node.source_reference).split(":", 1)[0]
+        for node in graph.nodes
+        if isinstance(node.source_reference, str)
+        and node.source_reference.startswith(("CT-PRIMARY:", "PT-SHUNT:", "CVT-SHUNT:"))
+    }))
+    if instrument_sources:
+        raise ValueError(
+            "Phase-domain admittance assembly is blocked for instrument primary paths "
+            f"{instrument_sources!r}: explicit commissioned phase-domain electrical "
+            "equivalents are not yet available. Topology-only CT/PT/CVT projections "
+            "must not be treated as solver impedances."
+        )
+
     nodes = {item.node_id: item for item in graph.nodes}
     earth_ids = tuple(sorted(x.node_id for x in graph.nodes if x.kind is PhaseDomainNodeKind.EARTH_REFERENCE))
     sets = _DisjointSet(tuple(sorted(nodes)))
