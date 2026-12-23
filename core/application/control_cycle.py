@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any, Mapping
 from threading import Event
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from core.control.context import ControlExecutionContext
 from core.control.engine import ControlEngine, ControlEvaluationResult
