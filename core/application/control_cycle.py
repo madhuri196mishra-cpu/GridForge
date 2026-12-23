@@ -5,10 +5,11 @@ Author: Subhendu Mishra
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from typing import Any, Mapping
 from threading import Event
+from uuid import UUID, uuid4
 
 from core.control.context import ControlExecutionContext
 from core.control.engine import ControlEngine, ControlEvaluationResult
@@ -65,6 +66,7 @@ class ControlCycleResult:
     feedback_timestamp_domain: str | None = None
     control_runtime_generation: int | None = None
     source_revision: ProjectRevision | None = None
+    cycle_id: UUID = field(default_factory=uuid4)
 
     def __post_init__(self) -> None:
         if (self.project_id is None) != (self.activation_generation is None):
@@ -100,6 +102,8 @@ class ControlCycleResult:
             or self.control_runtime_generation < 1
         ):
             raise ValueError("control_runtime_generation must be a positive integer or None.")
+        if not isinstance(self.cycle_id, UUID):
+            raise TypeError("cycle_id must be a UUID.")
         if self.source_revision is not None and not isinstance(self.source_revision, ProjectRevision):
             raise TypeError("source_revision must be a ProjectRevision or None.")
         if not isinstance(self.evaluation, ControlEvaluationResult):
