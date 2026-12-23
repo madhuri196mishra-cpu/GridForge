@@ -6807,6 +6807,7 @@ class Application:
                 feedback_timestamp_domain=feedback_timestamp_domain,
                 control_runtime_generation=runtime_generation,
                 source_revision=cycle_source_revision,
+                cycle_id=uuid4(),
             )
 
     def _control_scheduler_snapshot_unlocked(self) -> Mapping[str, Any]:
