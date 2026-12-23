@@ -51,6 +51,7 @@ from .commands.control_commands import (
 from .dynamic_control_cycle import DynamicControlCycleResult, DynamicControlCycleService
 from core.control.dynamic.runtime import DynamicControlRuntime, GlobalStateLayout
 from .control_cycle import ControlCycleCancelled, ControlCycleResult, ControlCycleService
+from .report_document import EngineeringReportDocument, build_control_cycle_report as _build_control_cycle_report
 from .control_signal_mapping import ControlSignalMapping, ControlSignalResolutionError
 from .control_diagnostic_navigation import (
     ControlDiagnosticNavigationResolution,
@@ -722,6 +723,26 @@ class Application:
         if self._control_cycle is None:
             raise RuntimeError("Application Control-cycle runtime is not configured.")
         return self._control_cycle
+
+    def build_control_cycle_report(self, cycle_result: ControlCycleResult) -> EngineeringReportDocument:
+        """Build a detached report for a cycle from the currently active project generation."""
+        if not isinstance(cycle_result, ControlCycleResult):
+            raise TypeError("cycle_result must be a ControlCycleResult.")
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("An active project is required to build a Control report.")
+            if (
+                cycle_result.project_id != context.project_id
+                or cycle_result.activation_generation != lifecycle.activation_generation
+            ):
+                raise RuntimeError("Control cycle belongs to a stale or different project activation.")
+            return _build_control_cycle_report(cycle_result)
+
+    def export_control_cycle_report(self, cycle_result: ControlCycleResult) -> str:
+        """Return the canonical JSON representation of one active-generation Control report."""
+        return self.build_control_cycle_report(cycle_result).to_json()
 
     @property
     def control_runtime_generation(self) -> int:
@@ -6755,6 +6776,7 @@ class Application:
                     raise ValueError("Measurement-backed Control requires an explicit cycle time in the trusted clock domain.")
                 timestamp_domain = trusted_domain
             scope = self._project_scope_metadata()
+            cycle_source_revision = self.revision
             self._event_bus.publish(ControlExecutionStarted(metadata={**scope, "simulation_time": t}))
             try:
                 result = self.control_cycle.execute(
@@ -6812,6 +6834,8 @@ class Application:
                 feedback_not_before=feedback_not_before,
                 feedback_timestamp_domain=feedback_timestamp_domain,
                 control_runtime_generation=runtime_generation,
+                source_revision=cycle_source_revision,
+                cycle_id=uuid4(),
             )
 
     def _control_scheduler_snapshot_unlocked(self) -> Mapping[str, Any]:
