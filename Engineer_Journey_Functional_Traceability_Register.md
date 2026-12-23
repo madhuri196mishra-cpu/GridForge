@@ -3494,3 +3494,11 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 - `MessagesPanelWidget` preserves backward-compatible two-field targets while supporting document-qualified targets and a separate canonical document-activation callback.
 - `main.py` checks the target document against the active project's registered SLD documents, activates the SLD workspace and invokes `ProjectWorkspaceApplicationAdapter.activate_document()` before the existing focus resolver and SelectionManager are called.
 - Missing, foreign-project, removed or transition-blocked documents fail closed. This is source integration only; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. SH-07 remains PARTIAL for shared navigation, keyboard activation, Inspector integration and acceptance.
+
+
+### REP-02A — Application-owned Control report generation (2026-12-23)
+- Added `core/application/report_document.py` with a versioned immutable `EngineeringReportDocument` / `ReportSection` contract, explicit section availability and diagnostics, detached records, canonical JSON serialization and a Control-cycle report builder.
+- `ControlCycleResult` now retains the input `ProjectRevision` captured under the Application execution lock before evaluation/dispatch. Application exposes `build_control_cycle_report()` and `export_control_cycle_report()`; report generation rejects cycles from a different or stale project activation.
+- Control report sections preserve evaluation/blocked decisions, per-decision execution outcomes, execution/feedback IDs, simulation time, runtime generation and structured diagnostic/interlock/source identity. The report explicitly distinguishes feedback disposition from physical acknowledgement.
+- No UI report calculations, duplicate result store or Core mutation were introduced. The existing Reports catalog is not yet wired to these report documents.
+- Status: IMPLEMENTED — SOURCE ONLY, UNACCEPTED. SLD/Protection/Studies report generation, Reports catalog integration, export/archive reproducibility and engineer-journey acceptance remain open. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
