@@ -160,6 +160,8 @@ def build_control_cycle_report(result: ControlCycleResult) -> EngineeringReportD
         raise TypeError("result must be a ControlCycleResult.")
     if result.project_id is None or result.activation_generation is None:
         raise ValueError("Control report generation requires project and activation identity.")
+    if result.cycle_id is None:
+        raise ValueError("Control report generation requires an Application-assigned cycle identity.")
 
     outcome_by_id: dict[str, str] = {}
     for outcome_name, decisions in (
