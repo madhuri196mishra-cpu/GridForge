@@ -756,6 +756,12 @@ class Application:
             raise TypeError("execution_result must be a ProtectionExecutionResult.")
         if not isinstance(execution_result.cycle_id, str) or not execution_result.cycle_id.strip():
             raise ValueError("Protection report generation requires a canonical cycle identity.")
+        if (
+            execution_result.source_revision is None
+            or execution_result.evaluation_time is None
+            or execution_result.timestamp_domain is None
+        ):
+            raise ValueError("Protection report generation requires captured revision and evaluation-time provenance.")
         with self._execution_lock:
             lifecycle = self.project_lifecycle
             context = lifecycle.context
