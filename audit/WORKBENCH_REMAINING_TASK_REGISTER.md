@@ -1354,3 +1354,27 @@ Static review found `_refresh_signal_mapping_lists()` cleared the selected actio
 - Protection diagnostics now use structured target dictionaries. Dependency targets carry relay ID, element ID, ANSI function code and exact diagnostic text; navigation re-reads the Application dependency registry and requires the same current diagnostic. Durable outcome targets carry cycle ID and are re-read from that exact audit cycle before selection.
 - Messages, Control and Protection diagnostic lists expose keyboard focus and accessible names/descriptions; Enter/item activation uses the same navigation handler as pointer activation. This is source support, not proof of accessibility acceptance.
 - **Disposition: SOURCE COMPLETE — ACCEPTANCE DEFERRED.** Interactive SLD→Control→Protection→Messages engineer journeys, stale-project/document/cycle rejection under live interaction, keyboard-only traversal and screen-reader acceptance remain unverified. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+### 2026-12-23 — SLD-14/15 implementation tranche
+- Refreshed from current authoritative #1696 head `d22cade3210356015938b5bf32ca52070f0bae7e`; retained all upstream commits.
+- Added Core CT P1/P2 terminal and intermediate-segment projection, strict two-incidence continuity validation, Simple Wire/Junction role-preserving projection, and separate PT/CVT shunt terminal nodes.
+- Added Application CT-only stacked-primary insertion path with transactional disconnect of a previous Bus attachment and terminal-to-terminal replacement Simple Wire. PT/CVT primary and CT secondary endpoints remain guarded. Ordinary equipment-terminal insertion is not broadened or blocked by the CT-specific helper.
+- Added a three-CT graph-chain regression plus focused source regressions. Solver remains fail-closed for topology-only instrument projections.
+- SLD-14/15 remain PARTIAL: complete first/middle/last user journey, all orientation/endpoint permutations, SLD-42 lineage and deterministic insertion-order integration, rollback/undo/redo, deletion, persistence round-trip and functional acceptance are not yet demonstrated. Tests were authored, not executed; no imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+
+### SLD-15 lineage follow-through (2026-12-23)
+- Existing SLD-42 persistent lineage contract was isolated into a deterministic SLDService resolver and retained without changing serialized property names or immediate-parent semantics.
+- Added three-stage lineage and malformed-provenance regression source. This verifies the lineage calculation contract at source level only; repeated multi-device insertion and persistence acceptance remain open.
+
+
+### SLD-14/15 — Application acceptance expansion (2026-12-23)
+- Added a three-CT Application journey covering stacked insertion on a CT primary endpoint at either side of a selected connection and a CT-to-CT primary lead.
+- Acceptance assertions cover Core terminal binding, replacement connection identity in Core and SLD, insertion lineage/provenance on inserted CT nodes and both replacement wires, and three-command undo/redo.
+- Still open: save/reopen identity preservation; transactional failure injection at each Core child-command boundary; full orientation matrix for P1/P2 at both connection ends. Test source has not been executed per source-only instruction.
+
+
+### SLD-14/15 — persistence acceptance update (2026-12-23)
+- Added a ProjectPersistenceService-backed save/reopen leg to the three-CT Application journey.
+- Source assertions cover project identity, all three CT identities, active/inactive Core wire identities, SLD equipment/wire identities, and insertion provenance on equipment nodes and replacement wires after reload.
+- Still open: complete P1/P2 × connection endpoint orientation matrix; injected failure at every Core/SLD child-command boundary; verify actual execution when authorized. No test execution performed.
