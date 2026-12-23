@@ -2255,6 +2255,36 @@ def test_three_ct_stacked_insertion_preserves_series_identity_and_project_undo_r
     for connection_id in active_wire_ids:
         assert network.connectivity.contains(connection_id)
         assert document.model.has_connection(f"sld-wire-{connection_id}")
+
+    expected_lineage = {
+        "CT-1": ("wire-three-ct", ("wire-three-ct",), 1, "wire-three-ct"),
+        "CT-2": ("wire-three-ct", ("wire-three-ct", "wire-three-ct-A"), 2, "wire-three-ct-A"),
+        "CT-3": ("wire-three-ct", ("wire-three-ct", "wire-three-ct-A", "wire-three-ct-A-B"), 3, "wire-three-ct-A-B"),
+    }
+    for equipment_id, expected in expected_lineage.items():
+        node = document.model.get_node(f"sld-core-{equipment_id}")
+        assert (
+            node.properties["insertion_root_connection_id"],
+            tuple(node.properties["insertion_lineage"]),
+            node.properties["insertion_depth"],
+            node.properties["insertion_parent_connection_id"],
+        ) == expected
+
+    expected_wire_lineage = {
+        "wire-three-ct-A-A": ("wire-three-ct", ("wire-three-ct", "wire-three-ct-A"), 2, "wire-three-ct-A"),
+        "wire-three-ct-A-B-A": ("wire-three-ct", ("wire-three-ct", "wire-three-ct-A", "wire-three-ct-A-B"), 3, "wire-three-ct-A-B"),
+        "wire-three-ct-A-B-B": ("wire-three-ct", ("wire-three-ct", "wire-three-ct-A", "wire-three-ct-A-B"), 3, "wire-three-ct-A-B"),
+        "wire-three-ct-B": ("wire-three-ct", ("wire-three-ct",), 1, "wire-three-ct"),
+    }
+    for connection_id, expected in expected_wire_lineage.items():
+        connection = document.model.get_connection(f"sld-wire-{connection_id}")
+        assert (
+            connection.properties["insertion_root_connection_id"],
+            tuple(connection.properties["insertion_lineage"]),
+            connection.properties["insertion_depth"],
+            connection.properties["insertion_parent_connection_id"],
+        ) == expected
+
     assert not network.connectivity.contains("wire-three-ct")
     assert not network.connectivity.contains("wire-three-ct-A")
     assert not network.connectivity.contains("wire-three-ct-A-B")
