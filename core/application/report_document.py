@@ -251,7 +251,7 @@ def build_control_cycle_report(result: ControlCycleResult) -> EngineeringReportD
     )
     runtime_generation = result.control_runtime_generation or 0
     source_identity = (
-        f"control-cycle:{result.activation_generation}:"
+        f"control-cycle:{result.project_id}:{result.activation_generation}:"
         f"{runtime_generation}:{result.simulation_time:.17g}"
     )
     return EngineeringReportDocument(
