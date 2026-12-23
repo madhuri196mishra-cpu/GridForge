@@ -1335,3 +1335,16 @@ Static review found `_refresh_signal_mapping_lists()` cleared the selected actio
 
 
 [2026-12-23] SH-07 Control diagnostic navigation hardening — ui/control/control_workspace.py: Control execution diagnostic rows now expose an accessible name/description, strong keyboard focus and Enter/activation navigation through the same canonical handler as the Locate button. Added a shared freshness predicate requiring the originating cycle's project ID/activation generation and Control runtime generation to remain current; stale rows are disabled and navigation rechecks freshness immediately before SelectionManager mutation. Existing structured control/interlock/input/source resolution remains the sole target authority. Evaluation diagnostics without structured identity remain visible but deliberately non-navigable; no target is inferred from prose. Static source fetch-back only; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks run. SH-07 remains PARTIAL pending remaining diagnostic types, cross-workspace navigation and interactive/accessibility acceptance.
+
+
+### 2026-12-23 — SLD-14/15 implementation tranche
+- Refreshed from current authoritative #1696 head `d22cade3210356015938b5bf32ca52070f0bae7e`; retained all upstream commits.
+- Added Core CT P1/P2 terminal and intermediate-segment projection, strict two-incidence continuity validation, Simple Wire/Junction role-preserving projection, and separate PT/CVT shunt terminal nodes.
+- Added Application CT-only stacked-primary insertion path with transactional disconnect of a previous Bus attachment and terminal-to-terminal replacement Simple Wire. PT/CVT primary and CT secondary endpoints remain guarded. Ordinary equipment-terminal insertion is not broadened or blocked by the CT-specific helper.
+- Added a three-CT graph-chain regression plus focused source regressions. Solver remains fail-closed for topology-only instrument projections.
+- SLD-14/15 remain PARTIAL: complete first/middle/last user journey, all orientation/endpoint permutations, SLD-42 lineage and deterministic insertion-order integration, rollback/undo/redo, deletion, persistence round-trip and functional acceptance are not yet demonstrated. Tests were authored, not executed; no imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+
+### SLD-15 lineage follow-through (2026-12-23)
+- Existing SLD-42 persistent lineage contract was isolated into a deterministic SLDService resolver and retained without changing serialized property names or immediate-parent semantics.
+- Added three-stage lineage and malformed-provenance regression source. This verifies the lineage calculation contract at source level only; repeated multi-device insertion and persistence acceptance remain open.
