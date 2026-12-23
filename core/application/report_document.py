@@ -191,6 +191,7 @@ def build_control_cycle_report(result: ControlCycleResult) -> EngineeringReportD
         })
 
     execution_record = {
+        "cycle_id": str(result.cycle_id),
         "simulation_time": result.simulation_time,
         "executed_control_ids": tuple(item.control_id for item in result.execution.executed_decisions),
         "failed_control_ids": tuple(item.control_id for item in result.execution.failed_decisions),
@@ -213,6 +214,16 @@ def build_control_cycle_report(result: ControlCycleResult) -> EngineeringReportD
         "quality": item.quality,
         "source_identities": item.source_identities,
     } for item in result.diagnostic_records)
+    represented_diagnostics = {item["message"] for item in diagnostic_records}
+    diagnostic_records += tuple({
+        "stage": "execution",
+        "message": message,
+        "control_id": None,
+        "interlock_id": None,
+        "input_names": (),
+        "quality": None,
+        "source_identities": (),
+    } for message in result.execution.diagnostics if message not in represented_diagnostics)
 
     sections = (
         ReportSection(
@@ -250,10 +261,7 @@ def build_control_cycle_report(result: ControlCycleResult) -> EngineeringReportD
         ),
     )
     runtime_generation = result.control_runtime_generation or 0
-    source_identity = (
-        f"control-cycle:{result.project_id}:{result.activation_generation}:"
-        f"{runtime_generation}:{result.simulation_time:.17g}"
-    )
+    source_identity = f"control-cycle:{result.cycle_id}"
     return EngineeringReportDocument(
         discipline="control",
         title="Control execution report",
