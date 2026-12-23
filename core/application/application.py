@@ -1632,7 +1632,7 @@ class Application:
             lifecycle = self.project_lifecycle
             project = lifecycle.context
             generation = lifecycle.activation_generation
-            cycle_source_revision = self.revision
+            cycle_source_revision = self.revision if project is not None else None
             audit_time: float | None = None
             try:
                 candidate_time = float(evaluation_time)
