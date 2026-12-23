@@ -1957,6 +1957,88 @@ class SLDService:
         second = [output_anchor, *polyline[segment_index + 1 :]]
         return first, second
 
+    @staticmethod
+    def _resolve_insertion_lineage(
+        properties: Mapping[str, Any],
+        connection_id: str,
+    ) -> tuple[str, tuple[str, ...], int]:
+        """Resolve deterministic root-to-parent insertion ancestry for one wire."""
+        raw_lineage = properties.get("insertion_lineage")
+        if raw_lineage is None:
+            lineage: list[str] = []
+        elif (
+            isinstance(raw_lineage, (tuple, list))
+            and all(isinstance(item, str) and item.strip() for item in raw_lineage)
+            and len({item.strip() for item in raw_lineage}) == len(raw_lineage)
+        ):
+            lineage = [item.strip() for item in raw_lineage]
+        else:
+            raise ValidationError(
+                code="INSERTION_LINEAGE_INVALID",
+                message="The selected SLD connection has malformed insertion ancestry.",
+                details={"connection_id": str(connection_id)},
+            )
+        if lineage:
+            stored_depth = properties.get("insertion_depth")
+            if stored_depth is not None and (
+                isinstance(stored_depth, bool)
+                or not isinstance(stored_depth, int)
+                or stored_depth != len(lineage)
+            ):
+                raise ValidationError(
+                    code="INSERTION_LINEAGE_INVALID",
+                    message="The selected SLD connection's insertion depth disagrees with its ancestry.",
+                    details={
+                        "connection_id": str(connection_id),
+                        "stored_depth": stored_depth,
+                        "lineage_depth": len(lineage),
+                    },
+                )
+            stored_parent = properties.get("insertion_parent_connection_id")
+            if stored_parent is not None and (
+                not isinstance(stored_parent, str)
+                or not stored_parent.strip()
+                or stored_parent.strip() != lineage[-1]
+            ):
+                raise ValidationError(
+                    code="INSERTION_LINEAGE_INVALID",
+                    message="The selected SLD connection's immediate parent disagrees with its ancestry.",
+                    details={
+                        "connection_id": str(connection_id),
+                        "stored_parent_connection_id": stored_parent,
+                        "lineage_parent_connection_id": lineage[-1],
+                    },
+                )
+        inherited_root = properties.get("insertion_root_connection_id")
+        if inherited_root is not None and (
+            not isinstance(inherited_root, str) or not inherited_root.strip()
+        ):
+            raise ValidationError(
+                code="INSERTION_LINEAGE_INVALID",
+                message="The selected SLD connection has an invalid insertion root identity.",
+                details={"connection_id": str(connection_id)},
+            )
+        root = (
+            inherited_root.strip()
+            if isinstance(inherited_root, str)
+            else (
+                lineage[0]
+                if lineage
+                else str(properties.get("insertion_parent_connection_id") or connection_id)
+            )
+        )
+        if lineage and lineage[0] != root:
+            raise ValidationError(
+                code="INSERTION_LINEAGE_INVALID",
+                message="The selected SLD connection's insertion root disagrees with its ancestry.",
+                details={"connection_id": str(connection_id)},
+            )
+        if not lineage:
+            lineage.append(root)
+        if lineage[-1] != str(connection_id):
+            lineage.append(str(connection_id))
+        return root, tuple(lineage), len(lineage)
+
     def reconcile_insertion(
         self,
         *,
@@ -2217,83 +2299,12 @@ class SLDService:
         # inserted into either replacement lead. The immediate parent remains
         # useful for local undo/reconciliation, while the root and ordered
         # lineage keep a multi-device feeder traceable to its original wire.
-        raw_insertion_lineage = properties.get("insertion_lineage")
-        if raw_insertion_lineage is None:
-            insertion_lineage = []
-        elif (
-            isinstance(raw_insertion_lineage, (tuple, list))
-            and all(isinstance(item, str) and item.strip() for item in raw_insertion_lineage)
-            and len({item.strip() for item in raw_insertion_lineage}) == len(raw_insertion_lineage)
-        ):
-            insertion_lineage = [item.strip() for item in raw_insertion_lineage]
-        else:
-            raise ValidationError(
-                code="INSERTION_LINEAGE_INVALID",
-                message="The selected SLD connection has malformed insertion ancestry.",
-                details={"connection_id": str(connection_id)},
-            )
-        if insertion_lineage:
-            stored_depth = properties.get("insertion_depth")
-            if stored_depth is not None and (
-                isinstance(stored_depth, bool)
-                or not isinstance(stored_depth, int)
-                or stored_depth != len(insertion_lineage)
-            ):
-                raise ValidationError(
-                    code="INSERTION_LINEAGE_INVALID",
-                    message="The selected SLD connection's insertion depth disagrees with its ancestry.",
-                    details={
-                        "connection_id": str(connection_id),
-                        "stored_depth": stored_depth,
-                        "lineage_depth": len(insertion_lineage),
-                    },
-                )
-            stored_parent = properties.get("insertion_parent_connection_id")
-            if stored_parent is not None and (
-                not isinstance(stored_parent, str)
-                or not stored_parent.strip()
-                or stored_parent.strip() != insertion_lineage[-1]
-            ):
-                raise ValidationError(
-                    code="INSERTION_LINEAGE_INVALID",
-                    message="The selected SLD connection's immediate parent disagrees with its ancestry.",
-                    details={
-                        "connection_id": str(connection_id),
-                        "stored_parent_connection_id": stored_parent,
-                        "lineage_parent_connection_id": insertion_lineage[-1],
-                    },
-                )
-        inherited_root = properties.get("insertion_root_connection_id")
-        if inherited_root is not None and (
-            not isinstance(inherited_root, str) or not inherited_root.strip()
-        ):
-            raise ValidationError(
-                code="INSERTION_LINEAGE_INVALID",
-                message="The selected SLD connection has an invalid insertion root identity.",
-                details={"connection_id": str(connection_id)},
-            )
-        insertion_root_connection_id = (
-            inherited_root.strip()
-            if isinstance(inherited_root, str)
-            else (
-                insertion_lineage[0]
-                if insertion_lineage
-                else str(properties.get("insertion_parent_connection_id") or connection_id)
-            )
+        insertion_root_connection_id, insertion_lineage, insertion_depth = (
+            self._resolve_insertion_lineage(properties, str(connection_id))
         )
-        if insertion_lineage and insertion_lineage[0] != insertion_root_connection_id:
-            raise ValidationError(
-                code="INSERTION_LINEAGE_INVALID",
-                message="The selected SLD connection's insertion root disagrees with its ancestry.",
-                details={"connection_id": str(connection_id)},
-            )
-        if not insertion_lineage:
-            insertion_lineage.append(insertion_root_connection_id)
-        if insertion_lineage[-1] != str(connection_id):
-            insertion_lineage.append(str(connection_id))
         properties["insertion_root_connection_id"] = insertion_root_connection_id
         properties["insertion_lineage"] = list(insertion_lineage)
-        properties["insertion_depth"] = len(insertion_lineage)
+        properties["insertion_depth"] = insertion_depth
         properties["connection_kind"] = "SIMPLE_WIRE"
         if original_presentation_owner is None:
             properties["presentation_owner"] = "projection"
