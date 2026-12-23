@@ -378,8 +378,24 @@ def build_protection_cycle_report(
             },
         })
 
+    supplied_audit_records = tuple(audit_records)
+    matching_audit_records = tuple(
+        item for item in supplied_audit_records
+        if (
+            getattr(item, "project_id", None) == result.project_id
+            and getattr(item, "activation_generation", None) == result.activation_generation
+            and getattr(item, "cycle_id", None) == result.cycle_id
+        )
+    )
+    excluded_audit_count = len(supplied_audit_records) - len(matching_audit_records)
+    effective_audit_diagnostics = tuple(audit_integrity_diagnostics)
+    if excluded_audit_count:
+        effective_audit_diagnostics += (
+            f"Excluded {excluded_audit_count} audit record(s) with mismatched project, activation or cycle identity.",
+        )
+
     audit_payloads = []
-    for item in sorted(tuple(audit_records), key=lambda record: getattr(record, "sequence", 0)):
+    for item in sorted(matching_audit_records, key=lambda record: getattr(record, "sequence", 0)):
         audit_payloads.append({
             "sequence": item.sequence,
             "project_id": item.project_id,
@@ -405,7 +421,7 @@ def build_protection_cycle_report(
     audit_record = {
         "persistence_status": result.audit_persistence_status,
         "integrity_status": audit_integrity_status,
-        "integrity_diagnostics": tuple(audit_integrity_diagnostics),
+        "integrity_diagnostics": effective_audit_diagnostics,
         "persisted_record_count": len(audit_payloads),
         "configuration_revision": result.configuration_revision,
         "configuration_content_identity": result.configuration_content_identity,
@@ -457,7 +473,7 @@ def build_protection_cycle_report(
             section_id="audit_evidence",
             title="Durable Protection audit evidence",
             status="available",
-            diagnostics=tuple(audit_integrity_diagnostics),
+            diagnostics=effective_audit_diagnostics,
             records=({"summary": audit_record}, *tuple(audit_payloads)),
         ),
         ReportSection(
@@ -472,7 +488,7 @@ def build_protection_cycle_report(
         title="Protection execution report",
         project_id=result.project_id,
         activation_generation=result.activation_generation,
-        source_identity=f"protection-cycle:{result.cycle_id}",
+        source_identity=f"protection-cycle:{result.project_id}:{result.activation_generation}:{result.cycle_id}",
         source_revision=result.source_revision,
         sections=sections,
     )
