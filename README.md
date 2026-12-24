@@ -155,6 +155,7 @@ Study-specific numerical models are derived from canonical Core/network state an
 - **Dynamics:** dynamic state and transient solvers are separate from persistent static network truth. A solved operating point may initialize a dynamic study but does not replace the project model.
 - **Protection coordination:** static and transient coordination evidence must preserve relay/function identity, current bases, breaker clearing-time assumptions and model limitations.
 - **Study results:** immutable outcomes retain project, activation, study and source-revision provenance. Historical results are not projected as if they were the live SLD state.
+- **Engineering report packages:** deterministic package exports include per-document SHA-256 identities and exact live/archive Study execution references. Archived Study lineage retains the archive record ID, saved-at timestamp, integrity state and evidence-eligibility decision; report packages reference the existing append-only Study archive rather than copying or replacing it.
 
 ## Project persistence
 

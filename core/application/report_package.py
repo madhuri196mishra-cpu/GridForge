@@ -17,7 +17,7 @@ from .revision import ProjectRevision
 
 
 _PACKAGE_SCHEMA = "gridforge.engineering-report-package"
-_PACKAGE_SCHEMA_VERSION = 1
+_PACKAGE_SCHEMA_VERSION = 2
 _REQUIRED_DISCIPLINES = ("sld", "control", "protection", "studies")
 _ENGINEERING_REVISION_FIELDS = (
     "model_revision",
@@ -140,6 +140,7 @@ class EngineeringReportPackage:
     disciplines: tuple[str, ...]
     missing_disciplines: tuple[str, ...]
     documents: tuple[Mapping[str, Any], ...]
+    lineage: Mapping[str, Any]
     status: str
     schema: str = _PACKAGE_SCHEMA
     schema_version: int = _PACKAGE_SCHEMA_VERSION
@@ -159,6 +160,9 @@ class EngineeringReportPackage:
         object.__setattr__(self, "disciplines", tuple(self.disciplines))
         object.__setattr__(self, "missing_disciplines", tuple(self.missing_disciplines))
         object.__setattr__(self, "documents", tuple(_freeze(item) for item in self.documents))
+        if not isinstance(self.lineage, Mapping):
+            raise TypeError("lineage must be a mapping.")
+        object.__setattr__(self, "lineage", _freeze(self.lineage))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -183,6 +187,7 @@ class EngineeringReportPackage:
             },
             "document_count": len(self.documents),
             "documents": [_plain(item) for item in self.documents],
+            "lineage": _plain(self.lineage),
         }
 
     def to_json(self) -> str:
@@ -253,6 +258,72 @@ class EngineeringReportPackageBuilder:
             )
 
         ordered = tuple(sorted(snapshots, key=lambda item: (item["discipline"], item["source_identity"])))
+        source_documents: list[dict[str, Any]] = []
+        study_archive_records: list[dict[str, Any]] = []
+        study_execution_records: list[dict[str, Any]] = []
+        for item in ordered:
+            canonical_document = json.dumps(
+                item, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False, allow_nan=False,
+            )
+            source_documents.append({
+                "discipline": item["discipline"],
+                "source_identity": item["source_identity"],
+                "source_revision": item["source_revision"],
+                "document_sha256": hashlib.sha256(canonical_document.encode("utf-8")).hexdigest(),
+            })
+            if item["discipline"] != "studies":
+                continue
+            for section in item.get("sections", ()):
+                if not isinstance(section, Mapping):
+                    continue
+                for record in section.get("records", ()):
+                    if not isinstance(record, Mapping):
+                        continue
+                    source = record.get("source")
+                    if source not in {"live", "archive"}:
+                        continue
+                    execution_id = record.get("execution_record_id")
+                    if not isinstance(execution_id, str) or not execution_id.strip():
+                        raise ValueError("Study report lineage requires an exact execution_record_id.")
+                    execution = {
+                        "source": source,
+                        "execution_record_id": execution_id,
+                        "study_id": record.get("study_id"),
+                        "project_id": record.get("project_id"),
+                        "activation_generation": record.get("activation_generation"),
+                        "saved_at": record.get("saved_at"),
+                        "source_identity": item["source_identity"],
+                    }
+                    study_execution_records.append(execution)
+                    if source == "archive":
+                        archive_id = record.get("record_id")
+                        saved_at = record.get("saved_at")
+                        if not isinstance(archive_id, str) or not archive_id.strip():
+                            raise ValueError("Archived Study report lineage requires its exact archive record ID.")
+                        if not isinstance(saved_at, str) or not saved_at.strip():
+                            raise ValueError("Archived Study report lineage requires the archive saved_at timestamp.")
+                        study_archive_records.append({
+                            **execution,
+                            "archive_record_id": archive_id,
+                            "archive_integrity_status": record.get("archive_integrity_status", "unverified"),
+                            "archive_integrity_message": record.get("archive_integrity_message", ""),
+                            "evidence_eligible": record.get("evidence_eligible", False),
+                            "eligibility_reasons": record.get("eligibility_reasons", ()),
+                        })
+        lineage = {
+            "schema": "gridforge.engineering-report-lineage",
+            "schema_version": 1,
+            "source_documents": source_documents,
+            "study_execution_records": sorted(
+                study_execution_records,
+                key=lambda item: (item["source"], item["execution_record_id"], item["source_identity"]),
+            ),
+            "study_archive_records": sorted(
+                study_archive_records,
+                key=lambda item: (item["archive_record_id"], item["source_identity"]),
+            ),
+        }
         project_id = next(iter(project_ids))
         generation = next(iter(generations))
         identity_material = {
@@ -260,6 +331,7 @@ class EngineeringReportPackageBuilder:
             "activation_generation": generation,
             "revision_basis": canonical_basis,
             "documents": ordered,
+            "lineage": lineage,
         }
         canonical = json.dumps(
             identity_material,
@@ -280,6 +352,7 @@ class EngineeringReportPackageBuilder:
             disciplines=included,
             missing_disciplines=missing,
             documents=ordered,
+            lineage=lineage,
             status=status,
         )
 

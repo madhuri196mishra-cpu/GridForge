@@ -23,6 +23,7 @@ from core.analysis.dynamic_model_association import DynamicMachineModelAssociati
 from core.application.project import ProjectContext
 from core.application.configuration_review import ConfigurationReviewRecord
 from core.application.ct_commissioning import CTCommissioningEvidence
+from core.application.report_document import EngineeringReportDocument
 from core.application.revision import ProjectRevision
 from core.application.study import StudyCaseDefinition
 from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
@@ -92,6 +93,7 @@ class LoadedProject:
     ct_transient_models: tuple[CTTransientModel, ...] = ()
     ct_commissioning_evidence: tuple[CTCommissioningEvidence, ...] = ()
     protection_runtime_state: tuple[Mapping[str, Any], ...] = ()
+    engineering_report_documents: tuple[EngineeringReportDocument, ...] = ()
 
 
 def _reject_duplicate_json_object_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -296,6 +298,22 @@ class ProjectPersistenceService:
         except (TypeError, ValueError, KeyError) as exc:
             raise ProjectPersistenceError(f"Invalid persisted configuration review register: {exc}") from exc
 
+        raw_engineering_reports = project.get("engineering_reports", [])
+        if not isinstance(raw_engineering_reports, list):
+            raise ProjectPersistenceError("Persisted engineering_reports must be an array.")
+        try:
+            engineering_report_documents = tuple(
+                EngineeringReportDocument.from_dict(item)
+                for item in raw_engineering_reports
+            )
+            if any(item.project_id != project_id for item in engineering_report_documents):
+                raise ValueError("Engineering report belongs to a different project.")
+            report_identities = [item.to_json() for item in engineering_report_documents]
+            if len(report_identities) != len(set(report_identities)):
+                raise ValueError("Persisted engineering reports contain duplicate identities.")
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid persisted engineering report catalog: {exc}") from exc
+
         context = ProjectContext(project_id=project_id, name=name, path=package)
         self._validate_project_state(
             context, network, presentation, presentation_collection,
@@ -327,6 +345,7 @@ class ProjectPersistenceService:
                 project.get("ct_commissioning_evidence", []), project_id
             ),
             protection_runtime_state=protection_runtime_state,
+            engineering_report_documents=engineering_report_documents,
         )
 
     def duplicate_project(
@@ -401,6 +420,8 @@ class ProjectPersistenceService:
         # state, not reusable engineering configuration, so a clone/fork must
         # reinitialize them rather than carry source-project execution identity.
         duplicated.pop("protection_runtime_state", None)
+        # Historical report evidence belongs to the source project, not its clone/fork.
+        duplicated.pop("engineering_reports", None)
         # Dynamic model associations are authored model bindings, but their
         # activation_generation is a lifecycle fencing token. A duplicated
         # package starts a new project-local activation epoch; never inherit
@@ -490,7 +511,8 @@ class ProjectPersistenceService:
              acquisition_profiles: Sequence[Mapping[str, Any]] = (),
              ct_transient_models: Sequence[CTTransientModel] = (),
              ct_commissioning_evidence: Sequence[CTCommissioningEvidence] = (),
-             protection_runtime_state: Sequence[Mapping[str, Any]] = ()) -> None:
+             protection_runtime_state: Sequence[Mapping[str, Any]] = (),
+             engineering_report_documents: Sequence[EngineeringReportDocument] = ()) -> None:
         if path is None:
             path = presentation
             presentation = None
@@ -498,6 +520,15 @@ class ProjectPersistenceService:
             raise TypeError("path is required.")
         if not isinstance(context, ProjectContext):
             raise TypeError("context must be a ProjectContext.")
+        if not isinstance(engineering_report_documents, Sequence) or isinstance(engineering_report_documents, (str, bytes)):
+            raise TypeError("engineering_report_documents must be a sequence of EngineeringReportDocument values.")
+        if any(not isinstance(item, EngineeringReportDocument) for item in engineering_report_documents):
+            raise TypeError("engineering_report_documents contains an invalid report document.")
+        if any(item.project_id != context.project_id for item in engineering_report_documents):
+            raise ProjectPersistenceError("engineering_report_documents contains a report for a different project.")
+        report_identities = [item.to_json() for item in engineering_report_documents]
+        if len(report_identities) != len(set(report_identities)):
+            raise ProjectPersistenceError("engineering_report_documents contains duplicate report identities.")
         if not isinstance(network, Network):
             raise TypeError("network must be a Network.")
         if draft_network is not None and draft_network_collection is not None:
@@ -701,6 +732,9 @@ class ProjectPersistenceService:
             "ct_transient_models": self._serialize_ct_transient_models(ct_transient_models),
             "ct_commissioning_evidence": [
                 item.to_dict() for item in sorted(ct_commissioning_evidence, key=lambda item: item.evidence_id)
+            ],
+            "engineering_reports": [
+                item.to_dict() for item in sorted(engineering_report_documents, key=lambda item: item.to_json())
             ],
         }
         if protection_snapshot is not None:
@@ -1447,6 +1481,20 @@ class ProjectPersistenceService:
             raise ProjectPersistenceError("project_id must be a non-empty string.")
         if not isinstance(name, str) or not name.strip():
             raise ProjectPersistenceError("project name must be a non-empty string.")
+
+        engineering_reports = project.get("engineering_reports")
+        if not isinstance(engineering_reports, list):
+            raise ProjectPersistenceError("Canonical engineering_reports must be an array.")
+        for index, item in enumerate(engineering_reports):
+            try:
+                report = EngineeringReportDocument.from_dict(item)
+                if report.project_id != project_id:
+                    raise ValueError("report project_id does not match the canonical project.")
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ProjectPersistenceError(
+                    f"Invalid canonical engineering report at index {index}: {exc}"
+                ) from exc
+
 
         network = project.get("network")
         if not isinstance(network, Mapping) or network.get("schema") != CORE_SERIALIZATION_VERSION:
