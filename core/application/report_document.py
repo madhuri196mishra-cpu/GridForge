@@ -11,6 +11,7 @@ from enum import Enum
 import json
 from types import MappingProxyType
 from typing import Any, Mapping
+from uuid import UUID
 import math
 
 from .control_cycle import ControlCycleResult
