@@ -3787,3 +3787,9 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 ### SH-10 — PT/CVT deletion confirmation accessibility (2026-12-24)
 - `ui/panels/voltage_transformer_secondary_circuit_panel.py`: named/described the destructive confirmation dialog and exposed the exact record-only deletion scope plus retained carrier/terminal/accessory records. Yes/No actions have distinct accessible names/descriptions, StrongFocus and explicit Tab order; No remains the default. Existing stale-target checks and Application validation are unchanged.
 - Source commit `dabfcd21d8f571c92144a36beb6bd1ca395ad154`. Fetch-back pending. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run. SH-10 remains PARTIAL — SOURCE.
+
+
+### LIB-05B upstream refresh — 2026-12-24
+- The prior audit branch became seven commits behind after #1696 advanced. Continuation is moved to `madhuri/lib-05b-reports-1696-sync-20261224-v2`, created from canonical #1696 head `61fe360ad994f66ef24b0057a5d4e6e6d0bf16af`.
+- The original LIB-05B source branch and the first audit branch remain untouched. The 17-commit delta is preserved; the catalog contribution is already represented in #1696 through PR #1956. No stale branch was merged wholesale.
+- REP-02 remains open for Studies report generation, cross-discipline packages and acceptance. No GUI or runtime acceptance is claimed.
