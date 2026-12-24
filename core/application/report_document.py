@@ -11,6 +11,7 @@ from enum import Enum
 import json
 from types import MappingProxyType
 from typing import Any, Mapping
+from uuid import UUID
 import math
 
 from .control_cycle import ControlCycleResult
@@ -152,6 +153,55 @@ class EngineeringReportDocument:
             ],
         }
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "EngineeringReportDocument":
+        """Rehydrate one persisted immutable report envelope without rebinding provenance."""
+        if not isinstance(data, Mapping):
+            raise TypeError("Engineering report payload must be a mapping.")
+        schema = data.get("schema")
+        schema_version = data.get("schema_version")
+        if schema != _REPORT_SCHEMA:
+            raise ValueError(f"Unsupported engineering report schema: {schema!r}.")
+        if isinstance(schema_version, bool) or schema_version != _REPORT_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported engineering report schema version: {schema_version!r}.")
+        revision_data = data.get("source_revision")
+        if revision_data is None:
+            revision = None
+        elif isinstance(revision_data, Mapping):
+            revision = ProjectRevision(**dict(revision_data))
+        else:
+            raise TypeError("source_revision must be an object or null.")
+        raw_sections = data.get("sections")
+        if not isinstance(raw_sections, (list, tuple)):
+            raise TypeError("Engineering report sections must be an array.")
+        sections = []
+        for index, item in enumerate(raw_sections):
+            if not isinstance(item, Mapping):
+                raise TypeError(f"Engineering report section {index} must be an object.")
+            diagnostics = item.get("diagnostics", ())
+            records = item.get("records", ())
+            if not isinstance(diagnostics, (list, tuple)):
+                raise TypeError(f"Engineering report section {index} diagnostics must be an array.")
+            if not isinstance(records, (list, tuple)):
+                raise TypeError(f"Engineering report section {index} records must be an array.")
+            sections.append(ReportSection(
+                section_id=item.get("section_id"),
+                title=item.get("title"),
+                status=item.get("status"),
+                diagnostics=tuple(diagnostics),
+                records=tuple(records),
+            ))
+        return cls(
+            discipline=data.get("discipline"),
+            title=data.get("title"),
+            project_id=data.get("project_id"),
+            activation_generation=data.get("activation_generation"),
+            source_identity=data.get("source_identity"),
+            source_revision=revision,
+            sections=tuple(sections),
+            schema=schema,
+            schema_version=schema_version,
+        )
     def to_json(self) -> str:
         """Return canonical JSON without silently stringifying unsupported values."""
         try:
@@ -727,6 +777,7 @@ def build_study_result_report(
     record: Any,
     source: str,
     export_payload: Mapping[str, Any],
+    execution_record_id: UUID | None = None,
 ) -> EngineeringReportDocument:
     """Wrap an existing lossless Study export without rerunning or recalculating it."""
     if source not in {"live", "archive"}:
@@ -746,6 +797,12 @@ def build_study_result_report(
     if study_id is None:
         raise ValueError("Study report requires a Study Case identity.")
     record_id = getattr(record, "record_id", None) if source == "archive" else None
+    if execution_record_id is None and source == "archive":
+        execution_record_id = record_id
+    if not isinstance(execution_record_id, UUID):
+        raise ValueError("Study report requires the exact execution record identity.")
+    if source == "archive" and execution_record_id != record_id:
+        raise ValueError("Archived Study report execution identity differs from its archive record.")
     if source == "archive" and record_id is None:
         raise ValueError("Archived Study report requires an archive record identity.")
 
@@ -766,6 +823,7 @@ def build_study_result_report(
     summary = {
         "source": source,
         "record_id": None if record_id is None else str(record_id),
+        "execution_record_id": str(execution_record_id),
         "study_id": str(study_id),
         "project_id": project_id,
         "activation_generation": activation_generation,
@@ -786,7 +844,7 @@ def build_study_result_report(
     }
     source_identity = (
         f"study-{source}:{project_id}:{activation_generation}:"
-        f"{record_id if record_id is not None else study_id}:"
+        f"{execution_record_id}:"
         f"{source_revision.model_revision}:{source_revision.topology_revision}:"
         f"{source_revision.presentation_revision}"
     )
