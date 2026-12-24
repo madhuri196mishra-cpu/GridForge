@@ -3793,3 +3793,9 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 - The prior audit branch became seven commits behind after #1696 advanced. Continuation is moved to `madhuri/lib-05b-reports-1696-sync-20261224-v2`, created from canonical #1696 head `61fe360ad994f66ef24b0057a5d4e6e6d0bf16af`.
 - The original LIB-05B source branch and the first audit branch remain untouched. The 17-commit delta is preserved; the catalog contribution is already represented in #1696 through PR #1956. No stale branch was merged wholesale.
 - REP-02 remains open for Studies report generation, cross-discipline packages and acceptance. No GUI or runtime acceptance is claimed.
+
+
+### REPORTS-DOC-01 — Reports workspace documentation (2026-12-24)
+- README and Operator's Manual now describe the six-page Reports surface: Study Results, Transient Runs, Execution Archive, Detailed Results, Comparison and Execution Catalog.
+- New Reports workspace/evidence contract records Application ownership, active-project/activation fencing, source-qualified live/archive identity, freshness vs archive integrity vs evidence eligibility, read-only archive verification, compatibility-gated comparison and active-page export selection.
+- Documentation status preserves the implementation boundary: #1956 catalog integrated; #1964 SLD/Control/Protection report-document work open; REP-02 Studies report generation open. GUI wording/screenshots remain unverified; no tests or runtime checks run.
