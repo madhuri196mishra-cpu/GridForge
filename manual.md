@@ -1445,3 +1445,88 @@ A Protection report must preserve per-function outcomes, measurement provenance,
 ## 28.8 Operator caution
 
 Do not use an unsupported, stale, incompatible or evidence-ineligible result as an approved engineering conclusion. Reports are traceable presentation artifacts; they do not replace engineering review, commissioning or formal approval. Where the source record does not provide a value, unit basis, provenance or verification state, the report must state that it is unavailable or unqualified rather than guessing.
+
+
+---
+
+# 28. Reports workspace — execution catalog, evidence and exports
+
+**Documentation addendum:** 24 December 2026  
+**Source reference:** ui/workspace/engineering_workspace_tabs.py on the synchronized #1696 workbench baseline.
+
+This chapter documents the source-reconciled Reports workspace. It is an operational explanation of the current presentation contract, not a claim that every report template or export format is complete or GUI-accepted. For the full data/evidence contract and remaining implementation status, see [Reports workspace and evidence contract](docs/architecture/REPORTS_WORKSPACE_AND_EVIDENCE_CONTRACT_2026-12-24.md).
+
+## 28.1 What the Reports workspace contains
+
+The Reports workspace presents six pages:
+
+1. **Study Results** — published study executions, case/type/result-state filters, execution summary and provenance, Power Flow bus voltages, and supported Short-Circuit contribution/equipment-terminal details.
+2. **Transient Runs** — selectable live and archived transient runs, transient result presentation and export/comparison entry points.
+3. **Execution Archive** — archived Study records, record details, archive verification and archive comparison selection.
+4. **Detailed Results** — specialized result inspection for supported result types.
+5. **Comparison** — compatibility details and supported numerical/transient comparison evidence.
+6. **Execution Catalog** — one project-scoped inventory of live and archived executions.
+
+The Reports widget is a projection. Study execution, result publication, archive persistence, integrity verification, comparison and export serialization belong to Application services.
+
+## 28.2 Understand the Execution Catalog
+
+The catalog makes records discoverable without merging live and archived identity.
+
+- **Source** distinguishes LIVE from ARCHIVE.
+- **Study Case** and **Study Type** identify the originating engineering case and discipline.
+- **Status** reflects the published execution status.
+- **Freshness** distinguishes CURRENT and STALE live results.
+- **Archive Integrity** reports the archive record's integrity state; it is not applicable to live records.
+- **Engineering Evidence** reports ELIGIBLE or INELIGIBLE and the refusal reasons supplied by the Application.
+- **Project / Source Revision / Execution ID** preserve provenance and exact identity.
+
+Use catalog search to locate a case, project, revision, execution ID or provenance text. Source, evidence and integrity filters narrow the inventory. Activating a row opens the matching live result or archive detail. The destination view clears its old filters before locating the selected record.
+
+If a record has disappeared from the active project, the workspace refreshes and reports that it could not resolve the selected identity. It must not substitute a different result.
+
+## 28.3 Freshness, integrity and evidence eligibility are different
+
+Do not treat these labels as interchangeable:
+
+- **Current / Stale** describes whether a live result matches the applicable current project/source state.
+- **Archive integrity** describes whether the archived record passed the archive verifier's checks.
+- **Evidence eligible / ineligible** describes the engineering-evidence decision and its refusal reasons.
+- **Execution status** describes the outcome reported by the execution record.
+
+A successful execution may still be stale or evidence-ineligible. An intact archive record may still be evidence-ineligible. Archive checksum/schema validity does not prove that engineering assumptions or numerical results are correct.
+
+## 28.4 Verify an archive
+
+Archive verification is read-only and scoped to the active project. The workspace reports archive state, project identity, records scanned, valid records and invalid records with diagnostics.
+
+A missing archive, an empty archive, a partial archive and a verified archive are distinct outcomes. Partial means some records need inspection. Verification does not repair or rewrite archive files. If the project changes during verification, or the returned report belongs to another project, the workspace withholds the result.
+
+## 28.5 Compare executions
+
+Select exactly two execution references for pairwise comparison. The Application determines compatibility and whether numeric comparison is supported.
+
+Review the comparison's source identities, project, Study Case, activation generation, source revision, archive integrity, evidence eligibility and compatibility message. Numerical deltas are shown only when the Application marks the comparison compatible and reports a comparable numerical status. Transient signal/event deltas are shown only when the Application reports a compatible transient comparison.
+
+If executions are incompatible, numeric deltas are suppressed. Do not calculate or infer a difference manually from displayed values when the Application has withheld comparison as incompatible.
+
+## 28.6 Export selected executions
+
+Export uses the selection on the active Reports page. A selection left on an inactive page must not override the active page's selection. The Reports view passes explicit live/archive execution identities to the Application export handler; document construction, serialization and destination handling are not UI responsibilities.
+
+An enabled export control does not prove that all discipline report templates or formats are complete. Formal Application-owned report-document generation remains separately tracked.
+
+## 28.7 Discipline report coverage and limitations
+
+The integrated live/archive catalog is shared infrastructure. It does not by itself complete formal report generation for SLD, Control, Protection and Studies.
+
+At this documentation refresh:
+- PR #1956 integrated the unified live/archive Reports Execution Catalog into #1696.
+- PR #1964 remains open for Application-owned Control, Protection and SLD report-document generation.
+- REP-02 Studies report generation and complete cross-discipline report packages remain open.
+
+A Protection report must preserve per-function outcomes, measurement provenance, diagnostics and dispatch/postcondition evidence. A decision or in-memory Core observation is not physical acknowledgement. Study reports must retain Study Case, execution identity, project/activation/source revision, numerical results, diagnostics, unit/base and eligibility limitations where supplied.
+
+## 28.8 Operator caution
+
+Do not use an unsupported, stale, incompatible or evidence-ineligible result as an approved engineering conclusion. Reports are traceable presentation artifacts; they do not replace engineering review, commissioning or formal approval. Where the source record does not provide a value, unit basis, provenance or verification state, the report must state that it is unavailable or unqualified rather than guessing.
