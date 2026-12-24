@@ -573,6 +573,47 @@ class ReportsWorkspaceView(QWidget):
         engineering_report_actions.addWidget(self._engineering_report_export_button)
         engineering_report_actions.addWidget(self._engineering_report_package_button)
         engineering_report_layout.addLayout(engineering_report_actions)
+        self._engineering_report_open_source_button = QPushButton(
+            "Open Study Source", self._engineering_report_page
+        )
+        self._engineering_report_open_source_button.setEnabled(False)
+        self._engineering_report_open_source_button.clicked.connect(
+            self._open_selected_engineering_report_source
+        )
+        engineering_report_actions.addWidget(self._engineering_report_open_source_button)
+        report_filter_row = QHBoxLayout()
+        report_filter_row.setContentsMargins(
+            tokens.space_md_px, tokens.space_md_px,
+            tokens.space_md_px, tokens.space_md_px,
+        )
+        report_filter_row.setSpacing(tokens.space_sm_px)
+        self._engineering_report_search = QLineEdit(self._engineering_report_page)
+        self._engineering_report_search.setAccessibleName("Search engineering reports")
+        self._engineering_report_search.setPlaceholderText(
+            "Search discipline, title, source identity, project or revision…"
+        )
+        self._engineering_report_discipline_filter = QComboBox(self._engineering_report_page)
+        self._engineering_report_discipline_filter.addItem("All Disciplines", None)
+        for discipline in ("SLD", "Control", "Protection", "Studies"):
+            self._engineering_report_discipline_filter.addItem(discipline, discipline.lower())
+        self._engineering_report_source_filter = QComboBox(self._engineering_report_page)
+        self._engineering_report_source_filter.addItem("All Sources", None)
+        self._engineering_report_source_filter.addItem("Live Study", "live")
+        self._engineering_report_source_filter.addItem("Archived Study", "archive")
+        self._engineering_report_source_filter.addItem("Other Reports", "other")
+        self._engineering_report_search.textChanged.connect(
+            self._apply_engineering_report_filters
+        )
+        self._engineering_report_discipline_filter.currentIndexChanged.connect(
+            self._apply_engineering_report_filters
+        )
+        self._engineering_report_source_filter.currentIndexChanged.connect(
+            self._apply_engineering_report_filters
+        )
+        report_filter_row.addWidget(self._engineering_report_search)
+        report_filter_row.addWidget(self._engineering_report_discipline_filter)
+        report_filter_row.addWidget(self._engineering_report_source_filter)
+        engineering_report_layout.addLayout(report_filter_row)
         self._engineering_report_table = QTableWidget(
             0, 7, self._engineering_report_page
         )
@@ -1289,7 +1330,81 @@ class ReportsWorkspaceView(QWidget):
                 table.setItem(row, column, cell)
             self._engineering_report_documents_by_row[row] = document
         table.resizeColumnsToContents()
+        self._apply_engineering_report_filters()
         self._update_engineering_report_actions()
+
+    def _engineering_report_execution_reference(self, document: EngineeringReportDocument) -> tuple[str, str] | None:
+        if document.discipline.strip().lower() != "studies":
+            return None
+        for section in document.sections:
+            if section.section_id != "execution_summary" or not section.records:
+                continue
+            record = section.records[0]
+            source = str(record.get("source", "")).strip().lower()
+            identity = record.get("execution_record_id")
+            if source == "archive" and not identity:
+                identity = record.get("record_id")
+            if source not in {"live", "archive"} or not isinstance(identity, str):
+                return None
+            try:
+                return source, str(UUID(identity))
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    def _apply_engineering_report_filters(self, *_args: Any) -> None:
+        discipline = self._engineering_report_discipline_filter.currentData()
+        source = self._engineering_report_source_filter.currentData()
+        needle = self._engineering_report_search.text().strip().casefold()
+        for row in range(self._engineering_report_table.rowCount()):
+            document = self._engineering_report_documents_by_row.get(row)
+            if document is None:
+                self._engineering_report_table.setRowHidden(row, True)
+                continue
+            source_ref = self._engineering_report_execution_reference(document)
+            source_value = source_ref[0] if source_ref is not None else "other"
+            haystack = " ".join((
+                document.discipline, document.title, document.source_identity,
+                document.project_id, str(document.activation_generation),
+                str(document.source_revision),
+                " ".join(section.title + " " + " ".join(section.diagnostics) for section in document.sections),
+            )).casefold()
+            visible = (
+                (discipline is None or document.discipline.strip().lower() == discipline)
+                and (source is None or source_value == source)
+                and (not needle or needle in haystack)
+            )
+            self._engineering_report_table.setRowHidden(row, not visible)
+            if not visible and row == self._engineering_report_table.currentRow():
+                self._engineering_report_table.clearSelection()
+                self._engineering_report_table.setCurrentCell(-1, -1)
+        self._update_engineering_report_actions()
+
+    def _open_selected_engineering_report_source(self) -> None:
+        selected = self._selected_engineering_report_documents()
+        if len(selected) != 1:
+            return
+        reference = self._engineering_report_execution_reference(selected[0])
+        if reference is None:
+            return
+        for row in range(self._catalog_table.rowCount()):
+            cell = self._catalog_table.item(row, 0)
+            if cell is not None and cell.data(Qt.ItemDataRole.UserRole) == reference:
+                self._tabs.setCurrentIndex(self._catalog_tab_index)
+                self._open_catalog_execution(row, 0)
+                return
+        self.refresh()
+        for row in range(self._catalog_table.rowCount()):
+            cell = self._catalog_table.item(row, 0)
+            if cell is not None and cell.data(Qt.ItemDataRole.UserRole) == reference:
+                self._tabs.setCurrentIndex(self._catalog_tab_index)
+                self._open_catalog_execution(row, 0)
+                return
+        self._tabs.setCurrentIndex(self._catalog_tab_index)
+        self._result_details.clear()
+        self._result_details.addItem(
+            "The report's exact source execution is no longer present in the active project catalog."
+        )
 
     def _selected_engineering_report_documents(
         self,
@@ -1321,6 +1436,10 @@ class ReportsWorkspaceView(QWidget):
         self._engineering_report_generate_study_button.setEnabled(
             callable(getattr(self, "_engineering_report_study_builder", None))
             and self._selected_catalog_execution_ref() is not None
+        )
+        self._engineering_report_open_source_button.setEnabled(
+            len(selected) == 1
+            and self._engineering_report_execution_reference(selected[0]) is not None
         )
 
     def _request_generate_sld_report(self) -> None:

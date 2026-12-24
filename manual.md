@@ -800,7 +800,7 @@ The current Study Cases panel exposes Power Flow, Short-Circuit and Transient St
 
 | Menu command | Purpose and operating instruction |
 |---|---|
-| Study Reports | Open the published study-results/report presentation. Use it to inspect results already produced by a supported study. Do not interpret an empty report area as a zero-valued engineering result. |
+| Study Reports | Open the unified Engineering Reports catalog. Search by title, source identity, project or revision; filter by discipline and live/archive source. Select one Study report and choose **Open Study Source** to navigate to its exact live or archived execution. Select compatible SLD, Control, Protection and Studies reports to build a complete four-discipline package. The package export contains reproducibility hashes and archive lineage; it does not replace the original Study archive. Do not interpret an empty report area as a zero-valued engineering result. |
 
 ## 19.7 Window menu
 
