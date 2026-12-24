@@ -1577,3 +1577,11 @@ Added exact SLD document dirty-state restoration to the partial projection failu
 ### SH-10 follow-up — SLD document tab semantics (2026-12-24)
 - `ui/editors/sld/sld_document_tabs.py`: each open document tab now exposes contextual What’s This/help text with document name, stable document ID, dirty marker state and lifecycle-routed activation semantics; tooltip also includes the document ID. Explicit Tab traversal moves from the document tab bar to New SLD Document.
 - Existing DocumentManager ownership, activation, close and reorder callbacks are unchanged. Source commit `40bc4fec602d7347b4578b8c3fabd70967c907e6`. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run. SH-10 remains PARTIAL — SOURCE; actual assistive-technology announcement and close-button behavior remain acceptance items.
+
+
+### DOC-REPORTS-01 — README and operator documentation refresh (2026-12-24)
+- Rebased documentation work on canonical #1696 source head `3703e765c449d00166d43e7d6284a3fbe775310c`, preserving the existing comprehensive README and Operator's Manual rather than replacing them with a shortened rewrite.
+- README now describes current #1696 integration-branch workspace boundaries, Library sections, SLD document tab lifecycle/accessibility, Reports catalog semantics and explicit open/merged status.
+- Operator's Manual adds Chapter 28 for the six Reports pages, catalog identity/provenance, freshness vs integrity vs evidence eligibility, read-only archive verification, comparison compatibility and export ownership.
+- Added `docs/architecture/REPORTS_WORKSPACE_AND_EVIDENCE_CONTRACT_2026-12-24.md` with Application/UI ownership, source identity, evidence, archive, comparison, export, discipline report and acceptance contracts.
+- Status remains explicit: PR #1956 catalog integrated; PR #1964 SLD/Control/Protection report-document work open; REP-02 Studies report generation and reproducible cross-discipline packages open. No GUI or runtime acceptance claimed.

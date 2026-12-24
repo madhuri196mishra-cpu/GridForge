@@ -3810,3 +3810,11 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 ### SH-10 — SLD document tabs (2026-12-24)
 - `ui/editors/sld/sld_document_tabs.py`: document tabs now provide document name, stable ID, dirty-marker state and lifecycle activation context in per-tab help text and tooltips; explicit Tab order connects tab bar to New SLD Document. DocumentManager remains authoritative for activation, close and reorder.
 - Source commit `40bc4fec602d7347b4578b8c3fabd70967c907e6`. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run. SH-10 remains PARTIAL — SOURCE.
+
+
+### DOC-REPORTS-01 — Documentation refresh and integration-branch status (2026-12-24)
+- Updated README and Operator's Manual from the latest #1696 source baseline, preserving the existing detailed architecture/manual content and adding current workspace/Reports coverage.
+- Added the Reports workspace/evidence contract: six pages; project/activation scope; source-qualified live/archive identity; freshness, archive integrity and engineering-evidence eligibility as distinct states; read-only verification; compatibility-gated comparison; active-page export selection; report provenance requirements.
+- README includes Library Equipment/Model/Simulation Providers/Project Equipment sections and the current accessibility source work across Library, SLD tabs, Control, Protection, Messages and workspace navigation, without claiming interactive acceptance.
+- PR #1956 is integrated catalog work; PR #1964 remains open for SLD/Control/Protection report documents; REP-02 Studies report generation and cross-discipline package reproducibility/acceptance remain open.
+- Source inspection/repository reconciliation only; no tests, imports, compilation, CI, startup, runtime, GUI, numerical or commissioning checks run.
