@@ -19,7 +19,7 @@
 
 **Author:** Subhendu Mishra
 
-> **Documentation baseline: 2 November 2026.** This README describes the merged `main` baseline at commit `a9e07287c90667a7aae8bcc060e4e2d0cadf261e`. Open or draft pull requests are not represented as merged capabilities. Architectural implementation status is not a claim of runtime, numerical, commissioning, or production verification.
+> **Documentation refresh: 24 December 2026.** The architecture and capability boundary below retain the merged-main history; the dated Engineering Workbench and Reports section explicitly describes the current #1696 integration-branch state, not a claim that open work is merged to `main`. Source inspection is not runtime, numerical, commissioning, GUI or production verification.
 
 ## What is GridForge?
 
@@ -294,3 +294,37 @@ A change is accepted against the current authoritative `main`, not against a sta
 ---
 
 <p align="center"><b>One authoritative engineering truth. One controlled Application boundary. Multiple specialized engineering workflows and projections.</b></p>
+
+
+## Engineering Workbench and Reports status — 24 December 2026
+
+The canonical #1696 integration branch composes SLD, Control, Protection, Studies, Libraries and Reports as coordinated project-aware workspaces. It remains the engineering-workbench integration target; work present on that branch must not be described as merged to `main` unless the corresponding merge is confirmed.
+
+**Ownership remains unchanged:** Core owns engineering truth; Application owns commands, lifecycle, transactions, read models and report-generation orchestration; UI owns interaction and projections. Workspace views must not establish duplicate project, document, topology, result, archive or lifecycle authorities.
+
+### Workspace responsibilities
+
+- **SLD:** document tabs navigate the canonical DocumentManager registry; tabs are presentation-only. Document identity, activation, close and reorder remain lifecycle-owned. Keyboard tab navigation uses the same activation callback as pointer selection.
+- **Control:** project-scoped control configuration, typed tools/Inspector, execution and feedback remain routed through Application-owned services.
+- **Protection:** measurement commissioning, per-function configuration and results retain explicit provenance and distinct decision, dispatch and physical acknowledgement evidence.
+- **Studies:** authoring, execution and result inspection remain tied to canonical project and execution identity.
+- **Libraries:** the project-aware Library workspace separates Equipment Library, Model Library, Simulation Providers and Project Equipment. Catalogue definitions remain registry-owned/read-only in the view; project instances are inspected through Application read models, and creation/placement uses existing Application/SLD workflows.
+- **Reports:** project-scoped inspection of published live/archive executions, provenance, freshness, archive integrity, engineering-evidence eligibility, comparison and export. The Reports view is a projection, not a second execution or persistence authority.
+
+### Reports workspace and report-generation boundary
+
+The Reports workspace exposes six pages: **Study Results**, **Transient Runs**, **Execution Archive**, **Detailed Results**, **Comparison** and **Execution Catalog**. The catalog preserves source-qualified live execution IDs and archive record IDs. It keeps execution status, live-result freshness, archive integrity and engineering-evidence eligibility separate. Archive verification is read-only. Comparison compatibility and numerical/transient delta availability are decided by the Application; incompatible comparisons suppress deltas. Export uses the active page's explicit selection and delegates document construction/serialization to Application services.
+
+Implementation status at this refresh:
+
+- **PR #1956:** unified live/archive Reports Execution Catalog integrated into #1696.
+- **PR #1964:** open Application-owned report-document contribution for Control, Protection and SLD. It is not to be described as merged/accepted while open.
+- **REP-02 Studies reports:** still open, along with reproducible cross-discipline report packages and acceptance evidence.
+
+See [Reports workspace and evidence contract](docs/architecture/REPORTS_WORKSPACE_AND_EVIDENCE_CONTRACT_2026-12-24.md) and [Operator's Manual, Chapter 28](manual.md#28-reports-workspace--execution-catalog-evidence-and-exports).
+
+### Accessibility and verification boundary
+
+Recent #1696 source work adds explicit accessible names/descriptions and keyboard focus/traversal in Library, SLD document tabs, Control and Protection surfaces, plus shared diagnostic navigation and workspace focus handoff. This is source-level accessibility work; keyboard-only, screen-reader and running-GUI acceptance remain separate and must not be claimed without evidence.
+
+The #1696 branch has continued to evolve after the 2 November merged-main baseline. Treat dated workbench registers and open PRs as the source for exact tranche status. Never infer feature completion from a UI control, catalog entry, source commit or report export affordance alone.
