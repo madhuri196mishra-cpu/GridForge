@@ -3779,3 +3779,10 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 ### SH-10 — SLD contextual insertion dialog traversal (2026-12-24)
 - `ui/canvas/graphics_view.py`: added deterministic local Tab traversal and per-action accessible names/descriptions for the Line/Cable replacement-type dialog, dynamically generated engineering-parameter dialog and PT/CVT primary conductor configuration dialog. The sequence follows visible form order and ends with individually named Accept/Cancel actions. Existing SLD insertion command and mutation authority are unchanged.
 - Source commit `b66a8ced42cfe46dd4ad691885e5b65ad4551908`. Fetch-back pending. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run. SH-10 remains PARTIAL — SOURCE pending remaining dialog inventory and interactive keyboard/screen-reader acceptance.
+
+
+### LIB-05B branch reconciliation — 2026-12-24
+- The refreshed Madhuri continuation branch is `madhuri/lib-05b-reports-1696-sync-20261224`, based on canonical #1696 head `5bc54246db5f2c87dd2be731d14e922ca8ee2934`.
+- Original source branch `madhuri/lib-05b-reports-20261223` (head `584c310ca4a780f32cb8a129e0b9f46ba48827e1`) is retained unchanged. Its 17-commit delta is not discarded or merged wholesale: PR #1956 already integrated the catalog into #1696, and the current canonical catalog's `itemActivated` route supersedes the old branch's double-click-only hookup.
+- Canonical activation resolves the selected live/archive source identity against the active project and opens the existing detail projection; stale identities refresh rather than navigating to a different record. Existing keyboard/pointer activation and focus behavior are the acceptance path; direct double-click hookup is not required.
+- Remaining REP-02 scope is actual report generation for Studies, plus cross-discipline report package/reproducibility and acceptance. PR #1964 remains the separate open contribution for Control/Protection/SLD report documents. Source-only reconciliation; interactive acceptance remains unclaimed.
