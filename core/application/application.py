@@ -2218,6 +2218,30 @@ class Application:
                         "physical_acknowledgement": "unknown/unavailable",
                     },
                 ))
+            # Capture the exact cycle/audit evidence into the session report
+            # catalog at the Application execution boundary. Report failures
+            # remain visible but do not alter Protection dispatch outcomes.
+            if (
+                project is not None
+                and lifecycle.state == "ACTIVE"
+                and lifecycle.context is project
+                and lifecycle.activation_generation == generation
+            ):
+                try:
+                    self.build_protection_cycle_report(result)
+                except Exception as report_exc:
+                    self._event_bus.publish(ProtectionChanged(
+                        operation="report_generation_failed",
+                        metadata={
+                            "project_id": str(project.project_id),
+                            "activation_generation": generation,
+                            "cycle_id": cycle_id,
+                            "audit_persistence_status": audit_status,
+                            "diagnostic": (
+                                f"{type(report_exc).__name__}: {report_exc}"
+                            ),
+                        },
+                    ))
             return result
 
     def read_protection_execution_audit(
@@ -7264,7 +7288,7 @@ class Application:
                 "simulation_time": result.simulation_time,
                 "state": "completed" if not result.execution.failed_decisions else "completed_with_failures",
             }))
-            return replace(
+            cycle_result = replace(
                 result,
                 project_id=active_context.project_id,
                 activation_generation=lifecycle.activation_generation,
@@ -7274,6 +7298,20 @@ class Application:
                 source_revision=cycle_source_revision,
                 cycle_id=uuid4(),
             )
+            # Report publication is downstream evidence capture: it must never
+            # suppress or roll back a successfully completed Control cycle.
+            try:
+                self.build_control_cycle_report(cycle_result)
+            except Exception as report_exc:
+                self._event_bus.publish(ControlStateChanged(metadata={
+                    **scope,
+                    "simulation_time": cycle_result.simulation_time,
+                    "report_status": "unavailable",
+                    "report_diagnostic": (
+                        f"{type(report_exc).__name__}: {report_exc}"
+                    ),
+                }))
+            return cycle_result
 
     def _control_scheduler_snapshot_unlocked(self) -> Mapping[str, Any]:
         return MappingProxyType({
