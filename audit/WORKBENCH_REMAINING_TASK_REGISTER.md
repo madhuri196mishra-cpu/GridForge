@@ -1551,3 +1551,10 @@ Added exact SLD document dirty-state restoration to the partial projection failu
 - `ui/panels/voltage_transformer_secondary_circuit_panel.py`: the PT/CVT secondary-circuit deletion confirmation now exposes an accessible dialog name and a detailed description of the exact destructive scope: only the circuit record is removed; carrier, terminal and accessory records are retained; Application inventory validation remains authoritative.
 - Individual Yes/No actions now have distinct accessible names/descriptions and StrongFocus, with explicit local Tab order. Default action remains No. Target identity and project/document freshness preflight are unchanged.
 - Source commit `dabfcd21d8f571c92144a36beb6bd1ca395ad154`. Source/register fetch-back pending. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run. SH-10 remains PARTIAL — SOURCE pending remaining dialog inventory and interactive keyboard-only/screen-reader acceptance.
+
+
+### LIB-05B upstream refresh — 2026-12-24
+- Canonical #1696 moved during reconciliation from `5bc54246db5f2c87dd2be731d14e922ca8ee2934` to `61fe360ad994f66ef24b0057a5d4e6e6d0bf16af`.
+- Created replacement continuation branch `madhuri/lib-05b-reports-1696-sync-20261224-v2` directly from the latest head. The prior audit branch and original 17-commit LIB-05B source branch remain preserved; the prior audit branch is superseded because it became seven commits behind during the work.
+- The LIB-05B catalog source remains integrated in #1696 through PR #1956. Do not reapply stale main.py/ControlSurfaceHost changes or merge PR #1945 wholesale. PR #1964 remains the separate open Control/Protection/SLD report contribution.
+- REP-02 Studies report generation and cross-discipline completion remain open. No implementation or verification tests were run in this synchronization pass.
