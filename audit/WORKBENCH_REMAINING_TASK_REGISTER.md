@@ -1558,3 +1558,9 @@ Added exact SLD document dirty-state restoration to the partial projection failu
 - Created replacement continuation branch `madhuri/lib-05b-reports-1696-sync-20261224-v2` directly from the latest head. The prior audit branch and original 17-commit LIB-05B source branch remain preserved; the prior audit branch is superseded because it became seven commits behind during the work.
 - The LIB-05B catalog source remains integrated in #1696 through PR #1956. Do not reapply stale main.py/ControlSurfaceHost changes or merge PR #1945 wholesale. PR #1964 remains the separate open Control/Protection/SLD report contribution.
 - REP-02 Studies report generation and cross-discipline completion remain open. No implementation or verification tests were run in this synchronization pass.
+
+
+### 2026-12-24 — Documentation refresh (LIB-05B)
+- Updated root README and Operator's Manual to describe the current #1696 engineering-workbench shell and Reports workspace without treating open report-generation work as merged.
+- Added `docs/architecture/REPORTS_WORKSPACE_AND_EVIDENCE_CONTRACT_2026-12-24.md` covering six Reports pages, project/activation scope, source-qualified live/archive identities, freshness, archive integrity, evidence eligibility, comparison compatibility and export ownership.
+- Status boundary: PR #1956 catalog is integrated; PR #1964 remains open for Application-owned SLD/Control/Protection report documents; REP-02 Studies report generation remains open. No acceptance/runtime verification claimed.
