@@ -474,6 +474,13 @@ def create_application(
 
         wrap_fbd_handler("control.remove_fbd_node", reconcile_removed_fbd_node)
         wrap_fbd_handler("control.remove_fbd_page", reconcile_removed_fbd_page)
+
+        def reconcile_set_fbd_document(_command: Any, _layout: ControlFBDLayout) -> ControlFBDLayout:
+            document = control_service.configuration.fbd_document
+            return ControlFBDLayout(document_id=document.document_id if document is not None else None)
+
+        wrap_fbd_handler("control.set_fbd_document", reconcile_set_fbd_document)
+
         def set_control_fbd_node_position(command: Any, _context: Any, transaction: Any) -> Any:
             payload = command.payload
             configuration = control_service.configuration
