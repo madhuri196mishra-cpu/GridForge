@@ -22,6 +22,7 @@ from ui.core.qt import (
     QGroupBox,
     QLabel,
     QLineSeries,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     Qt,
@@ -147,8 +148,17 @@ class ProtectionTCCPanel(QGroupBox):
         )
         layout.setSpacing(tokens.space_sm_px)
         layout.addWidget(self._summary)
-        layout.addWidget(self._chart_view, 2)
-        layout.addWidget(self._table, 1)
+        self._analysis_splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self._analysis_splitter.setObjectName("ProtectionTCCAnalysisSplitter")
+        self._analysis_splitter.setChildrenCollapsible(False)
+        self._chart_view.setObjectName("ProtectionTCCCurveView")
+        self._table.setObjectName("ProtectionTCCSampleTable")
+        self._table.setMinimumHeight(120)
+        self._analysis_splitter.addWidget(self._chart_view)
+        self._analysis_splitter.addWidget(self._table)
+        self._analysis_splitter.setStretchFactor(0, 2)
+        self._analysis_splitter.setStretchFactor(1, 1)
+        layout.addWidget(self._analysis_splitter, 1)
         selection_manager.selection_changed.connect(self._on_selection_changed)
         self.refresh()
 
@@ -328,8 +338,17 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
         )
         layout.setSpacing(tokens.space_sm_px)
         layout.addWidget(self._summary)
-        layout.addWidget(self._plot_view, 1)
-        layout.addWidget(self._table, 1)
+        self._analysis_splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self._analysis_splitter.setObjectName("ProtectionCoordinationAnalysisSplitter")
+        self._analysis_splitter.setChildrenCollapsible(False)
+        self._plot_view.setObjectName("ProtectionCoordinationPlotView")
+        self._table.setObjectName("ProtectionCoordinationEvidenceTable")
+        self._table.setMinimumHeight(140)
+        self._analysis_splitter.addWidget(self._plot_view)
+        self._analysis_splitter.addWidget(self._table)
+        self._analysis_splitter.setStretchFactor(0, 1)
+        self._analysis_splitter.setStretchFactor(1, 1)
+        layout.addWidget(self._analysis_splitter, 1)
         self.refresh()
 
     @staticmethod
