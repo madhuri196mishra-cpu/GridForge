@@ -242,6 +242,9 @@ class RecoveryArtifactStore:
         parent = target.parent.resolve()
         if not parent.is_dir():
             raise FileNotFoundError(f"Recovery artifact export directory does not exist: {parent}")
+        root = self._root()
+        if parent == root or root in parent.parents:
+            raise ValueError("Recovery artifact exports must be outside the managed recovery directory.")
         data = managed.read_bytes()
         temporary_path: str | None = None
         try:
