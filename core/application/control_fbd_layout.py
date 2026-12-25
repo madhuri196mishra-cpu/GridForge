@@ -107,6 +107,19 @@ class ControlFBDLayout:
         if orphaned:
             raise ValueError(f"FBD layout references an unknown page/node: {sorted(orphaned)[0]!r}.")
 
+    def without_page(self, page_id: str) -> "ControlFBDLayout":
+        normalized_page_id = _identity(page_id, "page_id")
+        return ControlFBDLayout(
+            self.document_id,
+            {identity: point for identity, point in self.positions.items() if identity[0] != normalized_page_id},
+        )
+
+    def for_document(self, document_id: str | None) -> "ControlFBDLayout":
+        normalized = None if document_id is None else _identity(document_id, "document_id")
+        if normalized == self.document_id:
+            return self
+        return ControlFBDLayout(document_id=normalized)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema": FBD_LAYOUT_SCHEMA_VERSION,
