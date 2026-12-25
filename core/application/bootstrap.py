@@ -42,6 +42,7 @@ from core.protection.project_configuration import ProtectionProjectConfiguration
 from core.control.configuration import ControlConfiguration
 from core.application.control_fbd_layout import ControlFBDLayout
 from core.application.control_signal_mapping import ControlSignalMapping
+from core.application.commands.control_fbd_layout import SET_CONTROL_FBD_NODE_POSITION
 from core.protection.runtime import ProtectionRuntime
 from core.solver.dynamics import DAESolver, EventManager, Integrator, MultiMachineSystem, TransientStabilitySolver
 from core.solver.power_flow.result import PowerFlowResult
@@ -441,6 +442,42 @@ def create_application(
                 mapping, control_service.configuration
             ),
         ).handlers(), "control")
+
+        def set_control_fbd_node_position(command: Any, _context: Any, transaction: Any) -> Any:
+            payload = command.payload
+            configuration = control_service.configuration
+            document = configuration.fbd_document
+            if document is None or document.document_id != payload.get("document_id"):
+                raise ValueError("FBD position command does not target the active document.")
+            page_id = str(payload.get("page_id", "")).strip()
+            node_id = str(payload.get("node_id", "")).strip()
+            page = next((item for item in document.pages if item.page_id == page_id), None)
+            if page is None or not any(item.node_id == node_id for item in page.nodes):
+                raise ValueError("FBD position command references an unknown page or node.")
+            previous = getattr(application, "_control_fbd_layout", ControlFBDLayout())
+            if previous.document_id != document.document_id:
+                raise ValueError("Active FBD layout does not match the active engineering document.")
+            updated = previous.with_position(page_id, node_id, payload.get("x"), payload.get("y"))
+            if updated == previous:
+                return ApplicationResult.success_result(
+                    value=previous, message="FBD node position is unchanged.",
+                    metadata={"changed": False, "page_id": page_id, "node_id": node_id},
+                )
+            transaction.record_undo(
+                lambda: setattr(application, "_control_fbd_layout", previous)
+            )
+            application._control_fbd_layout = updated
+            return ApplicationResult.success_result(
+                value=updated, message="FBD node layout position updated.",
+                metadata={"changed": True, "document_id": document.document_id,
+                          "page_id": page_id, "node_id": node_id},
+            )
+
+        register_handlers(
+            handlers,
+            {SET_CONTROL_FBD_NODE_POSITION: set_control_fbd_node_position},
+            "Control FBD presentation layout",
+        )
         command_manager = CommandManager(context=context, handlers=handlers)
 
         def execute_selection_delete_batch(command: Any, _context: Any, transaction: Any) -> Any:
