@@ -75,6 +75,8 @@ def test_export_is_explicit_and_never_overwrites(tmp_path: Path) -> None:
     assert destination.read_bytes() == source.read_bytes()
     with pytest.raises(FileExistsError):
         store.export(source, destination)
+    with pytest.raises(ValueError):
+        store.export(source, store.directory / "duplicate.json")
 
 
 def test_discard_requires_confirmation_and_only_removes_managed_artifact(tmp_path: Path) -> None:
