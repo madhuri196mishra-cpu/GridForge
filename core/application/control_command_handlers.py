@@ -20,7 +20,9 @@ from .commands.control_commands import (
     SET_CONTROL_SIGNAL_MAPPING, SET_FBD_DOCUMENT,
     ADD_FBD_PAGE, REMOVE_FBD_PAGE, UPSERT_FBD_NODE, REMOVE_FBD_NODE,
     CONNECT_FBD_PORTS, DISCONNECT_FBD_PORTS, UPSERT_FBD_VARIABLE, REMOVE_FBD_VARIABLE,
+    SET_FBD_NODE_POSITION,
 )
+from .control_fbd_layout import ControlFBDLayout
 from .control_signal_mapping import ControlSignalMapping
 from .results import ApplicationResult
 from .transaction import Transaction
@@ -37,6 +39,8 @@ class ControlCommandHandlers:
         *,
         signal_mapping_getter: Callable[[], ControlSignalMapping | None] | None = None,
         signal_mapping_setter: Callable[[ControlSignalMapping | None], None] | None = None,
+        fbd_layout_getter: Callable[[], ControlFBDLayout] | None = None,
+        fbd_layout_setter: Callable[[ControlFBDLayout], None] | None = None,
     ) -> None:
         if service is None:
             raise ValueError("control service is required.")
@@ -46,9 +50,17 @@ class ControlCommandHandlers:
             raise TypeError("signal_mapping_getter must be callable.")
         if signal_mapping_setter is not None and not callable(signal_mapping_setter):
             raise TypeError("signal_mapping_setter must be callable.")
+        if (fbd_layout_getter is None) != (fbd_layout_setter is None):
+            raise ValueError("FBD layout getter and setter must be configured together.")
+        if fbd_layout_getter is not None and not callable(fbd_layout_getter):
+            raise TypeError("fbd_layout_getter must be callable.")
+        if fbd_layout_setter is not None and not callable(fbd_layout_setter):
+            raise TypeError("fbd_layout_setter must be callable.")
         self._service = service
         self._signal_mapping_getter = signal_mapping_getter
         self._signal_mapping_setter = signal_mapping_setter
+        self._fbd_layout_getter = fbd_layout_getter
+        self._fbd_layout_setter = fbd_layout_setter
 
     def handlers(self) -> Mapping[str, Handler]:
         return {
@@ -77,6 +89,7 @@ class ControlCommandHandlers:
             DISCONNECT_FBD_PORTS: self.disconnect_fbd_ports,
             UPSERT_FBD_VARIABLE: self.upsert_fbd_variable,
             REMOVE_FBD_VARIABLE: self.remove_fbd_variable,
+            SET_FBD_NODE_POSITION: self.set_fbd_node_position,
         }
 
     def add_component(self, command, context, transaction):
@@ -122,20 +135,100 @@ class ControlCommandHandlers:
     def add_dynamic_association(self, command, context, transaction): return self._service.add_dynamic_association(transaction, **dict(command.payload))
     def remove_dynamic_association(self, command, context, transaction): return self._service.remove_dynamic_association(transaction, **dict(command.payload))
 
+    def _replace_fbd_layout(self, transaction: Transaction, updated: ControlFBDLayout) -> None:
+        if self._fbd_layout_getter is None or self._fbd_layout_setter is None:
+            raise RuntimeError("Application FBD layout ownership is not configured.")
+        previous = self._fbd_layout_getter()
+        if not isinstance(previous, ControlFBDLayout):
+            raise RuntimeError("Application FBD layout is not a validated ControlFBDLayout.")
+        if updated == previous:
+            return
+        transaction.record_undo(lambda: self._fbd_layout_setter(previous))
+        self._fbd_layout_setter(updated)
+
+    def _layout_after_document_change(self, document: Mapping[str, Any] | None) -> ControlFBDLayout:
+        current = self._fbd_layout_getter() if self._fbd_layout_getter is not None else ControlFBDLayout()
+        if document is None:
+            return ControlFBDLayout()
+        document_id = document.get("document_id")
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("FBD document requires a stable document_id.")
+        if current.document_id != document_id:
+            return ControlFBDLayout(document_id=document_id)
+        valid: set[tuple[str, str]] = set()
+        for page in document.get("pages", ()):
+            page_id = page.get("page_id")
+            for node in page.get("nodes", ()):
+                valid.add((page_id, node.get("node_id")))
+        return ControlFBDLayout(
+            document_id=document_id,
+            positions={key: point for key, point in current.positions.items() if key in valid},
+        )
+
     def set_fbd_document(self, command, context, transaction):
-        return self._service.set_fbd_document(transaction, **dict(command.payload))
+        result = self._service.set_fbd_document(transaction, **dict(command.payload))
+        if getattr(result, "success", False):
+            self._replace_fbd_layout(
+                transaction, self._layout_after_document_change(command.payload.get("document"))
+            )
+        return result
 
     def add_fbd_page(self, command, context, transaction):
         return self._service.add_fbd_page(transaction, **dict(command.payload))
 
     def remove_fbd_page(self, command, context, transaction):
-        return self._service.remove_fbd_page(transaction, **dict(command.payload))
+        result = self._service.remove_fbd_page(transaction, **dict(command.payload))
+        if getattr(result, "success", False):
+            page_id = str(command.payload.get("page_id", ""))
+            current = self._fbd_layout_getter()
+            self._replace_fbd_layout(
+                transaction,
+                ControlFBDLayout(
+                    document_id=current.document_id,
+                    positions={key: point for key, point in current.positions.items() if key[0] != page_id},
+                ),
+            )
+        return result
 
     def upsert_fbd_node(self, command, context, transaction):
         return self._service.upsert_fbd_node(transaction, **dict(command.payload))
 
     def remove_fbd_node(self, command, context, transaction):
-        return self._service.remove_fbd_node(transaction, **dict(command.payload))
+        result = self._service.remove_fbd_node(transaction, **dict(command.payload))
+        if getattr(result, "success", False):
+            page_id = str(command.payload.get("page_id", ""))
+            node_id = str(command.payload.get("node_id", ""))
+            current = self._fbd_layout_getter()
+            self._replace_fbd_layout(transaction, current.without_node(page_id, node_id))
+        return result
+
+    def set_fbd_node_position(self, command, context, transaction):
+        if self._fbd_layout_getter is None or self._fbd_layout_setter is None:
+            raise RuntimeError("Application FBD layout ownership is not configured.")
+        configuration = self._service.configuration
+        document = getattr(configuration, "fbd_document", None)
+        payload = command.payload
+        if document is None or document.document_id != payload.get("document_id"):
+            raise ValueError("FBD layout command does not target the active document.")
+        page = next((item for item in document.pages if item.page_id == payload.get("page_id")), None)
+        if page is None or not any(item.node_id == payload.get("node_id") for item in page.nodes):
+            raise ValueError("FBD layout command references an unknown page or node.")
+        current = self._fbd_layout_getter()
+        if not isinstance(current, ControlFBDLayout) or current.document_id != document.document_id:
+            raise ValueError("Active FBD layout identity does not match the engineering document.")
+        updated = current.with_position(
+            payload["page_id"], payload["node_id"], payload["x"], payload["y"]
+        )
+        self._replace_fbd_layout(transaction, updated)
+        return ApplicationResult.success_result(
+            value=updated,
+            message="FBD node position updated.",
+            metadata={
+                "document_id": document.document_id,
+                "page_id": payload["page_id"],
+                "node_id": payload["node_id"],
+            },
+        )
 
     def connect_fbd_ports(self, command, context, transaction):
         return self._service.connect_fbd_ports(transaction, **dict(command.payload))
