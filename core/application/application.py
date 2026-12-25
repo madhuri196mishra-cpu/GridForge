@@ -9001,6 +9001,7 @@ class Application:
             "connectivity.create_phase_domain_connection",
             "connectivity.update_phase_domain_connection",
             "connectivity.remove_phase_domain_connection",
+            "connectivity.set_phase_domain_earth_domain",
         }
         if not isinstance(command, Command) or command.command_type not in allowed:
             raise TypeError("Only canonical phase-domain conductor commands are accepted.")
