@@ -2227,53 +2227,54 @@ def create_application(
     application.discard_incompatible_protection_runtime_state = discard_incompatible_protection_runtime_state
 
     def control_snapshot_for_project(project_id: str, generation: int):
-        context = lifecycle.context
-        if (
-            context is None
-            or context.project_id != project_id
-            or lifecycle.activation_generation != generation
-        ):
-            raise RuntimeError("Control snapshot request does not match the active project activation.")
-        configuration = control_service.configuration
-        if configuration.project_id != project_id:
-            raise RuntimeError("Control configuration project_id does not match the project being saved.")
-        _validate_control_feedback_channels(
-            configuration,
-            measurement_channel_service.serialize_definitions(),
-        )
-        mapping = application.control_signal_mapping
-        mapping_owner = application._control_signal_mapping_project_id
-        if mapping is not None:
-            if mapping_owner != project_id:
-                raise RuntimeError("Control signal mapping belongs to a different project and cannot be saved.")
-            application._validate_control_signal_mapping(mapping, configuration)
-        detached_configuration = ControlConfiguration.from_dict(configuration.to_dict())
-        detached_mapping = (
-            ControlSignalMapping.from_dict(mapping.to_dict())
-            if mapping is not None else None
-        )
-        fbd_layout = getattr(application, "_control_fbd_layout", ControlFBDLayout())
-        if not isinstance(fbd_layout, ControlFBDLayout):
-            raise RuntimeError("Active Control FBD layout is not a validated Application value.")
-        fbd_layout.validate_for_control_data(configuration.to_dict())
-        detached_fbd_layout = fbd_layout.to_dict()
+        # One execution-lock interval captures authored configuration, mapping,
+        # layout and RETAIN runtime values as a coherent project snapshot.
         with application._execution_lock:
-            retained_values = application.control_engine.fbd_retained_values
-        control_runtime_state = capture_control_runtime_state(
-            project_id=project_id,
-            activation_generation=generation,
-            configuration=configuration,
-            retained_values=retained_values,
-        )
-        return (
-            project_id,
-            generation,
-            detached_configuration,
-            detached_mapping,
-            mapping_owner,
-            detached_fbd_layout,
-            control_runtime_state,
-        )
+            context = lifecycle.context
+            if (
+                context is None
+                or context.project_id != project_id
+                or lifecycle.activation_generation != generation
+            ):
+                raise RuntimeError("Control snapshot request does not match the active project activation.")
+            configuration = control_service.configuration
+            if configuration.project_id != project_id:
+                raise RuntimeError("Control configuration project_id does not match the project being saved.")
+            _validate_control_feedback_channels(
+                configuration,
+                measurement_channel_service.serialize_definitions(),
+            )
+            mapping = application.control_signal_mapping
+            mapping_owner = application._control_signal_mapping_project_id
+            if mapping is not None:
+                if mapping_owner != project_id:
+                    raise RuntimeError("Control signal mapping belongs to a different project and cannot be saved.")
+                application._validate_control_signal_mapping(mapping, configuration)
+            detached_configuration = ControlConfiguration.from_dict(configuration.to_dict())
+            detached_mapping = (
+                ControlSignalMapping.from_dict(mapping.to_dict())
+                if mapping is not None else None
+            )
+            fbd_layout = getattr(application, "_control_fbd_layout", ControlFBDLayout())
+            if not isinstance(fbd_layout, ControlFBDLayout):
+                raise RuntimeError("Active Control FBD layout is not a validated Application value.")
+            fbd_layout.validate_for_control_data(configuration.to_dict())
+            detached_fbd_layout = fbd_layout.to_dict()
+            control_runtime_state = capture_control_runtime_state(
+                project_id=project_id,
+                activation_generation=generation,
+                configuration=configuration,
+                retained_values=application.control_engine.fbd_retained_values,
+            )
+            return (
+                project_id,
+                generation,
+                detached_configuration,
+                detached_mapping,
+                mapping_owner,
+                detached_fbd_layout,
+                control_runtime_state,
+            )
 
     lifecycle.configure_protection_snapshot_provider(protection_snapshot_for_project)
     lifecycle.configure_protection_runtime_snapshot_provider(protection_runtime_snapshot_for_project)
