@@ -123,7 +123,12 @@ from .protection_dependency import (
     build_protection_dependency_registry,
 )
 from .project_transition import ProjectTransitionDecision, ProjectTransitionRequired
-from .recovery import ApplicationRecoveryStatus, ApplicationRecoveryComposition
+from .recovery import (
+    ApplicationRecoveryStatus,
+    ApplicationRecoveryComposition,
+    RecoveryArtifactInspection,
+    inspect_recovery_artifact,
+)
 from .project_presentation import ProjectPresentationCollection
 from .instrumentation_wiring_endpoint_resolver import resolve_signal_endpoint_bindings
 from .instrumentation_wiring_schedules import build_instrumentation_wiring_schedules
@@ -283,6 +288,8 @@ __all__ = [
     "build_protection_dependency_registry",
     "ApplicationRecoveryStatus",
     "ApplicationRecoveryComposition",
+    "RecoveryArtifactInspection",
+    "inspect_recovery_artifact",
     "ProjectTransitionDecision",
     "ProjectTransitionRequired",
     "ProjectPresentationCollection",
