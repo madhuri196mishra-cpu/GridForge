@@ -927,6 +927,9 @@ def create_application(
         instrumentation_wiring_service=instrumentation_wiring_service,
         temperature_instrument_service=temperature_instrument_service,
     )
+    application._control_fbd_layout = ControlFBDLayout.from_legacy_control_data(
+        control_service.configuration.to_dict()
+    )
     # Retain exact composition-owned callbacks so shutdown can unbind them
     # without disturbing replacement owners on shared service instances.
     application._measurement_wiring_inventory_provider = measurement_wiring_inventory_provider
