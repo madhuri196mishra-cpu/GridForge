@@ -886,11 +886,11 @@ class ControlApplicationService:
             metadata={"operation": "remove_variable", "variable_id": variable_id},
         )
 
-    def _project_fbd_document(self, document: FBDDocument | None) -> FBDDocumentReadModel | None:
+    def _project_fbd_document(self, document: FBDDocument | None, layout: Any = None) -> FBDDocumentReadModel | None:
         if document is None:
             return None
 
-        def project_node(node: FBDNode) -> FBDNodeReadModel:
+        def project_node(node: FBDNode, page_id: str) -> FBDNodeReadModel:
             try:
                 current_definition = self.describe_function_block(
                     node.function_block_type, node.parameters
@@ -911,8 +911,8 @@ class ControlApplicationService:
                 node_id=node.node_id,
                 function_block_type=node.function_block_type,
                 instance_name=node.instance_name,
-                x=node.x,
-                y=node.y,
+                x=(layout.position(page_id, node.node_id, default=(node.x, node.y))[0] if layout is not None else node.x),
+                y=(layout.position(page_id, node.node_id, default=(node.x, node.y))[1] if layout is not None else node.y),
                 parameters=node.parameters,
                 input_bindings=node.input_bindings,
                 output_bindings=node.output_bindings,
@@ -933,7 +933,7 @@ class ControlApplicationService:
                     page_id=page.page_id,
                     name=page.name,
                     order=page.order,
-                    nodes=tuple(project_node(node) for node in page.nodes),
+                    nodes=tuple(project_node(node, page.page_id) for node in page.nodes),
                     connections=tuple(
                         FBDConnectionReadModel(
                             source_node_id=connection.source_node_id,
@@ -966,7 +966,7 @@ class ControlApplicationService:
             runtime_diagnostics=self._configuration.fbd_runtime_diagnostics,
         )
 
-    def read(self) -> ControlProgramReadModel:
+    def read(self, fbd_layout: Any = None) -> ControlProgramReadModel:
         locations = {
             element.component_id: (rung.rung_id, element.position)
             for rung in self.program.rungs()
@@ -1033,7 +1033,7 @@ class ControlApplicationService:
             interlocks=interlocks,
             dynamic_control_associations=dynamic,
             fbd_document=self._configuration.fbd_document,
-            fbd_read_model=self._project_fbd_document(self._configuration.fbd_document),
+            fbd_read_model=self._project_fbd_document(self._configuration.fbd_document, fbd_layout),
         )
 
     def _create_component(self, component_id: str, component_type: str, configuration: Mapping[str, Any]):
