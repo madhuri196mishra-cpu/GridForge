@@ -141,7 +141,7 @@ class ControlCommandHandlers:
 
     def _replace_fbd_layout(self, transaction: Transaction, updated: ControlFBDLayout) -> None:
         if self._fbd_layout_getter is None or self._fbd_layout_setter is None:
-            raise RuntimeError("Application FBD layout ownership is not configured.")
+            return
         previous = self._fbd_layout_getter()
         if not isinstance(previous, ControlFBDLayout):
             raise RuntimeError("Application FBD layout is not a validated ControlFBDLayout.")
@@ -182,7 +182,7 @@ class ControlCommandHandlers:
 
     def remove_fbd_page(self, command, context, transaction):
         result = self._service.remove_fbd_page(transaction, **dict(command.payload))
-        if getattr(result, "success", False):
+        if getattr(result, "success", False) and self._fbd_layout_getter is not None:
             page_id = str(command.payload.get("page_id", ""))
             current = self._fbd_layout_getter()
             self._replace_fbd_layout(
@@ -199,7 +199,7 @@ class ControlCommandHandlers:
 
     def remove_fbd_node(self, command, context, transaction):
         result = self._service.remove_fbd_node(transaction, **dict(command.payload))
-        if getattr(result, "success", False):
+        if getattr(result, "success", False) and self._fbd_layout_getter is not None:
             page_id = str(command.payload.get("page_id", ""))
             node_id = str(command.payload.get("node_id", ""))
             current = self._fbd_layout_getter()
