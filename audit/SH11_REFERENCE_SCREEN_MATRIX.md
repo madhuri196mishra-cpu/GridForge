@@ -348,3 +348,17 @@ Selectively reconciled the unique presentation improvements from Draft PRs #2012
 - **SRC-06 — Function navigation context:** function navigator shows configured input-channel and typed-setting summaries, enabled/blocked state and accessible tooltip text; Relay overview selection restores canonical relay identity. Existing function-to-binding navigation is preserved.
 
 These are UI presentation/read-only improvements only. No Core/Application authority was duplicated, no measurement basis or qualification was inferred, and no CT/PT/CVT engineering-unit policy was changed. SH-11 remains PARTIAL pending rendered reference comparison and authorized GUI acceptance. Static source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks.
+
+
+## SH-11 — FBD project layout authority and command path (2026-12-25; rebased onto current #2022)
+
+This tranche was rebuilt from the refreshed #2022 head `a1eba0e705e5cf4f9f28c6e21f45977261c0a23e`; it does not depend on the stale #2046 base.
+
+- Added `ControlFBDLayout` as immutable Application-owned presentation state, keyed by stable FBD document/page/node identities. It validates finite coordinates, schema, duplicate identities, document ownership and node referential integrity.
+- Project persistence now stores `control_fbd_layout` as a top-level package field and exposes it through `LoadedProject`. Older packages without the field extract x/y from legacy `control.fbd_document` before the layout is installed; missing legacy coordinates retain the prior 0.0 default. Save writes the separate canonical payload and rejects orphaned or mismatched layout identities.
+- Bootstrap installs the loaded layout inside the existing project activation transaction, restores the previous layout during rollback, clears it on project close, and includes a detached layout snapshot in the existing Control save/revalidation boundary.
+- Application Control read projection now receives the active layout. FBD node read-model coordinates come from this project-owned presentation state; Core x/y is a compatibility fallback only when a node has no layout entry.
+- Added `SetControlFBDNodePosition` and registered a transaction-backed handler. Position changes register exact inverse state in the same CommandManager undo journal. FBD page/node removal reconciles layout entries transactionally; replacing the FBD document resets its layout identity.
+- FBD workspace creates new Core nodes with neutral legacy coordinates, then stores the actual canvas position through the Application layout command. Updating engineering properties no longer writes displayed layout coordinates back into the Core FBD node; placement is updated separately.
+
+**Remaining:** Core `FBDNode` still retains legacy x/y fields and serializer compatibility. A subsequent migration tranche must remove these fields from Core only after all project package/clone paths and FBD consumers are reconciled. Visual comparison and GUI acceptance of the 57 reference images remain outstanding. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
