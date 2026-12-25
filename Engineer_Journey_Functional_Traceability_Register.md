@@ -3849,3 +3849,11 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 - Added current SLD and selected live/archive Study report generation, single-document JSON export and complete four-discipline package JSON export through the existing ControlSurfaceHost. Export uses same-directory temporary output and atomic replacement. The Application catalog remains session-scoped and retains prior activations only for explicit stale-inclusive reads.
 - Control/Protection report builders publish into the Application catalog; automatic UI refresh from every discipline execution surface and durable archive/persistence linkage remain open.
 - Static source review and exact fetch-back only. No tests, imports, compilation, lint, CI/workflows, startup, runtime, GUI or numerical checks. Engineer acceptance remains pending.
+
+
+### SLD-14/15 — CT primary orientation and rollback-compensation permutations (2026-12-25)
+- Added the complete single-stacked-CT endpoint matrix: existing P1/P2 at selected endpoint A/B always maps the inserted CT to the opposite primary role at that endpoint.
+- For CT-to-CT selected leads, only complementary P1/P2 and P2/P1 endpoint pairs are accepted; equal-polarity pairs fail during preflight before Core child commands.
+- Extended transactional SLD projection rollback so all independent inverses are attempted after a failure, including BaseException-class interruption. The aggregate retains original causes and CommandManager remains fail-closed/degraded.
+- Authored compensation-failure source permutations for replacement wire A, replacement wire B, inserted CT node removal, original SLD connection restoration, and KeyboardInterrupt during cleanup. Each asserts independent cleanup progress, exact remaining objects, dirty-state retention and command blocking.
+- Source and register fetch-back only. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run. SLD-14/15 remains SOURCE COMPLETE for these bounded code paths; full engineer journey, recovery UI, persistence and interactive acceptance remain deferred.
