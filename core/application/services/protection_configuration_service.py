@@ -649,11 +649,19 @@ class ProtectionConfigurationService:
                 message="Commissioning evidence does not match the configured protection binding and channel.",
                 details={"binding_id": previous.binding_id, "diagnostics": diagnostics},
             )
+        # Build and validate the complete immutable replacement before touching
+        # the aggregate. Retain the exact prior binding as the sole inverse.
         updated = previous.with_commissioning(commissioning)
         active.replace_measurement_binding(updated)
-        transaction.record_undo(
-            lambda previous=previous: active.replace_measurement_binding(previous)
-        )
+        try:
+            transaction.record_undo(
+                lambda previous=previous: active.replace_measurement_binding(previous)
+            )
+        except BaseException:
+            # If the transaction journal refuses the inverse, compensate
+            # immediately so no unjournaled commissioning snapshot survives.
+            active.replace_measurement_binding(previous)
+            raise
         return self._success(
             updated,
             f"Protection instrument commissioning recorded: {previous.binding_id}",
