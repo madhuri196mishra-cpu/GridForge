@@ -2538,7 +2538,7 @@ def test_application_ct_insertion_rolls_back_at_each_core_child_command_boundary
 
 @pytest.mark.parametrize(
     "compensation_boundary",
-    ("replacement_a", "replacement_b", "inserted_node", "original_connection"),
+    ("replacement_a", "replacement_a_interruption", "replacement_b", "inserted_node", "original_connection"),
 )
 def test_application_marks_integrity_degraded_for_each_sld_insertion_compensation_failure(
     monkeypatch, compensation_boundary
@@ -2610,6 +2610,8 @@ def test_application_marks_integrity_degraded_for_each_sld_insertion_compensatio
     def fail_selected_connection_compensation(connection_id):
         if compensation_boundary == "replacement_a" and connection_id == "sld-wire-wire-compensation-matrix-A":
             raise RuntimeError("injected compensation failure removing replacement A")
+        if compensation_boundary == "replacement_a_interruption" and connection_id == "sld-wire-wire-compensation-matrix-A":
+            raise KeyboardInterrupt("injected interruption during replacement A compensation")
         if compensation_boundary == "replacement_b" and connection_id == "sld-wire-wire-compensation-matrix-B":
             raise RuntimeError("injected compensation failure removing replacement B")
         return original_remove_connection(connection_id)
@@ -2652,10 +2654,13 @@ def test_application_marks_integrity_degraded_for_each_sld_insertion_compensatio
         },
     )
 
-    with pytest.raises(ExecutionError) as rollback_error:
-        application.execute(command)
-
-    assert rollback_error.value.code == "TRANSACTION_ROLLBACK_FAILED"
+    if compensation_boundary == "replacement_a_interruption":
+        with pytest.raises(BaseExceptionGroup):
+            application.execute(command)
+    else:
+        with pytest.raises(ExecutionError) as rollback_error:
+            application.execute(command)
+        assert rollback_error.value.code == "TRANSACTION_ROLLBACK_FAILED"
     assert manager.integrity_state == "DEGRADED"
     assert manager.integrity_error is not None
     assert manager.recovery_record is not None
@@ -2671,7 +2676,7 @@ def test_application_marks_integrity_degraded_for_each_sld_insertion_compensatio
     # cleanup operations from being attempted.
     assert (
         document.model.get_connection_optional("sld-wire-wire-compensation-matrix-A") is not None
-    ) == (compensation_boundary == "replacement_a")
+    ) == (compensation_boundary in {"replacement_a", "replacement_a_interruption"})
     assert (
         document.model.get_connection_optional("sld-wire-wire-compensation-matrix-B") is not None
     ) == (compensation_boundary == "replacement_b")
