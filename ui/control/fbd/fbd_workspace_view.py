@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from core.application.commands.control_commands import (
     AddFBDPage, ConnectFBDPorts, DisconnectFBDPorts, RemoveFBDNode,
-    RemoveFBDPage, RemoveFBDVariable, SetFBDDocument, UpsertFBDNode,
+    RemoveFBDPage, RemoveFBDVariable, SetFBDDocument, SetFBDNodePosition, UpsertFBDNode,
     UpsertFBDVariable,
 )
 from core.control.fbd import FBDConnection, FBDDocument, FBDNode, FBDPage, FBDVariable
@@ -293,16 +293,18 @@ class FBDWorkspaceView(QWidget):
         page_id = self._page_selector.currentData()
         return next((page for page in self._pages if page.page_id == page_id), None)
 
-    def _execute(self, command: Any) -> None:
+    def _execute(self, command: Any) -> bool:
         try:
             result = self._application.execute(command)
             if not getattr(result, "success", True):
                 self._status.setText(str(getattr(result, "message", "FBD command failed.")))
-                return
+                return False
             self.project(self._application.read_control())
             self._status.setText(str(getattr(result, "message", "FBD change committed.")))
+            return True
         except Exception as exc:
             self._status.setText(f"FBD change rejected: {exc}")
+            return False
 
     def _add_page_clicked(self) -> None:
         if self._control_read_model is None:
@@ -347,18 +349,24 @@ class FBDWorkspaceView(QWidget):
                 str(component_type), configuration
             )
             index = len(page.nodes)
+            x = 80.0 + (index % 3) * 300.0
+            y = 80.0 + (index // 3) * 220.0
+            document_id = self._read_model.document_id
             node = FBDNode(
                 node_id=f"fbd-node-{uuid4().hex[:12]}",
                 function_block_type=str(component_type),
                 instance_name=instance_name,
-                x=80.0 + (index % 3) * 300.0,
-                y=80.0 + (index // 3) * 220.0,
+                x=0.0,
+                y=0.0,
                 parameters=configuration,
                 input_ports={port.name: port.data_type for port in definition.inputs},
                 output_ports={port.name: port.data_type for port in definition.outputs},
                 definition_version=definition.definition_version,
             )
-            self._execute(UpsertFBDNode(page_id=page.page_id, node=node.to_dict()))
+            if self._execute(UpsertFBDNode(page_id=page.page_id, node=node.to_dict())):
+                self._execute(SetFBDNodePosition(
+                    document_id=document_id, page_id=page.page_id, node_id=node.node_id, x=x, y=y
+                ))
             self._instance_name.clear()
             self._block_configuration.setText("{}")
         except Exception as exc:
@@ -415,8 +423,8 @@ class FBDWorkspaceView(QWidget):
                 node_id=node.node_id,
                 function_block_type=node.function_block_type,
                 instance_name=instance_name,
-                x=x,
-                y=y,
+                x=0.0,
+                y=0.0,
                 parameters=configuration,
                 input_bindings=dict(node.input_bindings),
                 output_bindings=dict(node.output_bindings),
@@ -424,7 +432,14 @@ class FBDWorkspaceView(QWidget):
                 output_ports={port.name: port.data_type for port in definition.outputs},
                 definition_version=definition.definition_version,
             )
-            self._execute(UpsertFBDNode(page_id=page.page_id, node=updated.to_dict()))
+            if self._execute(UpsertFBDNode(page_id=page.page_id, node=updated.to_dict())):
+                self._execute(SetFBDNodePosition(
+                    document_id=self._read_model.document_id,
+                    page_id=page.page_id,
+                    node_id=node.node_id,
+                    x=x,
+                    y=y,
+                ))
         except Exception as exc:
             self._status.setText(f"Function-block update rejected: {exc}")
 
