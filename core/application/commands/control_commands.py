@@ -226,6 +226,7 @@ CONNECT_FBD_PORTS = "control.connect_fbd_ports"
 DISCONNECT_FBD_PORTS = "control.disconnect_fbd_ports"
 UPSERT_FBD_VARIABLE = "control.upsert_fbd_variable"
 REMOVE_FBD_VARIABLE = "control.remove_fbd_variable"
+SET_FBD_NODE_POSITION = "control.set_fbd_node_position"
 
 
 class _FBDCommand(Command):
@@ -272,6 +273,45 @@ class RemoveFBDNode(_FBDCommand):
         super().__init__(REMOVE_FBD_NODE, {"page_id": str(page_id), "node_id": str(node_id)},
                          command_id=command_id, correlation_id=correlation_id,
                          causation_id=causation_id)
+
+
+class SetFBDNodePosition(_FBDCommand):
+    """Move one FBD node in project-owned presentation state."""
+
+    def __init__(
+        self, *, document_id: str, page_id: str, node_id: str, x: float, y: float,
+        command_id: UUID | None = None, correlation_id: UUID | None = None,
+        causation_id: UUID | None = None,
+    ) -> None:
+        from math import isfinite
+
+        identities = (("document_id", document_id), ("page_id", page_id), ("node_id", node_id))
+        for name, value in identities:
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string.")
+        coordinates = []
+        for name, value in (("x", x), ("y", y)):
+            if isinstance(value, bool):
+                raise ValueError(f"{name} must be a finite number.")
+            try:
+                number = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name} must be a finite number.") from exc
+            if not isfinite(number):
+                raise ValueError(f"{name} must be a finite number.")
+            coordinates.append(number)
+        super().__init__(
+            SET_FBD_NODE_POSITION,
+            {
+                "document_id": document_id.strip(),
+                "page_id": page_id.strip(),
+                "node_id": node_id.strip(),
+                "x": coordinates[0],
+                "y": coordinates[1],
+            },
+            command_id=command_id, correlation_id=correlation_id,
+            causation_id=causation_id,
+        )
 
 
 class ConnectFBDPorts(_FBDCommand):
