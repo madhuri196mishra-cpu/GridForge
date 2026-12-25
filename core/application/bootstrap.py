@@ -2257,11 +2257,13 @@ def create_application(
             raise RuntimeError("Active Control FBD layout is not a validated Application value.")
         fbd_layout.validate_for_control_data(configuration.to_dict())
         detached_fbd_layout = fbd_layout.to_dict()
+        with application._execution_lock:
+            retained_values = application.control_engine.fbd_retained_values
         control_runtime_state = capture_control_runtime_state(
             project_id=project_id,
             activation_generation=generation,
             configuration=configuration,
-            retained_values=application.control_engine.fbd_retained_values,
+            retained_values=retained_values,
         )
         return (
             project_id,
