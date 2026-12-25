@@ -1799,3 +1799,13 @@ Source fetch-back only; no tests, imports, compilation, lint, CI/workflows, star
 - Combined with exact-identity handler removal, this closes the identified externally-retained SLDService → Application reference path at shutdown.
 - Source fetch-back only; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. SH-12 remains OPEN pending complete callback/reference inventory and authorized acceptance.
 - Changed paths: core/application/application.py; core/application/services/sld_service.py.
+
+
+## 2026-12-25 — Authoritative engineering continuation baseline confirmed
+
+- User-designated authoritative continuation: SubhenduMishra29/GridForge PR #2022, `balance/engineering-workbench-continuation-2026-12-25`.
+- Refreshed PR #2022 head: `d9640603ea225ec998591da4e1b9b11268193179`. This head includes the merge of canonical main at `86cab84e5e0ccaf3c1fcd3cbb24bb2618b403665`, so the SH-11 canonical Protection binding/navigation work from PR #2023 is already part of the #2022 continuation baseline.
+- Madhuri continuation branch: `balance/authoritative-pr2022-head-20261225`, created directly from that exact refreshed #2022 head. All subsequent implementation must branch from this refreshed baseline and be contributed as a dependent PR targeting the #2022 branch unless the user redirects the integration target.
+- The earlier `balance/continuation-from-pr-2022-20261225` branch was created from the superseded #2022 head `10dda4e00dcb9bedea81e85b978cedb4a370f9e7`; do not use it for further work or contribution.
+- PR #2022 remains open and Draft. No merge, close, reset or force-push was performed.
+- Verification: GitHub branch/head metadata and source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks.
