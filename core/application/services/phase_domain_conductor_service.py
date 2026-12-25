@@ -22,6 +22,7 @@ class PhaseDomainConductorNetworkService:
     COMMAND_TYPES = frozenset({
         CREATE_PHASE_DOMAIN_NODE, UPDATE_PHASE_DOMAIN_NODE, REMOVE_PHASE_DOMAIN_NODE,
         CREATE_PHASE_DOMAIN_CONNECTION, UPDATE_PHASE_DOMAIN_CONNECTION, REMOVE_PHASE_DOMAIN_CONNECTION,
+        SET_PHASE_DOMAIN_EARTH_DOMAIN,
     })
 
     def supports(self, command: Command) -> bool:
