@@ -199,6 +199,8 @@ class ElectricalInsertionService:
         CTs, both constraints must be satisfiable by the new CT's P1/P2 pair.
         """
         canonical = tuple(terminal_mapping)
+        if not series_ct_targets:
+            return canonical
         if len(canonical) != 2 or set(canonical) != {"P1", "P2"}:
             raise ValidationError(
                 code="INSERTION_CT_TERMINAL_MAPPING_INVALID",
