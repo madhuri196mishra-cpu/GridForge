@@ -9056,7 +9056,7 @@ class Application:
         service = getattr(self, "control_service", None)
         if service is None:
             raise RuntimeError("Application Control service is not configured.")
-        return service.read()
+        return service.read(getattr(self, "_control_fbd_layout", None))
 
     def describe_control_function_block(
         self, component_type: str, configuration: Mapping[str, Any] | None = None
