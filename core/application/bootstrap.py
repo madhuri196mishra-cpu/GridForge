@@ -41,6 +41,10 @@ from core.persistence.project_package import normalize_package_path
 from core.protection.project_configuration import ProtectionProjectConfiguration
 from core.control.configuration import ControlConfiguration
 from core.application.control_fbd_layout import ControlFBDLayout
+from core.application.control_runtime_state import (
+    ControlRuntimeStateSnapshot,
+    capture_control_runtime_state,
+)
 from core.application.control_signal_mapping import ControlSignalMapping
 from core.protection.runtime import ProtectionRuntime
 from core.solver.dynamics import DAESolver, EventManager, Integrator, MultiMachineSystem, TransientStabilitySolver
@@ -1293,6 +1297,7 @@ def create_application(
         previous_control_cycle = application._control_cycle
         previous_control_generation = application.control_engine.activation_generation
         previous_control_active = application.control_engine.configuration is not None
+        previous_control_retained_values = application.control_engine.fbd_retained_values
         previous_draft_collection = application.draft_network_collection
         previous_draft = application.draft_network
         previous_study_cases = dict(application._study_cases)
@@ -1305,6 +1310,9 @@ def create_application(
                 application.control_engine.configure(
                     previous_control_configuration,
                     activation_generation=previous_control_generation,
+                )
+                application.control_engine.restore_fbd_retained_values(
+                    previous_control_retained_values
                 )
             control_service.activate(previous_control_configuration)
             application._restore_control_signal_mapping_snapshot(
@@ -1471,6 +1479,22 @@ def create_application(
                     control_configuration,
                     activation_generation=generation,
                 )
+                raw_control_runtime_state = (
+                    getattr(loaded, "control_runtime_state", None)
+                    if loaded is not None else None
+                )
+                if raw_control_runtime_state is not None:
+                    control_runtime_snapshot = (
+                        raw_control_runtime_state
+                        if isinstance(raw_control_runtime_state, ControlRuntimeStateSnapshot)
+                        else ControlRuntimeStateSnapshot.from_dict(raw_control_runtime_state)
+                    )
+                    control_runtime_snapshot.validate_for_configuration(
+                        control_configuration, project_id=context.project_id
+                    )
+                    application.control_engine.restore_fbd_retained_values(
+                        control_runtime_snapshot.retained_values
+                    )
                 control_service.activate(control_configuration)
                 raw_fbd_layout = getattr(loaded, "control_fbd_layout", None) if loaded is not None else None
                 candidate_fbd_layout = (
@@ -1746,9 +1770,9 @@ def create_application(
         control_snapshot=None,
         protection_runtime_snapshot=None,
     ):
-        if not isinstance(control_snapshot, tuple) or len(control_snapshot) != 6:
-            raise RuntimeError("Project save requires captured Control configuration, mapping and FBD layout snapshots.")
-        snapshot_project_id, snapshot_generation, control_configuration, control_signal_mapping, mapping_owner, control_fbd_layout = control_snapshot
+        if not isinstance(control_snapshot, tuple) or len(control_snapshot) != 7:
+            raise RuntimeError("Project save requires captured Control configuration, mapping, FBD layout and runtime-state snapshots.")
+        snapshot_project_id, snapshot_generation, control_configuration, control_signal_mapping, mapping_owner, control_fbd_layout, control_runtime_state = control_snapshot
         if snapshot_project_id != context.project_id:
             raise RuntimeError("Captured Control snapshot belongs to a different project.")
         if control_configuration.project_id != context.project_id:
@@ -1768,6 +1792,7 @@ def create_application(
             protection_configuration=protection_snapshot,
             measurement_definitions=measurement_channel_service.serialize_definitions(),
             control_configuration=control_configuration,
+            control_runtime_state=control_runtime_state,
             control_signal_mapping=control_signal_mapping,
             control_fbd_layout=control_fbd_layout,
             draft_network_collection=application.draft_network_collection,
@@ -2232,6 +2257,14 @@ def create_application(
             raise RuntimeError("Active Control FBD layout is not a validated Application value.")
         fbd_layout.validate_for_control_data(configuration.to_dict())
         detached_fbd_layout = fbd_layout.to_dict()
+        with application._execution_lock:
+            retained_values = application.control_engine.fbd_retained_values
+        control_runtime_state = capture_control_runtime_state(
+            project_id=project_id,
+            activation_generation=generation,
+            configuration=configuration,
+            retained_values=retained_values,
+        )
         return (
             project_id,
             generation,
@@ -2239,6 +2272,7 @@ def create_application(
             detached_mapping,
             mapping_owner,
             detached_fbd_layout,
+            control_runtime_state,
         )
 
     lifecycle.configure_protection_snapshot_provider(protection_snapshot_for_project)
