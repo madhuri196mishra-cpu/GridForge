@@ -185,6 +185,82 @@ class ElectricalInsertionService:
             resolved[reference] = terminal
         return resolved
 
+    @staticmethod
+    def _resolve_ct_insertion_terminal_mapping(
+        terminal_mapping: tuple[str, str],
+        terminal_targets: tuple[EndpointReference, ...] | list[EndpointReference],
+        series_ct_targets: Mapping[EndpointReference, Any],
+    ) -> tuple[str, str]:
+        """Orient a new CT so stacked CT-to-CT leads join opposite polarities.
+
+        terminal_targets are ordered exactly like the selected Simple Wire
+        endpoints (A, B). A new CT terminal connected to an existing CT primary
+        terminal must be the opposite primary role. If both ends are existing
+        CTs, both constraints must be satisfiable by the new CT's P1/P2 pair.
+        """
+        canonical = tuple(terminal_mapping)
+        if not series_ct_targets:
+            return canonical
+        if len(canonical) != 2 or set(canonical) != {"P1", "P2"}:
+            raise ValidationError(
+                code="INSERTION_CT_TERMINAL_MAPPING_INVALID",
+                message="CT series insertion requires distinct P1/P2 primary terminals.",
+                details={"terminal_mapping": canonical},
+            )
+        if len(terminal_targets) != 2:
+            raise ValidationError(
+                code="INSERTION_CT_ENDPOINT_ORIENTATION_INVALID",
+                message="CT series insertion requires exactly two ordered connection endpoints.",
+                details={"endpoint_count": len(terminal_targets)},
+            )
+
+        opposite_role = {"P1": "P2", "P2": "P1"}
+        required_roles: list[str | None] = []
+        target_roles: list[str | None] = []
+        for reference in terminal_targets:
+            target_terminal = series_ct_targets.get(reference)
+            if target_terminal is None:
+                required_roles.append(None)
+                target_roles.append(None)
+                continue
+            target_role = str(getattr(target_terminal, "role", ""))
+            if target_role not in opposite_role:
+                raise ValidationError(
+                    code="INSERTION_CT_PRIMARY_TARGET_INVALID",
+                    message="Stacked CT endpoint must resolve to a canonical P1 or P2 terminal.",
+                    details={
+                        "equipment_id": reference.object_id,
+                        "terminal_role": reference.terminal_role,
+                        "resolved_terminal_role": target_role,
+                    },
+                )
+            target_roles.append(target_role)
+            required_roles.append(opposite_role[target_role])
+
+        constrained = [role for role in required_roles if role is not None]
+        if not constrained:
+            return canonical
+        if len(constrained) == 2 and constrained[0] == constrained[1]:
+            raise ValidationError(
+                code="INSERTION_CT_PRIMARY_ORIENTATION_CONFLICT",
+                message=(
+                    "The selected lead joins equal-polarity CT primary terminals; "
+                    "one inserted CT cannot preserve opposite-polarity series continuity at both ends."
+                ),
+                details={
+                    "endpoint_a_equipment_id": terminal_targets[0].object_id,
+                    "endpoint_a_terminal_role": target_roles[0],
+                    "endpoint_b_equipment_id": terminal_targets[1].object_id,
+                    "endpoint_b_terminal_role": target_roles[1],
+                },
+            )
+
+        if required_roles[0] is not None and required_roles[1] is not None:
+            return required_roles[0], required_roles[1]
+        if required_roles[0] is not None:
+            return required_roles[0], opposite_role[required_roles[0]]
+        return opposite_role[required_roles[1]], required_roles[1]
+
     def execute(
         self,
         command: Command,
@@ -596,6 +672,22 @@ class ElectricalInsertionService:
 
         series_ct_targets = self._resolve_series_ct_targets(
             network, terminal_targets, inserting_equipment_type=equipment_type
+        )
+        terminal_mapping = self._resolve_ct_insertion_terminal_mapping(
+            terminal_mapping, terminal_targets, series_ct_targets
+        )
+        input_role, output_role = terminal_mapping
+        # The effective mapping is polarity-aware for stacked CTs. Rebuild the
+        # inserted endpoint identities before any Core child command executes.
+        input_ref = EndpointReference.terminal(
+            equipment_type=equipment_type_enum,
+            equipment_id=equipment_id,
+            terminal_role=input_role,
+        )
+        output_ref = EndpointReference.terminal(
+            equipment_type=equipment_type_enum,
+            equipment_id=equipment_id,
+            terminal_role=output_role,
         )
 
         # All endpoint-kind and stacked-instrument preflight checks above must
