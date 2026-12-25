@@ -189,7 +189,8 @@ class ControlEngine:
 
     @property
     def fbd_retained_values(self) -> Mapping[str, Any]:
-        """Return a detached view of current in-memory FBD RETAIN values."""
+        """Return a detached, contract-reconciled view of FBD RETAIN values."""
+        self._reconcile_fbd_retained_contract()
         return dict(self._fbd_retained_values)
 
     def restore_fbd_retained_values(self, values: Mapping[str, Any]) -> None:
