@@ -440,6 +440,8 @@ def create_application(
             signal_mapping_validator=lambda mapping: application._validate_control_signal_mapping(
                 mapping, control_service.configuration
             ),
+            fbd_layout_getter=lambda: getattr(application, "_control_fbd_layout", ControlFBDLayout()),
+            fbd_layout_setter=lambda layout: setattr(application, "_control_fbd_layout", layout),
         ).handlers(), "control")
         command_manager = CommandManager(context=context, handlers=handlers)
 
