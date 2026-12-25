@@ -385,9 +385,20 @@ The earlier PR #2044 ownership checkpoint is superseded by the source integratio
 | FBD canvas/workspace surface | Present in source; rendered reference/GUI acceptance not performed |
 | Function-block port discovery through Application | Integrated by #2048 |
 | Separate project-persisted layout and read projection | Integrated by #2049; legacy `FBDNode.x/y` compatibility remains |
-| Layout edit authority | OPEN — no Application-owned undoable position command; current workspace still edits Core node coordinates |
+| Layout edit authority | IMPLEMENTED — Application-owned undoable position command; FBD add/move use project layout coordinates; node/page removal reconciles layout in the same transaction. Core x/y remains legacy compatibility only. |
 | RETAIN lifecycle and expression-level variable resolution | OPEN — not claimed implemented |
 | Schema/definition migration, concurrent-editor conflict semantics, save/reopen and full engineer journeys | OPEN — acceptance deferred |
 | 57-image rendered comparison | OPEN — family/ordinal inventory is not visual acceptance |
 
 This corrected disposition supersedes any earlier same-day statement that the #2019 FBD source was absent from the continuation. The separate layout is an intermediate persistence/read-projection boundary, not completed Core/UI separation. Source fetch-back only; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+
+## SH-11 — FBD layout editing authority (2026-12-25; #2022 head 9b67b703)
+
+- Added `control.set_fbd_node_position` / `SetFBDNodePosition` to the existing immutable Application command contract. The handler validates active document, page and node identity against the authoritative Control aggregate, applies finite coordinates to the project-owned `ControlFBDLayout`, and registers the exact previous layout in the same Transaction undo journal before replacement.
+- Extended the existing `ControlCommandHandlers` composition with optional paired FBD-layout getter/setter callbacks. The canonical bootstrap binds those callbacks to Application-owned active-project state; alternate handler compositions without layout callbacks retain their existing FBD document/page/node command behavior, while position commands fail closed if layout ownership is absent.
+- FBD document replacement resets or reconciles the layout against the replacement document. FBD page/node removal removes corresponding layout positions in the same command transaction, so undo restores both the engineering object and its presentation state.
+- FBD workspace add/update now sends neutral Core coordinates (0,0) and applies the actual canvas position through `SetFBDNodePosition`. The UI no longer writes its displayed x/y values into Core FBDNode during add/update. Existing read projection continues to supply displayed coordinates from `ControlFBDLayout`.
+- The existing Control signal-mapping validator parameter supplied by canonical bootstrap was missing from `ControlCommandHandlers`; the constructor now accepts and invokes that configured validator before applying a mapping. This restores the already-composed validation boundary required by the same handler.
+
+**Remaining:** Core `FBDNode.x/y` fields and serialization remain for legacy package migration/compatibility and must only be removed after all project-package, clone, recovery and external consumers are reconciled. The UI add/update sequence uses an engineering upsert followed by a separate layout command; a failed position command leaves the node at its neutral fallback position and reports the failure. Direct canvas drag editing, RETAIN persistence, expression-level variable resolution, concurrent-editor conflict semantics, save/reopen acceptance and 57-image visual acceptance remain open. Source fetch-back only; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
