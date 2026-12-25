@@ -15959,3 +15959,34 @@ Verification boundary:
   SH-12 is not declared closed.
 ======================================================================
 
+
+
+======================================================================
+
+GridForge V2 — Recovery artifact operator-management service
+Date: 2026-12-25
+Baseline: Subhendu main c8b87575a41cebfe4f4850b2515ef5af942196ed
+Branch: work/recovery-artifact-operations-root-main-20261225
+
+Correction:
+- Added a headless RecoveryArtifactStore for catalog discovery and detached,
+  read-only inspection of v1/v2 volatile recovery evidence.
+- Preserves v1 as LEGACY_UNVERIFIED; validates v2 snapshot and envelope
+  SHA-256 checksums and keeps unreadable artifacts visible in the catalog.
+- Adds explicit non-overwriting export, confirmation-gated single-artifact
+  discard, and retention preview/action (30-day / 100-artifact defaults).
+- Retention never silently deletes malformed or unreadable evidence.
+- No artifact replay/apply path; canonical saved project package remains the
+  only automatic recovery source.
+- Added public Application package exports, source regression tests, and
+  audit/RECOVERY_ARTIFACT_OPERATOR_MANAGEMENT.md.
+
+Remaining:
+- Wire the store into the recovery-required workbench shell/dialog and expose
+  catalog, inspection, explicit export/discard confirmation and retention UI.
+- Compose the service using the Application-owned recovery directory and
+  finish filesystem/process-restart acceptance.
+
+Verification: source edits and fetch-back only. Tests not run. No imports,
+compilation, lint, CI/workflows, startup, runtime, GUI or numerical checks.
+No issue closed and no PR merged.
