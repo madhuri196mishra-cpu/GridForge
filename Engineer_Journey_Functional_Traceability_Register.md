@@ -3849,3 +3849,13 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 - Added current SLD and selected live/archive Study report generation, single-document JSON export and complete four-discipline package JSON export through the existing ControlSurfaceHost. Export uses same-directory temporary output and atomic replacement. The Application catalog remains session-scoped and retains prior activations only for explicit stale-inclusive reads.
 - Control/Protection report builders publish into the Application catalog; automatic UI refresh from every discipline execution surface and durable archive/persistence linkage remain open.
 - Static source review and exact fetch-back only. No tests, imports, compilation, lint, CI/workflows, startup, runtime, GUI or numerical checks. Engineer acceptance remains pending.
+
+
+### SLD-14/15 — CT primary orientation matrix (2026-12-25)
+
+- Source implementation: `ElectricalInsertionService._resolve_ct_insertion_terminal_mapping` resolves the inserted CT's P1/P2 roles against the exact existing CT terminal at selected wire endpoint A or B.
+- Four endpoint/terminal permutations are covered: (A,P1) → inserted P2 at A; (A,P2) → inserted P1 at A; (B,P1) → inserted P2 at B; (B,P2) → inserted P1 at B.
+- Two-CT selected leads accept only complementary endpoint roles (P1/P2 or P2/P1) and reject equal-polarity pairs before Core mutation.
+- Effective endpoint references flow through the existing Application result into the role-based SLD terminal-anchor projection. Non-CT series insertion mapping remains unchanged.
+- Authored source regressions: `tests/application/test_stacked_ct_series_insertion.py`. Detailed contract: `audit/SLD_CT_PRIMARY_ORIENTATION_MATRIX.md`.
+- Status: source implementation and matrix regression source present; not executed. End-to-end Application/SLD interaction, rendered route orientation, undo/redo, save/reopen identity and functional acceptance remain open.
