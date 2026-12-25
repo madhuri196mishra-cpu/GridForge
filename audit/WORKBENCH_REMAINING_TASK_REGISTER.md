@@ -1695,3 +1695,13 @@ Source fetch-back only; no tests, imports, compilation, lint, CI/workflows, star
 
 
 - **SH-11 SLD full-resolution classification correction (2026-12-25):** Individually reopened the 10 prior SLD candidates. Corrected the matrix: direct SLD application-screen references are 4, 6, 8, 13 and 46; 26 is a standalone electrical diagram without app shell; 24 is 3D cabinet/panel design; 38 is Protection Logic; 44 and 49 are PLC/function-block editors. Supersedes former mappings of 24/38/44/49 to SLD. See `audit/SH11_REFERENCE_SCREEN_MATRIX.md`. Remaining: detailed semantic source correspondence and eventual GUI acceptance; source-only restriction remains active.
+
+
+### 2026-12-25 — SLD-14/15 CT primary orientation matrix source implementation
+
+- Implemented polarity-aware effective terminal mapping in `ElectricalInsertionService._resolve_ct_insertion_terminal_mapping`.
+- Closed all four single-existing-CT combinations: P1/P2 at selected Simple Wire endpoint A/B. The inserted CT now presents the opposite primary terminal at the stacked connection.
+- Added two-ended CT-to-CT constraints: P1-at-A/P2-at-B and P2-at-A/P1-at-B are accepted with the corresponding reversed mapping; equal-polarity endpoint pairs are rejected before Core mutation with `INSERTION_CT_PRIMARY_ORIENTATION_CONFLICT`.
+- Effective P1/P2 endpoint identities are rebuilt before child commands and flow into the existing Application result/SLD projection path. Ordinary non-CT insertion mappings are preserved.
+- Added source regressions for the complete 4-case endpoint/polarity matrix, both valid two-CT pairings, both equal-polarity rejection cases, and non-CT mapping preservation. See `audit/SLD_CT_PRIMARY_ORIENTATION_MATRIX.md`.
+- **Disposition:** orientation mapping and source regression matrix IMPLEMENTED; Application/SLD interaction, route rendering, undo/redo, persistence round-trip and functional acceptance remain UNVERIFIED. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
