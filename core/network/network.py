@@ -23,7 +23,7 @@ from .topology_endpoint_reference import (
     TopologyEndpointReferenceKind,
 )
 
-from .phase_domain_conductor_network import PhaseDomainConductorNode, PhaseDomainConnection, build_phase_domain_conductor_network, build_phase_domain_conductor_network_from_sld
+from .phase_domain_conductor_network import PhaseDomainNodeKind, PhaseDomainConductorNode, PhaseDomainConnection, build_phase_domain_conductor_network, build_phase_domain_conductor_network_from_sld
 
 
 class Network:
@@ -544,6 +544,109 @@ class Network:
         node = self._phase_domain_nodes.pop(node_id)
         self._invalidate_topology()
         return node
+
+    def replace_phase_domain_earth_domain(
+        self,
+        *,
+        node: PhaseDomainConductorNode | None,
+        connections: Iterable[PhaseDomainConnection],
+        expected_node: PhaseDomainConductorNode | None,
+        expected_connections: Iterable[PhaseDomainConnection],
+    ) -> tuple[PhaseDomainConductorNode | None, tuple[PhaseDomainConnection, ...]]:
+        """Atomically replace one project-scoped local-earth node and its exact dependent edges.
+
+        The caller supplies the complete prior dependent-edge snapshot. No
+        connection is cascaded or inferred. The full candidate graph is
+        validated before either authoritative registry is changed.
+        """
+        from .phase_domain_conductor_network import PhaseDomainConductorNetwork
+
+        for value, name in ((node, "node"), (expected_node, "expected_node")):
+            if value is not None:
+                if not isinstance(value, PhaseDomainConductorNode):
+                    raise TypeError(f"{name} must be a PhaseDomainConductorNode or None.")
+                if value.kind is not PhaseDomainNodeKind.EARTH_NODE:
+                    raise ValueError(f"{name} must identify a local EARTH_NODE.")
+        if node is None and expected_node is None:
+            raise ValueError("An earth-domain replacement must create, update, or remove a local EARTH_NODE.")
+        if node is not None and expected_node is not None and node.node_id != expected_node.node_id:
+            raise ValueError("An earth-domain update must preserve its stable node_id.")
+
+        replacement_edges = tuple(connections)
+        expected_edges = tuple(expected_connections)
+        if any(not isinstance(item, PhaseDomainConnection) for item in replacement_edges):
+            raise TypeError("connections must contain only PhaseDomainConnection records.")
+        if any(not isinstance(item, PhaseDomainConnection) for item in expected_edges):
+            raise TypeError("expected_connections must contain only PhaseDomainConnection records.")
+        replacement_edges = tuple(sorted(replacement_edges, key=lambda item: item.connection_id))
+        expected_edges = tuple(sorted(expected_edges, key=lambda item: item.connection_id))
+        if len({item.connection_id for item in replacement_edges}) != len(replacement_edges):
+            raise ValueError("Replacement earth-domain connections contain duplicate identities.")
+        if len({item.connection_id for item in expected_edges}) != len(expected_edges):
+            raise ValueError("Expected earth-domain connections contain duplicate identities.")
+
+        earth_node_id = node.node_id if node is not None else expected_node.node_id
+        if expected_node is None:
+            if expected_edges:
+                raise ValueError("Creating a local earth domain cannot declare prior dependent connections.")
+            if earth_node_id in self._phase_domain_nodes:
+                raise ValueError("Local earth node already exists; refresh the edit snapshot.")
+            current_node = None
+            current_edges: tuple[PhaseDomainConnection, ...] = ()
+        else:
+            current_node = self._phase_domain_nodes.get(earth_node_id)
+            if current_node != expected_node:
+                raise ValueError("Local earth node changed since the aggregate edit snapshot was captured.")
+            current_edges = tuple(sorted(
+                (edge for edge in self._phase_domain_connections.values()
+                 if earth_node_id in {edge.from_node_id, edge.to_node_id}),
+                key=lambda item: item.connection_id,
+            ))
+            if current_edges != expected_edges:
+                raise ValueError("The supplied dependent-connection snapshot is incomplete or stale.")
+
+        if node is None:
+            if replacement_edges:
+                raise ValueError("Removing a local earth domain cannot leave replacement connections.")
+        else:
+            if not replacement_edges:
+                raise ValueError("A local earth domain must be created or retained with at least one explicit connection.")
+            if any(earth_node_id not in {edge.from_node_id, edge.to_node_id} for edge in replacement_edges):
+                raise ValueError("Every replacement connection must explicitly reference the local earth node.")
+
+        retained_nodes = tuple(
+            item for item in self.phase_domain_nodes if item.node_id != earth_node_id
+        )
+        candidate_nodes = tuple(sorted(
+            (*retained_nodes, *((node,) if node is not None else ())),
+            key=lambda item: item.node_id,
+        ))
+        replaced_ids = {edge.connection_id for edge in current_edges}
+        retained_edges = tuple(
+            item for item in self.phase_domain_connections
+            if item.connection_id not in replaced_ids
+        )
+        retained_ids = {item.connection_id for item in retained_edges}
+        if retained_ids.intersection(item.connection_id for item in replacement_edges):
+            raise ValueError("A replacement connection identity is already owned by another graph relationship.")
+        candidate_edges = tuple(sorted(
+            (*retained_edges, *replacement_edges),
+            key=lambda item: item.connection_id,
+        ))
+        PhaseDomainConductorNetwork(
+            project_id="NETWORK_VALIDATION",
+            activation_generation=1,
+            topology_revision=self.topology_revision,
+            nodes=candidate_nodes,
+            connections=candidate_edges,
+        )
+
+        # Commit only after the complete candidate graph has passed Core
+        # validation. Both authoritative collections are prepared first.
+        self._phase_domain_nodes = {item.node_id: item for item in candidate_nodes}
+        self._phase_domain_connections = {item.connection_id: item for item in candidate_edges}
+        self._invalidate_topology()
+        return current_node, current_edges
 
     def add_phase_domain_connection(self, connection: PhaseDomainConnection) -> None:
         if not isinstance(connection, PhaseDomainConnection):
