@@ -69,6 +69,9 @@ class ControlEngine:
         self._interlocks: dict[str, ControlInterlock] = {}
         self._configuration = None
         self._activation_generation = 0
+        self._fbd_retained_values: dict[str, Any] = {}
+        self._fbd_retained_document_id: str | None = None
+        self._fbd_retained_contracts: dict[str, tuple[str, str, str | None]] = {}
         if configuration is not None:
             self.configure(configuration)
 
@@ -120,6 +123,8 @@ class ControlEngine:
         self._bindings = tuple(bindings)
         self._interlocks = interlocks
         self._configuration = configuration
+        self._fbd_retained_values = {}
+        self._fbd_retained_document_id, self._fbd_retained_contracts = self._fbd_retained_contract(configuration)
         if activation_generation is not None:
             self._activation_generation = int(activation_generation)
 
@@ -130,6 +135,9 @@ class ControlEngine:
         self._interlocks = {}
         self._configuration = None
         self._activation_generation = 0
+        self._fbd_retained_values = {}
+        self._fbd_retained_document_id = None
+        self._fbd_retained_contracts = {}
 
     @property
     def logic_engine(self) -> LogicEngine | None:
@@ -138,6 +146,81 @@ class ControlEngine:
     @property
     def bindings(self) -> tuple[ControlActionBinding, ...]:
         return self._bindings
+
+    @staticmethod
+    def _fbd_retained_contract(
+        configuration: ControlConfiguration,
+    ) -> tuple[str | None, dict[str, tuple[str, str, str | None]]]:
+        document = configuration.fbd_document
+        if document is None:
+            return None, {}
+        bound_ids = {
+            variable_id
+            for page in document.pages for node in page.nodes
+            for variable_id in (*node.input_bindings.values(), *node.output_bindings.values())
+        }
+        contracts = {
+            variable.variable_id: (
+                variable.data_type, variable.scope, variable.scope_owner_id
+            )
+            for variable in document.variables
+            if variable.retain and not variable.constant and variable.variable_id in bound_ids
+        }
+        return document.document_id, contracts
+
+    def _reconcile_fbd_retained_contract(self) -> None:
+        configuration = self._configuration
+        if configuration is None:
+            self._fbd_retained_values = {}
+            self._fbd_retained_document_id = None
+            self._fbd_retained_contracts = {}
+            return
+        document_id, contracts = self._fbd_retained_contract(configuration)
+        if document_id != self._fbd_retained_document_id:
+            self._fbd_retained_values = {}
+        else:
+            self._fbd_retained_values = {
+                variable_id: value
+                for variable_id, value in self._fbd_retained_values.items()
+                if self._fbd_retained_contracts.get(variable_id) == contracts.get(variable_id)
+            }
+        self._fbd_retained_document_id = document_id
+        self._fbd_retained_contracts = contracts
+
+    @property
+    def fbd_retained_values(self) -> Mapping[str, Any]:
+        """Return a detached, contract-reconciled view of FBD RETAIN values."""
+        self._reconcile_fbd_retained_contract()
+        return dict(self._fbd_retained_values)
+
+    def restore_fbd_retained_values(self, values: Mapping[str, Any]) -> None:
+        """Restore validated retained values into the active FBD runtime.
+
+        Project/package identity and durable snapshot provenance are owned by
+        Application persistence; this Core boundary validates only the active
+        FBD variable contract.
+        """
+        if not isinstance(values, Mapping):
+            raise TypeError("FBD retained values must be a mapping.")
+        self._reconcile_fbd_retained_contract()
+        configuration = self._configuration
+        document = configuration.fbd_document if configuration is not None else None
+        if document is None and values:
+            raise ValueError("FBD retained values cannot be restored without an active FBD document.")
+        variables = {
+            item.variable_id: item
+            for item in document.variables
+        } if document is not None else {}
+        restored: dict[str, Any] = {}
+        for raw_id, raw_value in values.items():
+            variable_id = str(raw_id).strip()
+            if variable_id not in self._fbd_retained_contracts:
+                raise ValueError(f"FBD retained value references a non-RETAIN or unbound variable: {variable_id!r}.")
+            variable = variables[variable_id]
+            restored[variable_id] = variable.validate_value(
+                raw_value, field_name=f"restored RETAIN value for {variable.name}"
+            )
+        self._fbd_retained_values = restored
 
     def bind_interlock(self, interlock: ControlInterlock) -> None:
         """Register a named headless interlock gate."""
@@ -197,7 +280,11 @@ class ControlEngine:
         supplied_fbd_variables = supplied_inputs.pop(FBD_EXTERNAL_VARIABLE_INPUTS_KEY, {})
         if not isinstance(supplied_fbd_variables, Mapping):
             raise TypeError("FBD variable inputs must be a mapping of variable_id to value.")
-        fbd_inputs = self._configuration.fbd_external_inputs(supplied_fbd_variables)
+        self._reconcile_fbd_retained_contract()
+        fbd_inputs, effective_fbd_values = self._configuration.fbd_external_inputs_with_values(
+            supplied_fbd_variables,
+            retained_values=self._fbd_retained_values,
+        )
         for component_id, values in fbd_inputs.items():
             target = supplied_inputs.setdefault(component_id, {})
             conflicts = set(target) & set(values)
@@ -211,7 +298,25 @@ class ControlEngine:
             time=context.simulation_time, external_inputs=supplied_inputs
         )
         result_metadata = dict(context.metadata)
-        result_metadata["fbd_variable_outputs"] = self._configuration.fbd_variable_outputs(logic_result)
+        fbd_outputs = self._configuration.fbd_variable_outputs(logic_result)
+        retained_variables = {
+            item.variable_id: item
+            for item in (self._configuration.fbd_document.variables if self._configuration.fbd_document is not None else ())
+            if item.retain and not item.constant
+        }
+        next_retained_values = {
+            variable_id: value
+            for variable_id, value in self._fbd_retained_values.items()
+            if variable_id in retained_variables
+        }
+        for variable_id, value in effective_fbd_values.items():
+            if variable_id in retained_variables:
+                next_retained_values[variable_id] = value
+        for variable_id, value in fbd_outputs.items():
+            if variable_id in retained_variables:
+                next_retained_values[variable_id] = value
+        self._fbd_retained_values = next_retained_values
+        result_metadata["fbd_variable_outputs"] = fbd_outputs
         result_metadata["fbd_runtime_diagnostics"] = self._configuration.fbd_runtime_diagnostics
         candidates: list[ControlDecision] = []
         blocked: list[ControlDecision] = []
