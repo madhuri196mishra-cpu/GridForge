@@ -40,6 +40,7 @@ from core.persistence import ProjectPersistenceService, StudyResultArchive
 from core.persistence.project_package import normalize_package_path
 from core.protection.project_configuration import ProtectionProjectConfiguration
 from core.control.configuration import ControlConfiguration
+from core.application.control_fbd_layout import ControlFBDLayout
 from core.application.control_signal_mapping import ControlSignalMapping
 from core.protection.runtime import ProtectionRuntime
 from core.solver.dynamics import DAESolver, EventManager, Integrator, MultiMachineSystem, TransientStabilitySolver
@@ -926,6 +927,9 @@ def create_application(
         instrumentation_wiring_service=instrumentation_wiring_service,
         temperature_instrument_service=temperature_instrument_service,
     )
+    application._control_fbd_layout = ControlFBDLayout.from_legacy_control_data(
+        control_service.configuration.to_dict()
+    )
     # Retain exact composition-owned callbacks so shutdown can unbind them
     # without disturbing replacement owners on shared service instances.
     application._measurement_wiring_inventory_provider = measurement_wiring_inventory_provider
@@ -1265,6 +1269,7 @@ def create_application(
         previous_lifecycle_network = application.project_lifecycle.network
         previous_dynamic_models = dynamic_models.snapshot()
         previous_control_configuration = control_service.configuration
+        previous_control_fbd_layout = getattr(application, "_control_fbd_layout", ControlFBDLayout())
         previous_control_signal_mapping = application.control_signal_mapping
         previous_control_signal_mapping_project_id = application._control_signal_mapping_project_id
         # Mapping installation rebuilds ControlCycleService. Preserve the exact
@@ -1325,8 +1330,11 @@ def create_application(
             application.restore_engineering_report_catalog(previous_engineering_report_catalog)
             dynamic_models.replace(previous_dynamic_models)
             restore_control_runtime()
+            application._control_fbd_layout = previous_control_fbd_layout
 
         try:
+            if context is None:
+                application._control_fbd_layout = ControlFBDLayout()
             # CT transient model configurations are project-owned authored data.
             # Replace them atomically inside the same lifecycle compensation scope.
             candidate_ct_models = (
@@ -1439,6 +1447,14 @@ def create_application(
                     activation_generation=generation,
                 )
                 control_service.activate(control_configuration)
+                raw_fbd_layout = getattr(loaded, "control_fbd_layout", None) if loaded is not None else None
+                candidate_fbd_layout = (
+                    ControlFBDLayout.from_dict(raw_fbd_layout)
+                    if raw_fbd_layout is not None
+                    else ControlFBDLayout.from_legacy_control_data(control_configuration.to_dict())
+                )
+                candidate_fbd_layout.validate_for_control_data(control_configuration.to_dict())
+                application._control_fbd_layout = candidate_fbd_layout
                 application.configure_control_signal_mapping(
                     loaded.control_signal_mapping if loaded is not None else None,
                     project_id=context.project_id,
@@ -1705,9 +1721,9 @@ def create_application(
         control_snapshot=None,
         protection_runtime_snapshot=None,
     ):
-        if not isinstance(control_snapshot, tuple) or len(control_snapshot) != 5:
-            raise RuntimeError("Project save requires a captured Control configuration and mapping snapshot.")
-        snapshot_project_id, snapshot_generation, control_configuration, control_signal_mapping, mapping_owner = control_snapshot
+        if not isinstance(control_snapshot, tuple) or len(control_snapshot) != 6:
+            raise RuntimeError("Project save requires captured Control configuration, mapping and FBD layout snapshots.")
+        snapshot_project_id, snapshot_generation, control_configuration, control_signal_mapping, mapping_owner, control_fbd_layout = control_snapshot
         if snapshot_project_id != context.project_id:
             raise RuntimeError("Captured Control snapshot belongs to a different project.")
         if control_configuration.project_id != context.project_id:
@@ -1728,6 +1744,7 @@ def create_application(
             measurement_definitions=measurement_channel_service.serialize_definitions(),
             control_configuration=control_configuration,
             control_signal_mapping=control_signal_mapping,
+            control_fbd_layout=control_fbd_layout,
             draft_network_collection=application.draft_network_collection,
             presentation_collection=presentation_collection,
             study_cases=application.study_cases,
@@ -2115,12 +2132,18 @@ def create_application(
             ControlSignalMapping.from_dict(mapping.to_dict())
             if mapping is not None else None
         )
+        fbd_layout = getattr(application, "_control_fbd_layout", ControlFBDLayout())
+        if not isinstance(fbd_layout, ControlFBDLayout):
+            raise RuntimeError("Active Control FBD layout is not a validated Application value.")
+        fbd_layout.validate_for_control_data(configuration.to_dict())
+        detached_fbd_layout = fbd_layout.to_dict()
         return (
             project_id,
             generation,
             detached_configuration,
             detached_mapping,
             mapping_owner,
+            detached_fbd_layout,
         )
 
     lifecycle.configure_protection_snapshot_provider(protection_snapshot_for_project)
