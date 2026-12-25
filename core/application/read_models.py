@@ -1274,6 +1274,31 @@ class MeasurementChannelConfigurationReadModel:
 
 
 @dataclass(frozen=True, slots=True)
+class MeasurementChannelBindingCommissioningReadModel:
+    """Binding-specific Application projection of authoritative Core commissioning validation."""
+
+    channel_id: str
+    binding_id: str
+    status: str
+    diagnostics: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for field_name in ("channel_id", "binding_id"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"MeasurementChannelBindingCommissioningReadModel.{field_name} must be non-empty.")
+            object.__setattr__(self, field_name, value.strip())
+        status = str(self.status).strip().upper()
+        if status not in {"QUALIFIED", "INVALID", "LEGACY-UNQUALIFIED", "NOT COMMISSIONED", "NOT_REQUIRED"}:
+            raise ValueError("MeasurementChannelBindingCommissioningReadModel.status is unsupported.")
+        object.__setattr__(self, "status", status)
+        diagnostics = tuple(str(item).strip() for item in self.diagnostics)
+        if any(not item for item in diagnostics):
+            raise ValueError("diagnostics must contain non-empty strings.")
+        object.__setattr__(self, "diagnostics", diagnostics)
+
+
+@dataclass(frozen=True, slots=True)
 class MeasurementChannelReadModel:
     """Detached Application snapshot of one live MeasurementChannel sample."""
 
