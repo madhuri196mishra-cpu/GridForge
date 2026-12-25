@@ -22,6 +22,7 @@ from uuid import uuid4
 from core.analysis.dynamic_model_association import DynamicMachineModelAssociation
 from core.application.project import ProjectContext
 from core.application.configuration_review import ConfigurationReviewRecord
+from core.application.control_fbd_layout import ControlFBDLayout
 from core.application.ct_commissioning import CTCommissioningEvidence
 from core.application.report_document import EngineeringReportDocument
 from core.application.revision import ProjectRevision
@@ -81,6 +82,7 @@ class LoadedProject:
     protection_configuration: ProtectionProjectConfiguration | None = None
     measurement_definitions: tuple[Mapping[str, Any], ...] = ()
     control_configuration: ControlConfiguration | None = None
+    control_fbd_layout: Mapping[str, Any] | None = None
     draft_network: DraftNetwork | None = None
     draft_network_collection: DraftNetworkCollection | None = None
     protection_presentation: Mapping[str, Any] | None = None
@@ -197,6 +199,16 @@ class ProjectPersistenceService:
             raise ProjectPersistenceError(f"Invalid persisted DraftNetworkCollection: {exc}") from exc
 
         control_data = project.get("control")
+        try:
+            raw_fbd_layout = project.get("control_fbd_layout")
+            control_fbd_layout = (
+                ControlFBDLayout.from_dict(raw_fbd_layout)
+                if raw_fbd_layout is not None
+                else ControlFBDLayout.from_legacy_control_data(control_data)
+            )
+            control_fbd_layout.validate_for_control_data(control_data)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid persisted Control FBD layout: {exc}") from exc
         try:
             control_configuration = (
                 ControlConfiguration.from_dict(control_data)
@@ -329,6 +341,7 @@ class ProjectPersistenceService:
             protection_configuration=protection_configuration,
             measurement_definitions=tuple(dict(item) for item in measurement_definitions),
             control_configuration=control_configuration,
+            control_fbd_layout=control_fbd_layout.to_dict(),
             control_signal_mapping=control_signal_mapping,
             draft_network=draft_network,
             draft_network_collection=draft_network_collection,
@@ -512,7 +525,8 @@ class ProjectPersistenceService:
              ct_transient_models: Sequence[CTTransientModel] = (),
              ct_commissioning_evidence: Sequence[CTCommissioningEvidence] = (),
              protection_runtime_state: Sequence[Mapping[str, Any]] = (),
-             engineering_report_documents: Sequence[EngineeringReportDocument] = ()) -> None:
+             engineering_report_documents: Sequence[EngineeringReportDocument] = (),
+             control_fbd_layout: Mapping[str, Any] | None = None) -> None:
         if path is None:
             path = presentation
             presentation = None
@@ -623,6 +637,19 @@ class ProjectPersistenceService:
             if control_configuration.project_id != context.project_id:
                 raise ProjectPersistenceError("Control configuration project_id does not match the project.")
             control_configuration.validate()
+        try:
+            canonical_fbd_layout = (
+                ControlFBDLayout.from_dict(control_fbd_layout)
+                if control_fbd_layout is not None
+                else ControlFBDLayout.from_legacy_control_data(
+                    control_configuration.to_dict() if control_configuration is not None else None
+                )
+            )
+            canonical_fbd_layout.validate_for_control_data(
+                control_configuration.to_dict() if control_configuration is not None else None
+            )
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid Control FBD layout for persistence: {exc}") from exc
         if control_signal_mapping is not None and not isinstance(control_signal_mapping, ControlSignalMapping):
             raise TypeError("control_signal_mapping must be ControlSignalMapping or None.")
         if instrumentation_wiring is not None and not isinstance(instrumentation_wiring, InstrumentationWiringInventory):
@@ -745,6 +772,7 @@ class ProjectPersistenceService:
             project["protection_presentation"] = dict(protection_presentation)
         if control_configuration is not None:
             project["control"] = control_configuration.to_dict()
+        project["control_fbd_layout"] = canonical_fbd_layout.to_dict()
         if control_signal_mapping is not None:
             project["control_signal_mapping"] = control_signal_mapping.to_dict()
         project["draft_networks"] = canonical_draft_collection.to_dict()
@@ -1442,7 +1470,7 @@ class ProjectPersistenceService:
             "measurement", "control", "control_signal_mapping", "protection", "protection_presentation",
             "draft_network", "draft_networks", "study_cases", "instrumentation_wiring", "temperature_instruments",
             "configuration_reviews", "acquisition_profiles", "ct_transient_models",
-            "ct_commissioning_evidence", "protection_runtime_state",
+            "ct_commissioning_evidence", "protection_runtime_state", "control_fbd_layout",
         }
         unknown = sorted(set(project) - allowed)
         if unknown:
