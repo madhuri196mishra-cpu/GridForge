@@ -89,6 +89,7 @@ from .history import (
     UndoJournal,
 )
 from .results import ApplicationResult
+from .recovery import recovery_payload_sha256
 from .transaction import Transaction
 
 
@@ -291,13 +292,15 @@ class CommandManager:
     def _capture_recovery_record(self, error: BaseException) -> None:
         """Capture draft state and atomically persist a recovery artifact if configured."""
         record: dict[str, Any] = {
-            "schema": "gridforge.recovery-snapshot.v1",
+            "schema": "gridforge.recovery-snapshot.v2",
             "captured_at": datetime.now(timezone.utc).isoformat(),
             "integrity_state": "DEGRADED",
             "failure_type": type(error).__name__,
             "failure_message": str(error),
             "snapshot": None,
+            "snapshot_sha256": None,
             "artifact_path": None,
+            "artifact_sha256": None,
             "capture_error": None,
         }
         try:
@@ -307,6 +310,7 @@ class CommandManager:
                     raise TypeError("Recovery snapshot provider must return a mapping.")
                 record["snapshot"] = dict(snapshot)
                 json.dumps(record["snapshot"], ensure_ascii=False, allow_nan=False)
+                record["snapshot_sha256"] = recovery_payload_sha256(record["snapshot"])
             else:
                 record["capture_error"] = "No recovery snapshot provider is configured."
         except BaseException as capture_exc:
@@ -321,6 +325,9 @@ class CommandManager:
                     "recovery-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + ".json"
                 )
                 record["artifact_path"] = str(artifact)
+                unsigned_record = dict(record)
+                unsigned_record.pop("artifact_sha256", None)
+                record["artifact_sha256"] = recovery_payload_sha256(unsigned_record)
                 with tempfile.NamedTemporaryFile(
                     mode="w", encoding="utf-8", newline="\n", dir=self._recovery_directory,
                     prefix=".gridforge-recovery-", suffix=".tmp", delete=False,
