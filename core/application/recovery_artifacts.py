@@ -243,11 +243,6 @@ class RecoveryArtifactStore:
         if not parent.is_dir():
             raise FileNotFoundError(f"Recovery artifact export directory does not exist: {parent}")
         data = managed.read_bytes()
-        # Re-parse the exact bytes being exported so a concurrent replacement
-        # cannot turn a previously inspected path into unvalidated output.
-        payload = json.loads(data.decode("utf-8"))
-        if not isinstance(payload, dict) or payload.get("schema") not in _SUPPORTED_SCHEMAS:
-            raise ValueError("Recovery artifact changed during export.")
         temporary_path: str | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -257,6 +252,9 @@ class RecoveryArtifactStore:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
+            # Verify the exact staged bytes, not merely the source path inspected
+            # above; this also rechecks v2 checksums after a concurrent source edit.
+            inspect_recovery_artifact(temporary_path)
             # link() is exclusive: a destination created concurrently is never replaced.
             os.link(temporary_path, target)
             os.unlink(temporary_path)
