@@ -443,6 +443,63 @@ def create_application(
             ),
         ).handlers(), "control")
 
+        def wrap_fbd_layout_reconciliation(command_type: str, reconcile: Callable[[ControlFBDLayout], ControlFBDLayout]) -> None:
+            original_handler = handlers.get(command_type)
+            if original_handler is None:
+                raise RuntimeError(f"Missing canonical Control handler {command_type!r}.")
+
+            def execute_with_layout_reconciliation(command: Any, handler_context: Any, transaction: Any) -> Any:
+                result = original_handler(command, handler_context, transaction)
+                if not getattr(result, "success", False):
+                    return result
+                previous_layout = getattr(application, "_control_fbd_layout", ControlFBDLayout())
+                updated_layout = reconcile(previous_layout)
+                if updated_layout != previous_layout:
+                    transaction.record_undo(
+                        lambda: setattr(application, "_control_fbd_layout", previous_layout)
+                    )
+                    application._control_fbd_layout = updated_layout
+                return result
+
+            handlers[command_type] = execute_with_layout_reconciliation
+
+        wrap_fbd_layout_reconciliation(
+            "control.remove_fbd_node",
+            lambda layout: layout.without_node(
+                str(command_payload["page_id"]), str(command_payload["node_id"])
+            ) if False else layout,
+        )
+        def reconcile_removed_fbd_node(command: Any, layout: ControlFBDLayout) -> ControlFBDLayout:
+            return layout.without_node(
+                str(command.payload.get("page_id", "")),
+                str(command.payload.get("node_id", "")),
+            )
+
+        def reconcile_removed_fbd_page(command: Any, layout: ControlFBDLayout) -> ControlFBDLayout:
+            return layout.without_page(str(command.payload.get("page_id", "")))
+
+        def wrap_fbd_handler(command_type: str, reconcile: Callable[[Any, ControlFBDLayout], ControlFBDLayout]) -> None:
+            original_handler = handlers.get(command_type)
+            if original_handler is None:
+                raise RuntimeError(f"Missing canonical Control handler {command_type!r}.")
+
+            def execute_with_layout_reconciliation(command: Any, handler_context: Any, transaction: Any) -> Any:
+                result = original_handler(command, handler_context, transaction)
+                if not getattr(result, "success", False):
+                    return result
+                previous_layout = getattr(application, "_control_fbd_layout", ControlFBDLayout())
+                updated_layout = reconcile(command, previous_layout)
+                if updated_layout != previous_layout:
+                    transaction.record_undo(
+                        lambda: setattr(application, "_control_fbd_layout", previous_layout)
+                    )
+                    application._control_fbd_layout = updated_layout
+                return result
+
+            handlers[command_type] = execute_with_layout_reconciliation
+
+        wrap_fbd_handler("control.remove_fbd_node", reconcile_removed_fbd_node)
+        wrap_fbd_handler("control.remove_fbd_page", reconcile_removed_fbd_page)
         def set_control_fbd_node_position(command: Any, _context: Any, transaction: Any) -> Any:
             payload = command.payload
             configuration = control_service.configuration
