@@ -4,8 +4,10 @@ import json
 
 import pytest
 
+from core.application.bootstrap import create_application
 from core.application.command_manager import CommandManager
 from core.application.recovery import inspect_recovery_artifact
+from core.network.network import Network
 
 
 def _manager_with_artifact(tmp_path):
@@ -94,3 +96,33 @@ def test_recovery_artifact_inspection_never_replays_draft_state(tmp_path) -> Non
     assert inspected.project_id == "project-recovery-contract"
     assert manager.integrity_state == "DEGRADED"
     assert manager.recovery_record["snapshot"]["project_id"] == "project-recovery-contract"
+
+def test_application_draft_recovery_snapshot_retains_project_and_document_scope() -> None:
+    application = create_application(Network())
+    try:
+        application.new_project("Recovery Scope", project_id="project-recovery-scope")
+        snapshot = application._recovery_snapshot()
+
+        assert snapshot["schema"] == "gridforge.application-draft-recovery.v1"
+        assert snapshot["project_id"] == "project-recovery-scope"
+        assert snapshot["activation_generation"] == application.project_lifecycle.activation_generation
+        assert snapshot["active_document_id"] is None
+        assert snapshot["draft_network"] is None
+    finally:
+        application.shutdown(wait=False)
+
+
+def test_recovery_artifact_inspection_rejects_envelope_tampering(tmp_path) -> None:
+    manager = _manager_with_artifact(tmp_path)
+    record = manager.recovery_record
+    assert record is not None
+    artifact_path = record["artifact_path"]
+
+    with open(artifact_path, encoding="utf-8") as stream:
+        payload = json.load(stream)
+    payload["failure_message"] = "rewritten diagnostic"
+    with open(artifact_path, "w", encoding="utf-8") as stream:
+        json.dump(payload, stream)
+
+    with pytest.raises(ValueError, match="envelope SHA-256"):
+        inspect_recovery_artifact(artifact_path)
