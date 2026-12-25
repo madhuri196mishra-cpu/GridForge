@@ -269,3 +269,44 @@ Reopened the relevant originals individually at full resolution. The earlier map
 The current GridForge Reports source is `ReportsWorkspaceView` in `ui/workspace/engineering_workspace_tabs.py`; its report catalogue, document selection and export action are source-confirmed. The report document builder `core/application/report_document.py` includes a Study-result report wrapper that retains source revision and execution identity and wraps an existing lossless Study export without rerunning/recalculating it. The IEC 909 reference's exact page layout, table pagination and printable export parity are not established by these source facts. No visual equivalence is claimed.
 
 **SH-11 remains PARTIAL:** reference ownership and source mapping corrected; individual UI control parity and authorized GUI acceptance remain open.
+
+
+## SH-11 SRC-22 selective reconciliation on canonical-main continuation — 2026-12-25
+
+- Continuation branch is based exactly on canonical Subhendu main commit `e0c8456168ec28600606a7d069251be73bd42b10`; no old #1696 branch history was merged.
+- Reconciled the binding-specific commissioning qualification contract into the canonical Application source without replacing the newer canonical file: added immutable `MeasurementChannelBindingCommissioningReadModel`, `Application.read_measurement_channel_binding_commissioning(channel_id, binding_id)`, and an optional exact `binding_id` filter in the existing Application-owned qualification provider. The pre-existing channel aggregate path is unchanged when no binding filter is supplied.
+- The exact-binding read resolves the active project's authoritative Core MeasurementChannel through the existing Application MeasurementChannelService, executes under the Application lock, checks channel identity and active project lifecycle, and delegates validation to the existing Core commissioning contract. No UI validator, synthetic channel, duplicate Core authority, or persistence mutation was added.
+- Static fetch-back confirms the read-model type and Application read API are present on this branch. No tests, imports, compilation, lint, CI/workflows, startup/runtime, GUI or numerical checks were run.
+- PR #2018 remains open and Draft on its old #1696 base; it was not modified or closed. This continuation is not yet submitted as a replacement PR.
+- Remaining reconciliation: Core commissioning-history integrity hardening; Protection Inspector evidence rendering and function-to-binding navigation; SH-11 matrix and Modification Register history preservation; full source fetch-back.
+
+
+## SH-11 SRC-23 — commissioning-history integrity reconciliation
+
+- Canonical-main `ProtectionMeasurementBinding` now recursively freezes nested metadata and commissioning-history snapshots, validates that persisted history is a list/tuple of mappings, and recursively thaws detached persistence values.
+- Recommissioning retains previous snapshots oldest-first without aliasing caller-owned nested containers. Existing schema-v1 values remain unchanged; no unit basis is inferred.
+- `ProtectionConfigurationService.commission_measurement_binding` now restores the exact previous immutable binding if transaction undo-journal registration fails after aggregate replacement. This prevents a new commissioning snapshot from remaining without its rollback inverse.
+- Changes were applied selectively to canonical-main file contents; newer canonical behavior was retained. Static source fetch-back only; no execution or test validation.
+
+
+## SH-11 SRC-22/SRC-23 — Protection Inspector and function navigation
+
+- Existing Measurement Bindings Inspector now presents a read-only commissioning timeline for each selected binding: historical snapshots oldest-first, current persisted record, schema/integrity classification, binding identity checks, duplicate identity/revision diagnostics, lineage variation and exact persisted-field revision deltas.
+- Timeline entries are scoped to the selected binding identity. Mismatched snapshots remain visible as retained source evidence but are excluded from that binding's revision comparison. No unit conversion, qualification inference, or mutation occurs in the timeline.
+- Current schema-v2 structural acceptance is distinguished from binding-specific live qualification, which is read through the Application-owned exact-binding qualification API and authoritative Core MeasurementChannel. Schema-v1 remains LEGACY-UNQUALIFIED.
+- Existing Protection function Inspector now offers navigation to the Measurement Bindings tab. The route selects the existing Protection element identity and an existing persisted binding; it does not create duplicate function/binding state or a second workspace.
+- CT-backed current-channel and PT/CVT-backed voltage-channel eligibility is recognized when listing functions with physical instrument-backed RelayInputs.
+- Visual/rendered acceptance remains pending; source-level reconciliation only. No GUI, runtime, tests, imports, compilation, lint or CI were run.
+
+## SH-11 Protection overlap reconciliation — SRC-01 through SRC-06 (2026-12-25)
+
+Selectively reconciled the unique presentation improvements from Draft PRs #2012–#2017 onto the canonical-main continuation:
+
+- **SRC-01 — Function settings access:** scroll viewport around the existing dynamically generated settings form. Relay navigation, physical-wiring navigation, function-to-binding navigation, Apply/Discard and status remain fixed and visible.
+- **SRC-02 — TCC/coordination analysis:** independent, non-collapsible vertical splitters for each plot and evidence table. Existing TCC/Study read models, curve samples, CTI/timing evidence and refresh paths remain unchanged.
+- **SRC-03 — Binding editor access:** one accessible scroll viewport contains the explicit CT/PT/CVT binding form, inventory, commissioning evidence and commissioning controls; project and command status remain outside and visible.
+- **SRC-04 — Commissioning provenance:** inventory rows and tooltips expose schema-v1 LEGACY-UNQUALIFIED without inferred unit basis, and schema-v2 stored ratings/units, polarity, phase, revision and record identity. The detailed selected-binding timeline remains the authoritative read-only evidence view.
+- **SRC-05 — RelayInput identity diagnostics:** reports missing configured channels, unresolved/non-physical instrument sources and CT/current or PT/CVT/voltage incompatibility; selected input shows exact channel, source instrument, signal, unit and phase identity. It does not silently substitute another channel or physical instrument.
+- **SRC-06 — Function navigation context:** function navigator shows configured input-channel and typed-setting summaries, enabled/blocked state and accessible tooltip text; Relay overview selection restores canonical relay identity. Existing function-to-binding navigation is preserved.
+
+These are UI presentation/read-only improvements only. No Core/Application authority was duplicated, no measurement basis or qualification was inferred, and no CT/PT/CVT engineering-unit policy was changed. SH-11 remains PARTIAL pending rendered reference comparison and authorized GUI acceptance. Static source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks.
