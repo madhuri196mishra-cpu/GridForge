@@ -88,7 +88,7 @@ from .project import ProjectContext, ProjectSnapshot
 from .project_lifecycle import ProjectLifecycleService
 from .project_transition import ProjectTransitionDecision, ProjectTransitionRequired
 from .recovery import ApplicationRecoveryStatus
-from .read_models import (ConfigurationReviewReadModel, ElementReadModel, MeasurementChannelReadModel, MeasurementChannelConfigurationReadModel, NetworkReadModel, PhaseDomainEndpointCatalog, ProtectionReadModel, RelayReadModel, SimpleWireReadModel, InstrumentationWiringReadModel, SignalEndpointResolutionReadModel, PhysicalRelayConfigurationReadModel, ProtectionSettingValueReadModel, ProtectionFunctionConfigurationReadModel, ProtectionMeasurementBindingReadModel, ProtectionTCCCurveReadModel)
+from .read_models import (ConfigurationReviewReadModel, ElementReadModel, MeasurementChannelReadModel, MeasurementChannelBindingCommissioningReadModel, MeasurementChannelConfigurationReadModel, NetworkReadModel, PhaseDomainEndpointCatalog, ProtectionReadModel, RelayReadModel, SimpleWireReadModel, InstrumentationWiringReadModel, SignalEndpointResolutionReadModel, PhysicalRelayConfigurationReadModel, ProtectionSettingValueReadModel, ProtectionFunctionConfigurationReadModel, ProtectionMeasurementBindingReadModel, ProtectionTCCCurveReadModel)
 from .read_service import MeasurementChannelReadService, ProtectionReadService, ReadService, StudyReadService
 from .study_result_export import StudyResultExportService
 from .results import ApplicationResult
@@ -8717,6 +8717,36 @@ class Application:
             raise RuntimeError("Application MeasurementChannel read service is not configured.")
         return service.channels()
 
+    def read_measurement_channel_binding_commissioning(
+        self, channel_id: str, binding_id: str
+    ) -> MeasurementChannelBindingCommissioningReadModel:
+        """Return Core-validated commissioning evidence for one persisted binding."""
+        normalized_channel_id = str(channel_id).strip()
+        normalized_binding_id = str(binding_id).strip()
+        if not normalized_channel_id or not normalized_binding_id:
+            raise ValueError("channel_id and binding_id must be non-empty.")
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("Binding commissioning reads require an active project.")
+            measurement_service = self._measurement_channel_service
+            if measurement_service is None:
+                raise RuntimeError("Application MeasurementChannel service is not configured.")
+            channel = measurement_service.get(normalized_channel_id)
+            if channel is None:
+                raise KeyError(f"MeasurementChannel '{normalized_channel_id}' is not available.")
+            if str(getattr(channel, "id", "")) != normalized_channel_id:
+                raise RuntimeError("MeasurementChannel identity changed during binding commissioning read.")
+            status, diagnostics = self._measurement_channel_commissioning_qualification(
+                channel, binding_id=normalized_binding_id
+            )
+            return MeasurementChannelBindingCommissioningReadModel(
+                channel_id=normalized_channel_id,
+                binding_id=normalized_binding_id,
+                status=status,
+                diagnostics=tuple(diagnostics),
+            )
+
     def resolve_control_diagnostic_navigation(
         self,
         *,
@@ -9081,7 +9111,7 @@ class Application:
 
 
     def _measurement_channel_commissioning_qualification(
-        self, channel: Any
+        self, channel: Any, *, binding_id: str | None = None
     ) -> tuple[str, tuple[str, ...]]:
         """Resolve commissioning only within one active Application project activation."""
         try:
@@ -9145,8 +9175,13 @@ class Application:
         bindings = tuple(
             item for item in configuration.measurement_bindings
             if item.channel_id == str(getattr(channel, "id", ""))
+            and (binding_id is None or item.binding_id == binding_id)
         )
         if not bindings:
+            if binding_id is not None:
+                return scoped_result("NOT COMMISSIONED", (
+                    f"Persisted Protection binding {binding_id!r} is not present for this MeasurementChannel.",
+                ))
             return scoped_result("NOT COMMISSIONED", (
                 "No persisted Protection measurement binding carries commissioning evidence for this instrument channel.",
             ))
