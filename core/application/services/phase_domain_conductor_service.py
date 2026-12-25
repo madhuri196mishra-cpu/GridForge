@@ -12,6 +12,7 @@ from ..transaction import Transaction
 from ..commands.phase_domain_conductor_commands import (
     CREATE_PHASE_DOMAIN_NODE, UPDATE_PHASE_DOMAIN_NODE, REMOVE_PHASE_DOMAIN_NODE,
     CREATE_PHASE_DOMAIN_CONNECTION, UPDATE_PHASE_DOMAIN_CONNECTION, REMOVE_PHASE_DOMAIN_CONNECTION,
+    SET_PHASE_DOMAIN_EARTH_DOMAIN,
 )
 
 
@@ -21,6 +22,7 @@ class PhaseDomainConductorNetworkService:
     COMMAND_TYPES = frozenset({
         CREATE_PHASE_DOMAIN_NODE, UPDATE_PHASE_DOMAIN_NODE, REMOVE_PHASE_DOMAIN_NODE,
         CREATE_PHASE_DOMAIN_CONNECTION, UPDATE_PHASE_DOMAIN_CONNECTION, REMOVE_PHASE_DOMAIN_CONNECTION,
+        SET_PHASE_DOMAIN_EARTH_DOMAIN,
     })
 
     def supports(self, command: Command) -> bool:
@@ -46,6 +48,45 @@ class PhaseDomainConductorNetworkService:
             raise ValueError(f"Unsupported phase-domain graph command: {command.command_type}.")
         network = self._network(context)
         payload = command.payload
+
+        if command.command_type == SET_PHASE_DOMAIN_EARTH_DOMAIN:
+            node = payload.get("node")
+            connections = payload.get("connections")
+            expected_node = payload.get("expected_node")
+            expected_connections = payload.get("expected_connections")
+            try:
+                previous_node, previous_connections = network.replace_phase_domain_earth_domain(
+                    node=node,
+                    connections=connections,
+                    expected_node=expected_node,
+                    expected_connections=expected_connections,
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValidationError(
+                    code="PHASE_DOMAIN_EARTH_DOMAIN_REPLACEMENT_FAILED",
+                    message=str(exc),
+                    details={"node_id": getattr(node or expected_node, "node_id", None)},
+                ) from exc
+            transaction.record_undo(
+                lambda network=network, node=node, connections=connections,
+                       previous_node=previous_node, previous_connections=previous_connections:
+                    network.replace_phase_domain_earth_domain(
+                        node=previous_node,
+                        connections=previous_connections,
+                        expected_node=node,
+                        expected_connections=connections,
+                    )
+            )
+            operation = "remove" if node is None else ("create" if expected_node is None else "replace")
+            return ApplicationResult.success_result(
+                value={"node": node, "connections": connections},
+                message=f"Local earth domain {operation} completed atomically.",
+                metadata={
+                    "node_id": getattr(node or expected_node, "node_id", None),
+                    "connection_ids": tuple(item.connection_id for item in connections),
+                    "operation": operation,
+                },
+            )
 
         if command.command_type == CREATE_PHASE_DOMAIN_NODE:
             node = payload.get("node")
@@ -144,6 +185,7 @@ class PhaseDomainConductorNetworkCommandHandlers:
             CREATE_PHASE_DOMAIN_CONNECTION: self.execute,
             UPDATE_PHASE_DOMAIN_CONNECTION: self.execute,
             REMOVE_PHASE_DOMAIN_CONNECTION: self.execute,
+            SET_PHASE_DOMAIN_EARTH_DOMAIN: self.execute,
         }
 
     def execute(self, command: Command, context: Any, transaction: Transaction) -> ApplicationResult:
