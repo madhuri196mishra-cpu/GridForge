@@ -37,7 +37,8 @@ def _write_artifact(path: Path, *, schema: str = "gridforge.recovery-snapshot.v2
 
 def test_catalog_inspects_verified_and_legacy_artifacts(tmp_path: Path) -> None:
     store = RecoveryArtifactStore(tmp_path / "recovery")
-    _write_artifact(store.directory / "verified.json") if store.directory.mkdir(parents=True, exist_ok=True) is None else None
+    store.directory.mkdir(parents=True)
+    _write_artifact(store.directory / "verified.json")
     _write_artifact(store.directory / "legacy.json", schema="gridforge.recovery-snapshot.v1")
 
     entries = store.list_artifacts()
