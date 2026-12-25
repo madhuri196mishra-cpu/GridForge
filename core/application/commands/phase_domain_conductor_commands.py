@@ -166,10 +166,12 @@ class SetPhaseDomainEarthDomainCommand(ReversibleCommand):
         if node is not None and expected_node is not None and node.node_id != expected_node.node_id:
             raise ValueError("An earth-domain update must preserve its stable node_id.")
 
-        replacement = tuple(sorted(tuple(connections), key=lambda item: item.connection_id))
-        previous = tuple(sorted(tuple(expected_connections), key=lambda item: item.connection_id))
-        if any(not isinstance(item, PhaseDomainConnection) for item in (*replacement, *previous)):
+        raw_replacement = tuple(connections)
+        raw_previous = tuple(expected_connections)
+        if any(not isinstance(item, PhaseDomainConnection) for item in (*raw_replacement, *raw_previous)):
             raise TypeError("Earth-domain connection snapshots must contain PhaseDomainConnection records.")
+        replacement = tuple(sorted(raw_replacement, key=lambda item: item.connection_id))
+        previous = tuple(sorted(raw_previous, key=lambda item: item.connection_id))
         if len({item.connection_id for item in replacement}) != len(replacement):
             raise ValueError("Replacement earth-domain connections contain duplicate identities.")
         if len({item.connection_id for item in previous}) != len(previous):
