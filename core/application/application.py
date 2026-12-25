@@ -704,12 +704,23 @@ class Application:
             )
 
     def _recovery_snapshot(self) -> Mapping[str, Any]:
-        """Return JSON-serializable volatile authoring state without replacing Core state."""
+        """Return project/document-scoped volatile authoring state, never Core state."""
         with self._execution_lock:
             collection = self._draft_network_collection
             draft_network = self._draft_network
+            lifecycle = self._project_lifecycle
+            context = lifecycle.context if lifecycle is not None else None
+            active_document = self.presentation
             return {
+                "schema": "gridforge.application-draft-recovery.v1",
                 "kind": "application-draft-networks",
+                "project_id": context.project_id if context is not None else None,
+                "project_path": str(context.path) if context is not None and context.path is not None else None,
+                "activation_generation": lifecycle.activation_generation if lifecycle is not None else 0,
+                "active_document_id": (
+                    getattr(active_document, "document_id", None)
+                    if active_document is not None else None
+                ),
                 "draft_networks": collection.to_dict() if collection is not None else None,
                 "draft_network": None if draft_network is None else draft_network.to_dict(),
             }
