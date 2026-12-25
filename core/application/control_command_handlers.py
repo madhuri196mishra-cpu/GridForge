@@ -39,6 +39,7 @@ class ControlCommandHandlers:
         *,
         signal_mapping_getter: Callable[[], ControlSignalMapping | None] | None = None,
         signal_mapping_setter: Callable[[ControlSignalMapping | None], None] | None = None,
+        signal_mapping_validator: Callable[[ControlSignalMapping], None] | None = None,
         fbd_layout_getter: Callable[[], ControlFBDLayout] | None = None,
         fbd_layout_setter: Callable[[ControlFBDLayout], None] | None = None,
     ) -> None:
@@ -50,6 +51,8 @@ class ControlCommandHandlers:
             raise TypeError("signal_mapping_getter must be callable.")
         if signal_mapping_setter is not None and not callable(signal_mapping_setter):
             raise TypeError("signal_mapping_setter must be callable.")
+        if signal_mapping_validator is not None and not callable(signal_mapping_validator):
+            raise TypeError("signal_mapping_validator must be callable.")
         if (fbd_layout_getter is None) != (fbd_layout_setter is None):
             raise ValueError("FBD layout getter and setter must be configured together.")
         if fbd_layout_getter is not None and not callable(fbd_layout_getter):
@@ -59,6 +62,7 @@ class ControlCommandHandlers:
         self._service = service
         self._signal_mapping_getter = signal_mapping_getter
         self._signal_mapping_setter = signal_mapping_setter
+        self._signal_mapping_validator = signal_mapping_validator
         self._fbd_layout_getter = fbd_layout_getter
         self._fbd_layout_setter = fbd_layout_setter
 
@@ -246,6 +250,8 @@ class ControlCommandHandlers:
         if self._signal_mapping_getter is None or self._signal_mapping_setter is None:
             raise RuntimeError("Application signal mapping configuration is not wired into the command boundary.")
         mapping = ControlSignalMapping.from_dict(command.payload["mapping"])
+        if self._signal_mapping_validator is not None:
+            self._signal_mapping_validator(mapping)
         previous = self._signal_mapping_getter()
         self._signal_mapping_setter(mapping)
         transaction.record_undo(lambda: self._signal_mapping_setter(previous))
