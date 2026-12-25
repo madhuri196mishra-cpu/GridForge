@@ -24028,3 +24028,12 @@ Expanded the partial-projection rollback assertion to verify the SLD document's 
 
 
 [2026-12-25] SH-11 — full-resolution SLD reference classification correction: individually reopened the 10 previously assigned SLD candidates. Corrected the matrix: direct SLD application-screen references are ordinals 4, 6, 8, 13 and 46; ordinal 26 is a standalone electrical network diagram without application shell; ordinal 24 is 3D cabinet/panel design; ordinal 38 is Protection Logic; ordinals 44 and 49 are PLC/function-block editors. Removed unsupported source mappings of ordinal 49 to Explorer/Equipment Library, 44 to dark SLD/results, 38 to multi-window SLD/results and 24 to compact/mobile SLD. Previous assignments superseded. No GridForge UI implementation inferred from third-party references. Source-only review; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks. SH-11 remains PARTIAL.
+
+
+[2026-12-25] SLD-14/15 — complete CT primary endpoint orientation matrix:
+- Added `ElectricalInsertionService._resolve_ct_insertion_terminal_mapping`. For an existing CT primary endpoint, the inserted CT now uses the opposite P1/P2 terminal at that exact selected-wire endpoint, independent of whether the endpoint is A or B.
+- Covered the four single-target combinations: A/P1 → inserted P2; A/P2 → inserted P1; B/P1 → inserted P2; B/P2 → inserted P1.
+- For a lead bounded by two existing CTs, accept complementary endpoint polarity (P1/P2 or P2/P1) and reject equal-polarity pairs before any Core child command with `INSERTION_CT_PRIMARY_ORIENTATION_CONFLICT`.
+- Rebuilt the inserted CT's canonical endpoint references from the resolved mapping before command execution; existing Application result metadata and role-based SLD terminal-anchor projection carry the effective mapping. Non-CT mappings are unchanged when no stacked CT target exists.
+- Added source regression coverage in `tests/application/test_stacked_ct_series_insertion.py` and detailed matrix documentation in `audit/SLD_CT_PRIMARY_ORIENTATION_MATRIX.md`. Updated the Workbench Remaining Task and Engineer Journey traceability registers.
+- Fetch-back is pending. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. End-to-end Application/SLD acceptance, undo/redo and persistence round-trip remain open.
