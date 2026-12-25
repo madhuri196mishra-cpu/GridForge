@@ -1716,3 +1716,13 @@ Source fetch-back only; no tests, imports, compilation, lint, CI/workflows, star
 - Integrated the CT endpoint-A/B × existing-P1/P2 orientation resolver into ElectricalInsertionService. CT-to-CT insertion accepts complementary polarity pairs and rejects equal-polarity pairs during preflight; non-CT mappings are unchanged.
 - Hardened the SLD insertion inverse to attempt independent replacement-wire, inserted-node and original-connection cleanup operations after any individual BaseException. Original causes are retained in BaseExceptionGroup for CommandManager fail-closed degradation and interruption handling.
 - **GF-MASTER-0152:** Regression tests from contributor PR #2009 were deliberately not integrated or run under the tests-later instruction. Source-only fetch-back is required; engineer acceptance, recovery UI/artifact policy, undo/redo and save/reopen remain open.
+
+
+### SLD recovery artifact integrity — 2026-12-25
+- Reconciled this tranche onto canonical #1696 head `70da2e075e77bad2ea681ecb65029154a6f2bc2e`. The nine intervening upstream commits include the canonical CT orientation/compensation source and register reconciliation; these were retained rather than reimplemented.
+- Confirmed #1696 already contains the staged `recover_application()` / `recover_application_shell()` replacement flow. It builds a hidden replacement, restores the canonical saved package, validates project identity, presentation collection, DocumentManager, logical SLD views, canvas projection and workspace context, then publishes the replacement. This contribution does not duplicate that UI composition.
+- Added v2 durable recovery artifacts with canonical-JSON SHA-256 for the draft snapshot and full envelope. Application snapshots now carry project ID, project path when available, activation generation, active SLD document ID and draft-network state.
+- Added `inspect_recovery_artifact(path)` as a detached read-only inspection API. It validates schema, DEGRADED state, identity metadata and both checksums; v1 artifacts remain inspectable as `LEGACY_UNVERIFIED`. The artifact is never automatically replayed into Core or a replacement Application.
+- Added source regressions for project/document scope, v2 digest persistence, snapshot/envelope tampering, v1 legacy classification and no-replay behavior. Tests were authored only and not run.
+- Detailed contract: `audit/SLD_RECOVERY_ARTIFACT_CONTRACT.md`.
+- **Status: SOURCE COMPLETE — ACCEPTANCE DEFERRED.** Operator-facing artifact discovery/inspection after restart, explicit export/discard, retention/cleanup, filesystem failure acceptance, recovery-shell GUI, undo/redo and save/reopen remain open. No tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks were run.
