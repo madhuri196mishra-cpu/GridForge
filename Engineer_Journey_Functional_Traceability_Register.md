@@ -3855,3 +3855,11 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 - Integrated the CT endpoint-A/B × existing-P1/P2 orientation resolver into ElectricalInsertionService. CT-to-CT insertion accepts complementary polarity pairs and rejects equal-polarity pairs during preflight; non-CT mappings are unchanged.
 - Hardened the SLD insertion inverse to attempt independent replacement-wire, inserted-node and original-connection cleanup operations after any individual BaseException. Original causes are retained in BaseExceptionGroup for CommandManager fail-closed degradation and interruption handling.
 - Regression tests from contributor PR #2009 were deliberately not integrated or run under the tests-later instruction. Source-only fetch-back is required; engineer acceptance, recovery UI/artifact policy, undo/redo and save/reopen remain open.
+
+
+### SLD recovery artifact integrity — 2026-12-25
+- Retained the canonical #1696 staged replacement-Application workflow; it restores the canonical project package into a hidden candidate and validates project, presentation collection, SLD views/canvas and workspace identity before shell publication.
+- Added checksummed v2 recovery artifacts: stable snapshot and envelope SHA-256 digests, plus project ID, project path, activation generation, active SLD document ID and draft-network provenance.
+- Exported a detached `inspect_recovery_artifact(path)` API. It verifies v2 artifacts, rejects malformed/tampered records, and classifies v1 artifacts as `LEGACY_UNVERIFIED`. Inspection never applies draft data or mutates Core.
+- Authored source regressions for scope metadata, valid artifact inspection, snapshot/envelope tampering, legacy-v1 classification and no-replay behavior. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+- Operator-facing discovery/inspection, export/discard and retention/cleanup policy, restart durability acceptance, recovery shell GUI, undo/redo and save/reopen remain deferred. See `audit/SLD_RECOVERY_ARTIFACT_CONTRACT.md`.
