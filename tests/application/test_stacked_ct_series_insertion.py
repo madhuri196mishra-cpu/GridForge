@@ -129,3 +129,112 @@ def test_stacked_ct_target_resolution_covers_both_endpoint_orientations(
     assert endpoints[target_endpoint_index] in resolved
     assert endpoints[1 - target_endpoint_index] not in resolved
 
+
+
+@pytest.mark.parametrize(
+    "target_endpoint_index,target_role,expected_mapping",
+    (
+        (0, "P1", ("P2", "P1")),
+        (0, "P2", ("P1", "P2")),
+        (1, "P1", ("P1", "P2")),
+        (1, "P2", ("P2", "P1")),
+    ),
+)
+def test_stacked_ct_insertion_resolves_full_endpoint_and_polarity_matrix(
+    target_endpoint_index, target_role, expected_mapping
+):
+    """Every P1/P2 target at endpoint A/B gets the opposite inserted role."""
+    target_reference = _reference(
+        EquipmentType.CURRENTTRANSFORMER, "CT-ORIENTATION-MATRIX", target_role
+    )
+    bus_reference = EndpointReference.bus("BUS-ORIENTATION-MATRIX", "attachment-0")
+    endpoints = [bus_reference, bus_reference]
+    endpoints[target_endpoint_index] = target_reference
+    target_terminal = SimpleNamespace(role=target_role)
+
+    resolved_targets = ElectricalInsertionService._resolve_series_ct_targets(
+        SimpleNamespace(
+            get_by_identity=lambda identity: SimpleNamespace(
+                id="CT-ORIENTATION-MATRIX", terminals=(target_terminal,)
+            )
+        ),
+        tuple(endpoints),
+    )
+    mapping = ElectricalInsertionService._resolve_ct_insertion_terminal_mapping(
+        ("P1", "P2"), tuple(endpoints), resolved_targets
+    )
+
+    assert mapping == expected_mapping
+    assert mapping[target_endpoint_index] != target_role
+
+
+@pytest.mark.parametrize(
+    "endpoint_a_role,endpoint_b_role,expected_mapping",
+    (
+        ("P1", "P2", ("P2", "P1")),
+        ("P2", "P1", ("P1", "P2")),
+    ),
+)
+def test_stacked_ct_insertion_between_two_cts_requires_opposite_polarity_pair(
+    endpoint_a_role, endpoint_b_role, expected_mapping
+):
+    reference_a = _reference(
+        EquipmentType.CURRENTTRANSFORMER, "CT-LEFT", endpoint_a_role
+    )
+    reference_b = _reference(
+        EquipmentType.CURRENTTRANSFORMER, "CT-RIGHT", endpoint_b_role
+    )
+    terminal_a = SimpleNamespace(role=endpoint_a_role)
+    terminal_b = SimpleNamespace(role=endpoint_b_role)
+    network = SimpleNamespace(
+        get_by_identity=lambda identity: {
+            "CT-LEFT": SimpleNamespace(id="CT-LEFT", terminals=(terminal_a,)),
+            "CT-RIGHT": SimpleNamespace(id="CT-RIGHT", terminals=(terminal_b,)),
+        }[identity]
+    )
+    targets = ElectricalInsertionService._resolve_series_ct_targets(
+        network, (reference_a, reference_b)
+    )
+
+    assert ElectricalInsertionService._resolve_ct_insertion_terminal_mapping(
+        ("P1", "P2"), (reference_a, reference_b), targets
+    ) == expected_mapping
+
+
+@pytest.mark.parametrize("target_role", ("P1", "P2"))
+def test_stacked_ct_insertion_rejects_equal_polarity_ct_to_ct_lead(target_role):
+    reference_a = _reference(
+        EquipmentType.CURRENTTRANSFORMER, "CT-LEFT-CONFLICT", target_role
+    )
+    reference_b = _reference(
+        EquipmentType.CURRENTTRANSFORMER, "CT-RIGHT-CONFLICT", target_role
+    )
+    terminal_a = SimpleNamespace(role=target_role)
+    terminal_b = SimpleNamespace(role=target_role)
+    network = SimpleNamespace(
+        get_by_identity=lambda identity: {
+            "CT-LEFT-CONFLICT": SimpleNamespace(id="CT-LEFT-CONFLICT", terminals=(terminal_a,)),
+            "CT-RIGHT-CONFLICT": SimpleNamespace(id="CT-RIGHT-CONFLICT", terminals=(terminal_b,)),
+        }[identity]
+    )
+    targets = ElectricalInsertionService._resolve_series_ct_targets(
+        network, (reference_a, reference_b)
+    )
+
+    with pytest.raises(ValidationError) as error:
+        ElectricalInsertionService._resolve_ct_insertion_terminal_mapping(
+            ("P1", "P2"), (reference_a, reference_b), targets
+        )
+
+    assert error.value.code == "INSERTION_CT_PRIMARY_ORIENTATION_CONFLICT"
+
+
+def test_non_ct_insertion_terminal_mapping_is_unchanged_without_stacked_ct_targets():
+    assert ElectricalInsertionService._resolve_ct_insertion_terminal_mapping(
+        ("from", "to"),
+        (
+            EndpointReference.bus("BUS-LEFT", "attachment-0"),
+            EndpointReference.bus("BUS-RIGHT", "attachment-0"),
+        ),
+        {},
+    ) == ("from", "to")
