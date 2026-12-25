@@ -2386,14 +2386,14 @@ class SLDService:
             self.document.model.remove_connection(connection_id_to_remove)
 
         def restore() -> None:
-            rollback_errors: list[str] = []
+            rollback_errors: list[BaseException] = []
             # Continue restoring independent objects after a collision is
             # detected, but never remove an object whose identity is unknown.
             for replacement_id, core_id in ((first_id, first_core_id), (second_id, second_core_id)):
                 try:
                     remove_created_connection(replacement_id, core_id)
-                except Exception as exc:
-                    rollback_errors.append(str(exc))
+                except BaseException as exc:
+                    rollback_errors.append(exc)
 
             try:
                 current_node = self.document.model.get_node_optional(node_id)
@@ -2431,8 +2431,8 @@ class SLDService:
                         current_node.properties.clear()
                         current_node.properties.update(dict(node_snapshot.get("properties", {})))
                         current_node.equipment_id = node_snapshot.get("equipment_id")
-            except Exception as exc:
-                rollback_errors.append(str(exc))
+            except BaseException as exc:
+                rollback_errors.append(exc)
 
             try:
                 current_old = self.document.model.get_connection_optional(old_id)
@@ -2443,8 +2443,8 @@ class SLDService:
                         )
                 else:
                     self._restore_connection_snapshot(snapshot)
-            except Exception as exc:
-                rollback_errors.append(str(exc))
+            except BaseException as exc:
+                rollback_errors.append(exc)
 
             # This inverse is also retained in committed undo history.
             # Restoring the pre-operation clean flag here would incorrectly
@@ -2453,9 +2453,13 @@ class SLDService:
             # apply_command's rollback finalizer after all inverses succeed.
             self.document.mark_modified()
             if rollback_errors:
-                raise ValueError(
-                    "SLD insertion rollback encountered identity/restoration conflicts: "
-                    + " | ".join(rollback_errors)
+                # Every independent inverse above has been attempted. Preserve
+                # original exception objects (including process-level
+                # BaseException subclasses) so the transaction manager can
+                # mark integrity degraded without losing the compensation causes.
+                raise BaseExceptionGroup(
+                    "SLD insertion rollback encountered identity/restoration conflicts.",
+                    rollback_errors,
                 )
 
         # Register the inverse before mutating the presentation so any failure
