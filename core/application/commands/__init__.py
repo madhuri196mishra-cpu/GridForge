@@ -57,8 +57,10 @@ from .simple_wire_commands import (
 from .phase_domain_conductor_commands import (
     CREATE_PHASE_DOMAIN_NODE, UPDATE_PHASE_DOMAIN_NODE, REMOVE_PHASE_DOMAIN_NODE,
     CREATE_PHASE_DOMAIN_CONNECTION, UPDATE_PHASE_DOMAIN_CONNECTION, REMOVE_PHASE_DOMAIN_CONNECTION,
+    SET_PHASE_DOMAIN_EARTH_DOMAIN,
     CreatePhaseDomainNodeCommand, UpdatePhaseDomainNodeCommand, RemovePhaseDomainNodeCommand,
     CreatePhaseDomainConnectionCommand, UpdatePhaseDomainConnectionCommand, RemovePhaseDomainConnectionCommand,
+    SetPhaseDomainEarthDomainCommand,
 )
 from .insertion_commands import (
     INSERT_EQUIPMENT_INTO_CONNECTION,
