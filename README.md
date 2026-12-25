@@ -255,6 +255,8 @@ The Application command boundary validates and resolves handlers, opens the tran
 
 Load/reopen restores canonical equipment and terminals, connectivity, derived topology, SLD document collection and supported measurement/protection/control/dynamic configuration before UI projections are rebuilt. Runtime widgets, QGraphicsItems, selections and tool instances are never persisted as engineering truth.
 
+The SH-11 FBD RETAIN runtime-state contract stores only explicitly RETAIN-bound FBD variable values, not a serialized LogicEngine or function-block object graph. Its optional project-package snapshot is tied to the project ID, FBD document ID and canonical Control-configuration digest; load rejects incompatible provenance or IEC-typed values. Existing schema-12 projects without a snapshot continue to load and initialize from authored variable initial values. Project clone/fork intentionally drops the source runtime snapshot. Runtime restoration occurs only after the candidate Control configuration is activated. Function-block instance-memory RETAIN semantics and actual save/close/reopen acceptance remain separate, open work; source implementation is not runtime acceptance.
+
 **Open integration finding:** the previous source audit identified a measurement-definition activation gap: definitions are serialized and returned by the loader, but the bootstrap path did not visibly apply `loaded.measurement_definitions` to `MeasurementChannelService`. This remains an open source-trace item until current activation code proves otherwise. Likewise, GF-PROT-042 remains open until the production trigger/timestamp contract and persisted typed function-to-target mapping are demonstrated.
 
 ### SLD authoring lifecycle
