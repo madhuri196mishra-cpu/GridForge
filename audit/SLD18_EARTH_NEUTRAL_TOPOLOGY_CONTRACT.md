@@ -134,7 +134,7 @@ The current canonical project context carries `project_id`, name and path; the p
 | Connectivity schema | Introduce a new connectivity schema only with the typed evidence payload and explicit migrations. Preserve schema-3 source_reference and impedance byte-for-byte/semantically; map old references to an unqualified legacy reference only, never to accepted evidence. | Schema 1/2 already migrate to graph-empty schema 3; schema-3 exact connection fields cannot be widened safely without a version boundary. |
 
 ### Implementation authorization and boundary
-On 2026-12-25 the user explicitly directed implementation to proceed using all six recommendations in section 8. This authorizes this contribution to implement those assumptions; it does not represent Subhendu's review or approval. PR #2035's design contribution was merged into the #2022 continuation branch, and this follow-up is based on the resulting #2022 head.
+On 2026-12-25 the user explicitly directed implementation to proceed using all six recommendations in section 8. This authorizes this contribution to implement those assumptions; it does not represent Subhendu's review or approval. PR #2035's design contribution was merged into the #2022 continuation branch. After five intervening SH-11/REP-03A commits, this implementation follow-up was rebased onto the current #2022 head `d0686ccdb6f01270ebe1c884169a50580c71bd10`.
 
 The first production tranche implements the composite local-earth topology lifecycle. The typed earth-connection evidence record and connectivity schema migration remain the next tranche; no evidence qualification is claimed until those are implemented. The SLD-16 consumer remains fail-closed until the provider and consumer contracts are both completed and reconciled.
 
