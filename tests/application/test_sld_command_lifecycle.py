@@ -2536,10 +2536,14 @@ def test_application_ct_insertion_rolls_back_at_each_core_child_command_boundary
     network.validate()
 
 
-def test_application_marks_integrity_degraded_when_sld_insertion_compensation_fails(
-    monkeypatch,
+@pytest.mark.parametrize(
+    "compensation_boundary",
+    ("replacement_a", "replacement_a_interruption", "replacement_b", "inserted_node", "original_connection"),
+)
+def test_application_marks_integrity_degraded_for_each_sld_insertion_compensation_failure(
+    monkeypatch, compensation_boundary
 ):
-    """A failed SLD inverse must block further commands instead of claiming rollback."""
+    """Every independent SLD inverse is attempted; any failed inverse degrades the Application."""
     from core.application.commands.insertion_commands import InsertEquipmentIntoConnectionCommand
     from core.application.commands.model_commands import CreateBusCommand
     from core.application.commands.simple_wire_commands import CreateSimpleWireConnectionCommand
@@ -2574,20 +2578,23 @@ def test_application_marks_integrity_degraded_when_sld_insertion_compensation_fa
     ))
     application.execute(
         CreateSimpleWireConnectionCommand(
-            connection_id="wire-compensation-failure",
+            connection_id="wire-compensation-matrix",
             endpoint_a=endpoint_a,
             endpoint_b=endpoint_b,
             presentation_route={"routing_mode": "direct", "ownership": "auto", "points": []},
         )
     )
-    original = document.model.get_connection("sld-wire-wire-compensation-failure")
+    original = document.model.get_connection("sld-wire-wire-compensation-matrix")
     source_endpoint = original.source_endpoint
     target_endpoint = original.target_endpoint
     original_snapshot = original.to_dict()
     application.clear_history()
+    document.mark_clean()
 
     original_create_connection = document.model.create_connection
     original_remove_connection = document.model.remove_connection
+    original_remove_node = document.model.remove_node
+    original_restore_snapshot = service._restore_connection_snapshot
     replacement_count = 0
 
     def create_then_fail_after_second(*args, **kwargs):
@@ -2600,24 +2607,43 @@ def test_application_marks_integrity_degraded_when_sld_insertion_compensation_fa
             raise RuntimeError("injected failure after second replacement projection")
         return created
 
-    def fail_first_replacement_compensation(connection_id):
-        if connection_id == "sld-wire-wire-compensation-failure-A":
-            raise RuntimeError("injected SLD compensation failure for first replacement")
+    def fail_selected_connection_compensation(connection_id):
+        if compensation_boundary == "replacement_a" and connection_id == "sld-wire-wire-compensation-matrix-A":
+            raise RuntimeError("injected compensation failure removing replacement A")
+        if compensation_boundary == "replacement_a_interruption" and connection_id == "sld-wire-wire-compensation-matrix-A":
+            raise KeyboardInterrupt("injected interruption during replacement A compensation")
+        if compensation_boundary == "replacement_b" and connection_id == "sld-wire-wire-compensation-matrix-B":
+            raise RuntimeError("injected compensation failure removing replacement B")
         return original_remove_connection(connection_id)
 
+    def fail_selected_node_compensation(node_id):
+        if compensation_boundary == "inserted_node" and node_id == "CT-COMPENSATION-MATRIX":
+            raise RuntimeError("injected compensation failure removing inserted CT node")
+        return original_remove_node(node_id)
+
+    def fail_selected_original_restore(snapshot):
+        if (
+            compensation_boundary == "original_connection"
+            and snapshot.get("connection_id") == original.connection_id
+        ):
+            raise RuntimeError("injected compensation failure restoring original SLD connection")
+        return original_restore_snapshot(snapshot)
+
     monkeypatch.setattr(document.model, "create_connection", create_then_fail_after_second)
-    monkeypatch.setattr(document.model, "remove_connection", fail_first_replacement_compensation)
+    monkeypatch.setattr(document.model, "remove_connection", fail_selected_connection_compensation)
+    monkeypatch.setattr(document.model, "remove_node", fail_selected_node_compensation)
+    monkeypatch.setattr(service, "_restore_connection_snapshot", fail_selected_original_restore)
 
     command = InsertEquipmentIntoConnectionCommand(
-        connection_id="wire-compensation-failure",
+        connection_id="wire-compensation-matrix",
         equipment_type="current_transformer",
-        equipment_id="CT-COMPENSATION-FAILURE",
+        equipment_id="CT-COMPENSATION-MATRIX",
         insertion_position=(50.0, 0.0),
         segment_index=0,
         terminal_anchors={"P1": (-5.0, 0.0), "P2": (5.0, 0.0)},
         route_geometry={
-            "presentation_id": "sld-wire-wire-compensation-failure",
-            "core_connection_id": "wire-compensation-failure",
+            "presentation_id": "sld-wire-wire-compensation-matrix",
+            "core_connection_id": "wire-compensation-matrix",
             "source_endpoint": source_endpoint.to_dict(),
             "target_endpoint": target_endpoint.to_dict(),
             "source": (0.0, 0.0),
@@ -2628,27 +2654,45 @@ def test_application_marks_integrity_degraded_when_sld_insertion_compensation_fa
         },
     )
 
-    with pytest.raises(ExecutionError) as rollback_error:
-        application.execute(command)
-
-    assert rollback_error.value.code == "TRANSACTION_ROLLBACK_FAILED"
+    if compensation_boundary == "replacement_a_interruption":
+        with pytest.raises(BaseExceptionGroup):
+            application.execute(command)
+    else:
+        with pytest.raises(ExecutionError) as rollback_error:
+            application.execute(command)
+        assert rollback_error.value.code == "TRANSACTION_ROLLBACK_FAILED"
     assert manager.integrity_state == "DEGRADED"
     assert manager.integrity_error is not None
     assert manager.recovery_record is not None
     assert manager.recovery_record["integrity_state"] == "DEGRADED"
     assert application.is_read_only_degraded
     assert application.recovery_status.recovery_required
-    # This branch has no configured unsaved recovery-artifact writer. Recovery
-    # must therefore use the last canonical saved package, not replay a partial
-    # or unverified in-memory snapshot.
+    # No unsaved recovery-artifact writer is configured. The diagnostic is not
+    # a durable snapshot; recovery must use the last canonical saved package.
     assert not application.recovery_status.recovery_artifact_available
     assert manager.history.undo_count() == 0
-    assert document.model.get_connection(
-        "sld-wire-wire-compensation-failure"
-    ).to_dict() == original_snapshot
-    assert document.model.get_connection_optional(
-        "sld-wire-wire-compensation-failure-A"
-    ) is not None
+
+    # A single failed inverse must not prevent the remaining independent
+    # cleanup operations from being attempted.
+    assert (
+        document.model.get_connection_optional("sld-wire-wire-compensation-matrix-A") is not None
+    ) == (compensation_boundary in {"replacement_a", "replacement_a_interruption"})
+    assert (
+        document.model.get_connection_optional("sld-wire-wire-compensation-matrix-B") is not None
+    ) == (compensation_boundary == "replacement_b")
+    assert (
+        document.model.get_node_optional("CT-COMPENSATION-MATRIX") is not None
+    ) == (compensation_boundary == "inserted_node")
+    restored_original = document.model.get_connection_optional(
+        "sld-wire-wire-compensation-matrix"
+    )
+    if compensation_boundary == "original_connection":
+        assert restored_original is None
+    else:
+        assert restored_original.to_dict() == original_snapshot
+
+    # Failed compensation must not run the clean-state rollback finalizer.
+    assert document.modified
 
     with pytest.raises(ExecutionError) as blocked:
         application.execute(
