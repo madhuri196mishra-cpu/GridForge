@@ -348,3 +348,49 @@ Selectively reconciled the unique presentation improvements from Draft PRs #2012
 - **SRC-06 — Function navigation context:** function navigator shows configured input-channel and typed-setting summaries, enabled/blocked state and accessible tooltip text; Relay overview selection restores canonical relay identity. Existing function-to-binding navigation is preserved.
 
 These are UI presentation/read-only improvements only. No Core/Application authority was duplicated, no measurement basis or qualification was inferred, and no CT/PT/CVT engineering-unit policy was changed. SH-11 remains PARTIAL pending rendered reference comparison and authorized GUI acceptance. Static source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks.
+
+
+## SH-11 — FBD implementation landed; Core/layout separation remains open (2026-12-25)
+
+**Baseline refresh:** PR #2022 is the authoritative continuation. Current head reviewed: `7703e062c4f65ae93a74cd852f299ba81ffb63f5`. Subhendu PR #2019 is now **closed without merge**, but its FBD implementation is present in current #2022. Blob identity comparison confirms these four representative paths are byte-identical to the closed PR #2019 head: `core/control/fbd.py` (468385a), `ui/control/fbd/fbd_canvas.py` (18a493c), `ui/control/fbd/fbd_workspace_view.py` (8877e39), and `core/application/services/control_service.py` (87fb369). This means the code is already in the authoritative continuation; do not reimplement or re-import it. The closed PR status does not mean the implementation is absent.
+
+**Remaining architecture defect confirmed on current #2022:** `FBDNode` in `core/control/fbd.py` still stores and serializes `x/y`; `FBDNodeReadModel` projects those values; `FBDCanvas` renders them; and `FBDWorkspaceView` edits them through node coordinate fields and UpsertFBDNode. The Core module itself calls these values UI layout data. This couples presentation geometry to the engineering aggregate and its Control configuration persistence.
+
+**Correct next implementation boundary:** introduce a separate project-persisted Control/FBD presentation payload, independent of `ControlConfiguration.fbd_document`. The existing canonical project package already separates project presentation documents from engineering state, and SLDDocument persists presentation-only layout metadata separately from Network/Core. Reuse that ownership pattern for FBD layout: stable keys `document_id/page_id/node_id`, finite coordinate validation, immutable detached read projection, Application-owned transactional layout update/read path, and UI-only canvas consumption. Keep FBD document identity, typed ports, connections, variables, scopes, schema and runtime compilation in Core/Application engineering contracts. Do not put FBD coordinates into Core metadata, ControlConfiguration, or global QSettings workspace preferences.
+
+**Compatibility requirement:** existing project packages contain `x/y` inside FBD node records. Migration must extract those coordinates into the new presentation payload before constructing the coordinate-free Core FBDNode; absent coordinates receive deterministic defaults. Preserve project identity and all node/port/variable data. Save/reopen and old-package migration acceptance remain pending and are not claimed.
+
+**Scope for next tranche:** project-persisted FBD layout data contract + migration/serialization + Application-owned layout projection/update command + FBD canvas/workspace adapter. No new FBD model/editor/runtime implementation. SH-11 remains PARTIAL until reference-to-rendered-screen review and authorized acceptance.
+
+Verification: refreshed #2022 and compared exact blob SHAs for four representative FBD implementation files against closed #2019 head; inspected Core node, Application read model, FBD canvas and workspace coordinate flows, plus canonical project presentation persistence and SLDDocument layout metadata. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+
+## SH-11 — FBD layout persistence foundation (2026-12-25)
+
+Implemented the first persistence tranche on the #2022 continuation:
+
+- Added `core/application/control_fbd_layout.py` with immutable `ControlFBDLayout`, stable (page_id, node_id) keys, finite coordinate validation, detached serialization, and explicit position add/remove value operations.
+- Added optional top-level project package field `control_fbd_layout` with schema v1, strict shape/duplicate/unknown-field validation, and a typed `LoadedProject.control_fbd_layout` snapshot.
+- Existing project packages without the new field are upgraded additively by extracting FBD node coordinates from the legacy `control.fbd_document` payload. Missing legacy coordinates preserve the old Core model's 0.0 default. Engineering FBD node/port/variable data is not rewritten by this extraction.
+- Save writes a canonical separate layout payload. When callers have not yet supplied an explicit layout snapshot, it derives the transitional payload from the current Control configuration so the layout is not lost during save.
+
+**Important boundary:** this is the persistence/value-object foundation only. Current FBDNode, ControlApplicationService read projection, and FBDWorkspaceView still consume/edit legacy x/y fields. The new layout payload is not yet the active UI/Application authority; there is temporarily a compatibility duplicate until the next integration tranche wires activation, snapshot/save, Application transactional layout commands and canvas consumption, then removes x/y from Core. Do not mark the architecture separation complete.
+
+No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. SH-11 remains PARTIAL; visual comparison of the 57 reference entries remains open.
+
+
+FBD layout persistence was further hardened: `ControlFBDLayout.validate_for_control_data()` now checks the layout's document identity and rejects page/node position keys that do not belong to the persisted FBD document. Both load and save enforce this ownership check, preventing orphaned/stale coordinates from being silently retained.
+
+
+## SH-11 — FBD project activation and read-projection wiring (2026-12-25)
+
+The separate layout payload is now connected to the active project lifecycle and Control read projection:
+
+- Bootstrap initializes an Application-owned `ControlFBDLayout`, installs the loaded layout inside the project-state activation transaction, validates document/page/node identity against the candidate Control configuration, and restores the previous layout on activation rollback. Closing/deactivating a project clears the active layout.
+- Control save snapshots now capture the detached layout alongside the Control configuration and signal mapping, validate its identity ownership, revalidate the same snapshot after persistence, and pass it to project package save. This makes FBD layout part of the same activation-generation/save consistency boundary as Control configuration.
+- `Application.read_control()` passes the active layout into `ControlApplicationService.read()`. The FBD read projection obtains displayed coordinates from the separate layout value; legacy Core coordinates are used only as a compatibility fallback for nodes without a layout entry. The FBD canvas therefore receives the Application-projected placement rather than independently reading Core coordinates.
+- On project close, the layout authority is reset; failed activation restores the exact previous layout snapshot.
+
+**Remaining architecture work:** FBDNode still retains x/y for compatibility and the existing Inspector's move/update flow still writes them. There is not yet an Application-owned reversible/undoable layout-position command, so editing/moving nodes must be migrated before Core x/y can be removed. Do not claim the final separation complete. SH-11 remains PARTIAL; 57-image rendered comparison/GUI acceptance is still outstanding.
+
+No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
