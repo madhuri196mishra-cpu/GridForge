@@ -294,3 +294,8 @@ A change is accepted against the current authoritative `main`, not against a sta
 ---
 
 <p align="center"><b>One authoritative engineering truth. One controlled Application boundary. Multiple specialized engineering workflows and projections.</b></p>
+
+
+## Volatile recovery artifacts
+
+GridForge keeps volatile draft recovery artifacts separate from the canonical project package. These artifacts are diagnostic evidence, not authoritative engineering state: they are not automatically replayed into Core or used in place of the saved project package. The Application recovery-artifact service provides catalog discovery, read-only inspection (including legacy-v1 classification and v2 checksum verification), explicit non-overwriting export, confirmation-gated discard, and preview-first retention cleanup. Unreadable artifacts remain visible and are excluded from automatic retention deletion. The operator-facing workbench dialog integration and process-restart/filesystem acceptance remain in progress; this source-level service is not a claim of GUI or runtime verification.
