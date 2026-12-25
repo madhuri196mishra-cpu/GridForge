@@ -283,19 +283,6 @@ class ControlConfiguration:
                         definition_diagnostics.append(
                             f"{node.instance_name}: function-block definition is unavailable: {exc}"
                         )
-                variables = {item.variable_id: item for item in document.variables}
-                bound_variable_ids = {
-                    variable_id
-                    for node in nodes
-                    for variable_id in (*node.input_bindings.values(), *node.output_bindings.values())
-                }
-                for variable_id in bound_variable_ids:
-                    variable = variables[variable_id]
-                    if variable.retain:
-                        definition_diagnostics.append(
-                            f"{variable.name}: RETAIN execution is unavailable until retained-value "
-                            "persistence is implemented."
-                        )
                 if definition_diagnostics:
                     self._fbd_runtime_component_ids = ()
                     self._fbd_runtime_diagnostics = tuple(definition_diagnostics)
@@ -360,21 +347,32 @@ class ControlConfiguration:
                 f"FBD runtime compilation failed: {exc}",
             )
 
-    def fbd_external_inputs(self, variable_values: Mapping[str, Any] | None = None) -> dict[str, dict[str, Any]]:
-        """Resolve un-driven FBD input variables into LogicEngine external inputs."""
+    def fbd_external_inputs_with_values(
+        self,
+        variable_values: Mapping[str, Any] | None = None,
+        *,
+        retained_values: Mapping[str, Any] | None = None,
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+        """Resolve FBD inputs and return the effective values used this scan.
+
+        Explicit values take precedence, followed by the current runtime's
+        retained values, then the authored initial value. Retained values are
+        runtime state and are never written back into the FBD document.
+        """
         document = self.fbd_document
         if document is None:
-            if variable_values:
-                raise ValueError("FBD variable inputs were supplied without an FBD document.")
-            return {}
+            if variable_values or retained_values:
+                raise ValueError("FBD variable values were supplied without an FBD document.")
+            return {}, {}
         if self._fbd_runtime_diagnostics:
-            if variable_values:
+            if variable_values or retained_values:
                 raise RuntimeError(
                     "FBD runtime is unavailable until definition snapshots are refreshed: "
                     + "; ".join(self._fbd_runtime_diagnostics)
                 )
-            return {}
+            return {}, {}
         supplied = dict(variable_values or {})
+        retained = dict(retained_values or {})
         variables = {item.variable_id: item for item in document.variables}
         unknown = set(supplied) - set(variables)
         if unknown:
@@ -401,6 +399,24 @@ class ControlConfiguration:
                 "Externally supplied FBD variable(s) already have function-block output drivers: "
                 + ", ".join(sorted(conflicting)) + "."
             )
+        effective_values: dict[str, Any] = {}
+        for variable_id in input_variable_ids - drivers:
+            variable = variables[variable_id]
+            if variable.constant and variable_id in supplied:
+                raise ValueError(
+                    f"Constant FBD variable {variable.name!r} cannot be overridden at runtime."
+                )
+            if variable_id in supplied:
+                value = supplied[variable_id]
+            elif variable.retain and not variable.constant and variable_id in retained:
+                value = retained[variable_id]
+            else:
+                value = variable.initial_value
+            if value is not None:
+                effective_values[variable_id] = variable.validate_value(
+                    value, field_name=f"runtime input for {variable.name}"
+                )
+
         result: dict[str, dict[str, Any]] = {}
         for page in document.pages:
             for node in page.nodes:
@@ -408,17 +424,21 @@ class ControlConfiguration:
                 for port, variable_id in node.input_bindings.items():
                     if variable_id in drivers:
                         continue
-                    variable = variables[variable_id]
-                    if variable.constant and variable_id in supplied:
-                        raise ValueError(
-                            f"Constant FBD variable {variable.name!r} cannot be overridden at runtime."
-                        )
-                    value = supplied.get(variable_id, variable.initial_value)
+                    value = effective_values.get(variable_id)
                     if value is not None:
-                        value = variable.validate_value(
-                            value, field_name=f"runtime input for {variable.name}"
-                        )
                         result.setdefault(component_id, {})[port] = value
+        return result, effective_values
+
+    def fbd_external_inputs(
+        self,
+        variable_values: Mapping[str, Any] | None = None,
+        *,
+        retained_values: Mapping[str, Any] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Resolve un-driven FBD input variables into LogicEngine inputs."""
+        result, _ = self.fbd_external_inputs_with_values(
+            variable_values, retained_values=retained_values
+        )
         return result
 
     def fbd_variable_outputs(self, logic_result: Any) -> dict[str, Any]:
