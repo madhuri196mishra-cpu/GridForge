@@ -1822,14 +1822,12 @@ def _build_application_impl(
                 and getattr(canvas_composition.view, "_palette_drag_equipment_type", None) is not None
             ):
                 palette_finish(restore_previous_tool=True)
-            for editor_id in ("control", "protection"):
-                editor = workspace_surface_host.widget(editor_id)
+            for editor in (control_workspace, protection_workspace):
                 cancel = getattr(editor, "cancel_transient_interactions", None)
                 if callable(cancel):
                     cancel()
         gridforge_application.set_workbench_mode(normalized)
-        for editor_id in ("control", "protection"):
-            editor = workspace_surface_host.widget(editor_id)
+        for editor in (control_workspace, protection_workspace):
             apply_mode = getattr(editor, "set_workbench_mode", None)
             if callable(apply_mode):
                 apply_mode(normalized)
