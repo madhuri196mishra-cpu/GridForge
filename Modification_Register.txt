@@ -25062,3 +25062,30 @@ Date: 2026-12-26
 [2026-12-28] Phase 1D shared canvas navigation context menu — EngineeringCanvasView now exposes Zoom In, Zoom Out, Fit to Content and Reset View from the canvas pointer. The menu delegates to the existing viewport methods and NavigationController; no new navigation state or command handler is created. This single implementation is inherited by Control Ladder, Control FBD and Protection canvas surfaces. SLD retains its existing selection-aware SLDCanvasContextMenu and its own navigation contract. Source fetch-back only; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
 
 [2026-12-28] Phase 0 usability correction — removed the generic `EngineeringCanvasView` navigation context menu (Zoom In, Zoom Out, Fit to Content, Reset View) and its now-unused QMenu import. The shared viewport's `zoom_in()`, `zoom_out()`, `fit_content()`, `reset_view()` methods and NavigationController remain intact for explicit toolbar/utility/shortcut access. SLD's separate selection-aware context menu is unchanged; discipline-specific context actions remain available where they have engineering value. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+## 2026-12-28 — Edit Mode / Study Mode implementation batch 1
+
+**Branch:** ui/sld-first-screen-etap-arrangement-2026-12-28 (PR #2090; based on canonical PR #2022 head).
+
+### Implemented
+- Added core/application/workbench_mode.py with WorkbenchMode.EDIT and WorkbenchMode.STUDY.
+- Application owns the session operating mode; it defaults to Edit Mode. Mode is independent of active workspace/discipline and is not persisted as engineering data.
+- Added validated Application.set_workbench_mode(), Application.workbench_mode and a central _require_edit_mode() authorization guard.
+- Study Mode rejects ordinary Application command execution, including direct calls bypassing UIActionRouter; guards are repeated under the execution lock to close mode-switch races.
+- Added guards to undo/redo, synchronous/asynchronous draft commit, project discard (including project-transition DISCARD), project merge activation, SLD presentation mutation, Control runtime execution/scheduling/reset, and Protection cycle execution.
+- Study Case creation/re-authoring/execution and result/report APIs remain separate Application workflows and are not blocked by the generic command guard.
+- Reworked the Modes menu: Edit Mode is checkable and changes operating mode only; it does not navigate to SLD. Selecting a Study Mode discipline switches to Study Mode and then activates the selected workspace. Failed workspace activation restores the previous mode.
+- Normalized the studies navigation alias to canonical study for contextual toolbar selection and Study Mode menu checked-state projection.
+- Made both top command rows mode-aware: project Undo/Redo are hidden in Study Mode; the contextual toolbar shows only inspection/selection/navigation actions on SLD/Control/Protection, and Study tools only in the Studies workspace. Study tools are hidden in Edit Mode.
+- Removed the full SLD equipment tool catalogue from the contextual toolbar; the Tool Shelf remains its full discovery surface.
+- UIActionRouter enabled-state policy blocks SLD/Control/Protection authoring tools, editing commands and history in Study Mode while preserving selection, navigation, workspace/project navigation and Study workflow actions.
+- Mode transitions cancel SLD ToolManager interactions and palette drag previews, Control Ladder transient interactions, and Protection tool/measurement-connection previews. A running/paused Control scheduler is stopped before entering Study Mode.
+
+### Explicit remaining work
+- Complete the public Application mutator audit for any direct state-changing APIs not routed through Application.execute; current central guard plus listed runtime/lifecycle guards are an initial enforcement layer, not yet a claim that every API path is closed.
+- Make all discipline Inspector editors visibly read-only in Study Mode while preserving selection, navigation and property viewing. Application guards already reject command commits; Inspector affordance parity remains open.
+- Review all study workflow actions in SLD/Control/Protection and Studies; the current contextual toolbar policy exposes Study tools in the Studies workspace and read-only navigation on other canvases.
+- Reconcile save/project transition behavior and verify no study operation changes the source engineering revision.
+- Verify every action shortcut and alternate entry point against the same mode policy.
+
+**Verification boundary:** GitHub source fetch-back only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks. No visual acceptance is claimed.
