@@ -1813,6 +1813,9 @@ def _build_application_impl(
         if normalized not in {"edit", "study"}:
             raise ValueError("Workbench mode must be 'edit' or 'study'.")
         if normalized != gridforge_application.workbench_mode.value:
+            scheduler_state = gridforge_application.control_scheduler_state
+            if scheduler_state in {"running", "paused"}:
+                gridforge_application.stop_control_scheduler()
             # A mode transition must not leave an equipment placement, wire,
             # Ladder connection/reorder, or Protection binding preview active.
             tool_manager.cancel()
@@ -1822,12 +1825,15 @@ def _build_application_impl(
                 and getattr(canvas_composition.view, "_palette_drag_equipment_type", None) is not None
             ):
                 palette_finish(restore_previous_tool=True)
-            for editor_id in ("control", "protection"):
-                editor = workspace_surface_host.widget(editor_id)
+            for editor in (control_workspace, protection_workspace):
                 cancel = getattr(editor, "cancel_transient_interactions", None)
                 if callable(cancel):
                     cancel()
         gridforge_application.set_workbench_mode(normalized)
+        for editor in (control_workspace, protection_workspace, workspace_surface_host.widget("study-editor")):
+            apply_mode = getattr(editor, "set_workbench_mode", None)
+            if callable(apply_mode):
+                apply_mode(normalized)
         window.set_workbench_mode_display(normalized)
 
     window.configure_engineering_chrome(
@@ -2163,6 +2169,16 @@ def _build_application_impl(
         active_tool = context.active_tool
         discipline = context.discipline
         study_mode = gridforge_application.workbench_mode.value == "study"
+        if not study_mode:
+            if action_id.startswith("study."):
+                return False
+            if action_id.startswith("tool."):
+                try:
+                    definition = action_router.definition(action_id)
+                except (KeyError, RuntimeError, ValueError):
+                    definition = None
+                if definition is not None and definition.metadata.get("editor_type") == "study":
+                    return False
 
         # Study Mode permits inspection/navigation and Study-workflow actions,
         # but never exposes base-model authoring, editing history or commits.
@@ -2990,6 +3006,10 @@ def _build_application_impl(
     study_tool_runtime.bind_study_case_controller(study_case_controller)
     study_tool_runtime.bind_study_case_selection_provider(study_cases_panel.selected_case_id)
     workspace_surface_host.bind_study_case_panel(study_cases_panel)
+    study_editor = workspace_surface_host.widget("study-editor")
+    apply_initial_study_mode = getattr(study_editor, "set_workbench_mode", None)
+    if callable(apply_initial_study_mode):
+        apply_initial_study_mode(gridforge_application.workbench_mode.value)
     study_result_export_service = StudyResultExportService()
     def export_selected_study_result(result: object, destination: str) -> object:
         """Use typed Application JSON for live/archive records and the shared CSV exporter."""
