@@ -4072,3 +4072,24 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 - Project Save/Undo/Redo action enabled state is refreshed on contextual action-state and project lifecycle updates.
 - SLD Tool Shelf remains the only full equipment-placement catalogue; the contextual SLD toolbar contains curated selection, movement, wire, navigation and edit commands, not a second full equipment list.
 - Status: SOURCE CORRECTED — UNACCEPTED. Running GUI navigation, Study Mode transition, command enablement and reference-based layout acceptance remain pending. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+## 2026-12-28 — Exclusive Edit / Study mode journey traceability
+
+| User journey / capability | Edit Mode | Study Mode | Enforcement / status |
+|---|---|---|---|
+| Navigate Project, SLD, Control, Protection, Studies | Allowed | Allowed | Workspace navigation is independent of operating mode |
+| Select equipment and inspect properties | Allowed | Allowed, read-only | Canonical selection/read models retained; Control/Protection Inspector mutation controls disabled |
+| Modify SLD network/equipment/connections | Allowed | Prohibited | UIActionRouter plus Application command, draft commit, history and presentation guards |
+| Modify Control Ladder/FBD logic/configuration | Allowed | Prohibited | Tool routes disabled; Application command guard; Control Inspector and internal toolbar disabled |
+| Modify Protection settings/bindings | Allowed | Prohibited | Tool routes disabled; Application command guard; Protection Inspector settings controls disabled |
+| Run live Control/Protection operations | Allowed where supported | Prohibited | Application guards for Control cycles/scheduler/reset and live Protection cycle |
+| Create/re-author Study Cases | Prohibited | Allowed | StudyCasesPanelWidget gates authoring; Application _require_study_mode guard |
+| Execute Power Flow/Short-Circuit/Transient/Contingency/Protection studies | Prohibited | Allowed where supported | Study tool shelf and run controls Study-only; Application submit/execute guards |
+| Inspect/compare/export existing results | Read-only evidence where supported | Allowed | Study results remain read-model-backed; no base model mutation |
+| Undo/Redo base engineering history | Allowed | Prohibited | Project toolbar hides history; Application undo/redo guards |
+| Cancel running Study | Safety cancellation allowed | Allowed | Cancellation remains available even when study authoring/run controls are disabled |
+| Switch project | Allowed | Allowed with SAVE/CANCEL | DISCARD of dirty base data blocked in Study Mode; project transition audit remains open |
+
+**Authority invariant:** operating mode belongs to Application; active discipline/workspace is independent. Edit Mode authorizes base-model mutation and blocks Study authoring/execution. Study Mode authorizes Study artifacts/results and blocks base-model and live Control/Protection mutation. UI controls are projections; Application guards are authoritative.
+
+**Remaining acceptance:** exhaustive direct-mutator audit, source-revision isolation, project transition edge cases, complete shortcuts/context actions audit and GUI acceptance. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
