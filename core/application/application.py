@@ -367,6 +367,10 @@ class Application:
             raise ValueError("Workbench mode must be 'edit' or 'study'.") from exc
         with self._execution_lock:
             self._reject_during_async_commit()
+            if selected is WorkbenchMode.STUDY and self._control_scheduler_state in {"running", "paused"}:
+                raise RuntimeError(
+                    "Stop the periodic Control scheduler before entering Study Mode."
+                )
             self._workbench_mode = selected
         return selected
 
@@ -375,6 +379,13 @@ class Application:
         if self._workbench_mode is WorkbenchMode.STUDY:
             raise RuntimeError(
                 f"{operation} is unavailable in Study Mode; switch to Edit Mode to change base engineering data."
+            )
+
+    def _require_study_mode(self, operation: str) -> None:
+        """Reject Study workflows while the workbench is in Edit Mode."""
+        if self._workbench_mode is not WorkbenchMode.STUDY:
+            raise RuntimeError(
+                f"{operation} is available only in Study Mode; switch modes to run or author studies."
             )
 
     @property
@@ -1569,6 +1580,7 @@ class Application:
     ) -> DynamicControlCycleResult:
         """Resolve fresh external inputs and evaluate active dynamic controllers."""
         self._ensure_active()
+        self._require_edit_mode("execute dynamic control cycle")
         lifecycle = self.project_lifecycle
         active_context = lifecycle.context
         if active_context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
@@ -1595,6 +1607,7 @@ class Application:
     ) -> Mapping[str, tuple[float, ...]]:
         """Initialize active dynamic controllers from freshness-validated inputs."""
         self._ensure_active()
+        self._require_edit_mode("initialize dynamic control state")
         lifecycle = self.project_lifecycle
         active_context = lifecycle.context
         if active_context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
@@ -1664,6 +1677,7 @@ class Application:
     ) -> StudyCaseDefinition:
         """Register a validated Study Case without executing its solver."""
         self._ensure_active()
+        self._require_study_mode("create study case")
         with self._execution_lock:
             lifecycle = self.project_lifecycle
             context = lifecycle.context
@@ -1729,6 +1743,7 @@ class Application:
         addressable through the Study result/archive services.
         """
         self._ensure_active()
+        self._require_study_mode("update study case")
         if not isinstance(study_id, UUID):
             try:
                 study_id = UUID(str(study_id))
@@ -1841,6 +1856,7 @@ class Application:
     def execute_study_case(self, study_id: UUID) -> StudyResult:
         """Rebuild an immutable StudyRequest from an Application-owned Study Case."""
         self._ensure_active()
+        self._require_study_mode("execute study case")
         case = self.study_case(study_id)
         lifecycle = self.project_lifecycle
         context = lifecycle.context
@@ -1868,6 +1884,7 @@ class Application:
     def submit_study_case(self, study_id: UUID):
         """Prepare a Study Case synchronously and queue numerical work asynchronously."""
         self._ensure_active()
+        self._require_study_mode("submit study case")
         case = self.study_case(study_id)
         lifecycle = self.project_lifecycle
         context = lifecycle.context
@@ -1895,6 +1912,7 @@ class Application:
     def submit_draft_study_case(self, study_id: UUID):
         """Queue Power Flow/Short-Circuit against one atomic active-document draft capture."""
         self._ensure_active()
+        self._require_study_mode("submit draft study case")
         case = self.study_case(study_id)
         with self._execution_lock:
             lifecycle = self.project_lifecycle
@@ -2073,6 +2091,7 @@ class Application:
         a valid evaluation timestamp and active project are available.
         """
         self._ensure_active()
+        self._require_edit_mode("evaluate protection cycle")
         with self._execution_lock:
             trusted_clock_domain = self.measurement_channel_service.clock_domain
             if not isinstance(trusted_clock_domain, str) or not trusted_clock_domain.strip():
@@ -2449,6 +2468,7 @@ class Application:
         payload: Mapping[str, Any] | None = None,
     ) -> bool:
         """Append independently sourced field feedback; never infer it from Core."""
+        self._require_edit_mode("Protection field feedback recording")
         if self._protection_execution_audit_store is None:
             raise RuntimeError("Protection execution audit storage is not configured.")
         return self._protection_execution_audit_store.append_field_feedback(
@@ -5429,6 +5449,7 @@ class Application:
 
     def execute_study(self, request: StudyRequest) -> StudyResult:
         self._ensure_active()
+        self._require_study_mode("execute study")
         if not isinstance(request, StudyRequest):
             raise TypeError("request must be a StudyRequest.")
         lifecycle = self.project_lifecycle
@@ -5495,6 +5516,7 @@ class Application:
 
     def submit_study(self, request: StudyRequest):
         self._ensure_active()
+        self._require_study_mode("submit study")
         if not isinstance(request, StudyRequest):
             raise TypeError("request must be a StudyRequest.")
         lifecycle = self.project_lifecycle
@@ -7574,6 +7596,7 @@ class Application:
         The supplied simulation_time must be expressed in that same domain.
         """
         self._ensure_active()
+        self._require_edit_mode("execute control cycle")
         # Hold the same re-entrant boundary used by Application.execute() for
         # the entire read/evaluate/interlock/dispatch sequence. Control dispatch
         # re-enters Application.execute on this thread; external user/script
@@ -7761,6 +7784,7 @@ class Application:
     ) -> Mapping[str, Any]:
         """Start periodic Control stepping; the caller only supplies policy values."""
         self._ensure_active()
+        self._require_edit_mode("start control scheduler")
         for name, value in (("time_step", time_step), ("period_seconds", period_seconds)):
             if (
                 isinstance(value, bool) or not isinstance(value, (int, float))
@@ -7830,6 +7854,7 @@ class Application:
 
     def resume_control_scheduler(self) -> Mapping[str, Any]:
         self._ensure_active()
+        self._require_edit_mode("resume control scheduler")
         with self._execution_lock:
             if self._control_scheduler_state != "paused":
                 raise RuntimeError("Only a paused Control scheduler can be resumed.")
@@ -8029,6 +8054,7 @@ class Application:
     ) -> Future[ControlCycleResult]:
         """Execute one manual Control step on the Application-owned worker."""
         self._ensure_active()
+        self._require_edit_mode("advance control cycle async")
         if (
             isinstance(time_step, bool)
             or not isinstance(time_step, (int, float))
@@ -8078,6 +8104,7 @@ class Application:
         individual action dispatches report failures.
         """
         self._ensure_active()
+        self._require_edit_mode("advance control cycle")
         if (
             isinstance(time_step, bool)
             or not isinstance(time_step, (int, float))
@@ -8916,6 +8943,8 @@ class Application:
 
     def allocate_instrumentation_wiring_tag(self, record_kind: str):
         """Prepare a project-policy tag and candidate inventory without mutating the project."""
+        self._ensure_active()
+        self._require_edit_mode("Instrumentation wiring tag allocation")
         with self._execution_lock:
             return self._active_instrumentation_wiring_service().allocate_tag(record_kind)
 
@@ -10032,6 +10061,7 @@ class Application:
 
     def evaluate_differential_protection(self, *, scheme_id: str, samples: Mapping[str, Any]):
         """Return an Application-validated, non-actuating ANSI 87 report."""
+        self._require_study_mode("Differential Protection study evaluation")
         lifecycle = self.project_lifecycle
         if not lifecycle.has_project or lifecycle.state != "ACTIVE":
             raise RuntimeError("Differential protection evaluation requires an active project.")
@@ -10972,7 +11002,9 @@ class Application:
         a separate ProtectionSystem decision cache. It never replaces the live
         Application runtime and never dispatches trip actions.
         """
+        self._require_study_mode("Protection Study snapshot evaluation")
         with self._execution_lock:
+            self._require_study_mode("Protection Study snapshot evaluation")
             lifecycle = self.project_lifecycle
             if not lifecycle.has_project or lifecycle.state != "ACTIVE" or lifecycle.context is None:
                 raise RuntimeError("Protection Study evaluation requires an active project.")
@@ -11078,6 +11110,7 @@ class Application:
     def evaluate_control_feedback(self, cycle_result: ControlCycleResult, control_id: str):
         """Evaluate one executed Control decision against its configured authenticated readback."""
         self._ensure_active()
+        self._require_edit_mode("evaluate control feedback")
         from core.application.control_feedback import ControlFeedbackEvaluator
 
         if not isinstance(cycle_result, ControlCycleResult):
@@ -11142,6 +11175,7 @@ class Application:
         reset runtime.
         """
         self._ensure_active()
+        self._require_edit_mode("reset control runtime")
         self._control_scheduler_cancel.set()
         self._control_manual_cancel.set()
         self._control_scheduler_pause_requested.clear()
