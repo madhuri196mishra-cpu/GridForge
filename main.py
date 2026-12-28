@@ -2168,6 +2168,16 @@ def _build_application_impl(
         active_tool = context.active_tool
         discipline = context.discipline
         study_mode = gridforge_application.workbench_mode.value == "study"
+        if not study_mode:
+            if action_id.startswith("study."):
+                return False
+            if action_id.startswith("tool."):
+                try:
+                    definition = action_router.definition(action_id)
+                except (KeyError, RuntimeError, ValueError):
+                    definition = None
+                if definition is not None and definition.metadata.get("editor_type") == "study":
+                    return False
 
         # Study Mode permits inspection/navigation and Study-workflow actions,
         # but never exposes base-model authoring, editing history or commits.
