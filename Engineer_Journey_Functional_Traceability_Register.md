@@ -4182,3 +4182,11 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 - Existing pane preference persistence is shared across SLD, Control, Protection and Studies through WorkspacePreferenceStore/WorkspaceController/WorkspaceRealizer; no duplicate owner was introduced.
 - PR #2092 remains open Draft; comparison 79 ahead / 0 behind; GitHub mergeable=true.
 - No tests, imports, compilation, CI/workflows, startup, runtime, GUI, keyboard, screen-reader or numerical checks were run.
+
+### SH-11 — SLD inspection remains available in Study Mode (2026-12-28)
+
+- Engineer journey: while in Study Mode, navigate to SLD, select equipment, inspect its properties and navigate the drawing without being offered active base-engineering authoring controls.
+- SLDEditor.set_workbench_mode() disables the SLD Tool Shelf and Tool Settings in Study Mode while leaving the canvas, selection/navigation, Project Explorer and Inspector available.
+- The composition root projects the same Application-owned mode into the SLD editor as it already does for Control, Protection and Studies.
+- Application command guards remain the final protection against mutation through alternate routes; this is a presentation/interaction correction, not a replacement authorization layer.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. GUI inspection, keyboard/shortcut bypass review and end-to-end read-only acceptance remain open. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
