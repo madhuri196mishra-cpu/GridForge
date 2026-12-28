@@ -3225,3 +3225,12 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [x] Preserve terminal/node priority, route identity, segment metadata and fail-closed equal-distance crossing behavior.
 - [ ] Confirm selection feel at minimum/maximum supported zoom, non-uniform scaling/rotation, dense crossings, overlapping routes and high-DPI displays in the GUI.
 - **Status:** SOURCE IMPLEMENTED — UNACCEPTED. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. VIS-WIRE-02 is not considered accepted until interactive zoom-level verification is authorized.
+
+
+## 2026-12-28 — SH-11 SLD VIS-DRAW-04 canonical symbol bounds
+- [x] Add a renderer-neutral SymbolDefinition.local_bounds union of declared logical dimensions, primitive geometry, line stroke expansion and committed line-hit/antialias envelope.
+- [x] Use the same local bounds in committed EquipmentItem and transient SymbolPreviewItem QGraphics boundingRect implementations.
+- [x] Fit/center PaletteSymbolAdapter icons against the same canonical bounds so primitive strokes do not clip at catalogue edges.
+- [x] Preserve precise EquipmentItem.shape(), SymbolDefinition geometry/anchors and all electrical identities.
+- [ ] Visually inspect every built-in and selected variant at normal/high-DPI palette, preview and committed scales; confirm label glyphs, pen caps, collision spacing and selection edges.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
