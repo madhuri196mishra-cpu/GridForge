@@ -3041,3 +3041,23 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [x] Preserved SLD's separate selection-aware context menu and domain-specific context actions.
 - [ ] Complete the remaining zoom/fit/reset access-point inventory before any further control removal.
 - **Verification:** source fetch-back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks.
+
+## 2026-12-28 — Mode implementation batch 1 (PR #2090)
+
+- [x] Add Application-owned Edit/Study mode state, defaulting to Edit Mode.
+- [x] Make Edit Mode a state-only selection independent of SLD/Control/Protection/Studies workspace navigation.
+- [x] Selecting a Study Mode discipline selects Study Mode and then activates the requested workspace; restore previous mode if workspace activation fails.
+- [x] Normalize canonical study workspace ID and visible studies navigation alias for menu and contextual-toolbar projections.
+- [x] Make the first project-command toolbar row mode-aware by hiding base Undo/Redo in Study Mode.
+- [x] Make the second contextual toolbar row mode-/discipline-aware; show Study tools only in Study Mode and hide the full SLD equipment catalogue duplication.
+- [x] Disable base-model authoring action routes and editing history in Study Mode while retaining selection/navigation and Study workflow actions.
+- [x] Add Application command authorization guard, including in-lock rechecks; block direct command execution in Study Mode.
+- [x] Guard undo/redo, draft commit (sync/async), project discard/merge, presentation mutation and Control/Protection runtime operations.
+- [x] Cancel SLD, Control Ladder and Protection transient interactions on mode transitions; stop a running/paused Control scheduler before entering Study Mode.
+- [ ] Complete exhaustive public Application mutator/API and CommandType classification; verify no direct mutation bypass remains.
+- [ ] Make SLD, Control and Protection Inspector editing controls visibly read-only in Study Mode while keeping navigation, selection and property reads available.
+- [ ] Audit Study Mode study workflows and confirm Study Case/result operations do not mutate source engineering revision.
+- [ ] Verify all menu, toolbar, utility-rail, shortcut and direct UI entry points against the same mode policy.
+- [ ] Add/perform authorized verification and GUI acceptance; none was run in this batch.
+
+**Source-only status:** implementation is partial and in progress. Do not mark mode policy fully accepted until all open items above are closed.
