@@ -223,6 +223,9 @@ class MainWindow(QMainWindow):
         modes_menu.insertSeparator(study_menu.menuAction())
         study_menu.menuAction().setCheckable(True)
         study_menu.menuAction().setToolTip("Study workflows with base engineering data protected from modification.")
+        study_menu.menuAction().triggered.connect(
+            lambda _checked=False: self._select_workbench_mode("study")
+        )
         self._modes_menu = modes_menu
         self._study_mode_actions = study_actions
         self._edit_mode_action = edit_action
