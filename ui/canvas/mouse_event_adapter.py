@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import math
 from typing import Any, Optional
 
-from ui.core.qt import QGraphicsItem, QPoint, QPointF, Qt
+from ui.core.qt import QGraphicsItem, QPoint, QPointF, QRectF, Qt
 from ui.canvas.canvas_hit import CanvasHitKind, CanvasHitTarget
 
 
@@ -49,6 +49,7 @@ class MouseEventAdapter:
 
     DEFAULT_ENDPOINT_SNAP_RADIUS_DIP = 10.0
     MAX_ENDPOINT_SNAP_RADIUS_DIP = 64.0
+    WIRE_SELECTION_TOLERANCE_DIP = 6.0
 
     def __init__(
         self,
@@ -236,9 +237,50 @@ class MouseEventAdapter:
             except (TypeError, ValueError, AttributeError):
                 return CanvasHitTarget.none()
 
+        # The graphics item's shape remains a broad scene-space envelope for
+        # Qt's spatial index, but it cannot define the actual pointer tolerance:
+        # a fixed scene width changes apparent size as the viewport zoom changes.
+        # Query a conservative scene-space rectangle derived from the desired
+        # viewport-space tolerance, then perform the authoritative distance test
+        # after mapping each route's closest point back into viewport coordinates.
+        wire_candidates = list(candidates)
+        try:
+            broad_phase_radius = self._scene_radius_for_viewport_pixels(
+                point, self.WIRE_SELECTION_TOLERANCE_DIP
+            )
+            broad_phase = self._scene.items(
+                QRectF(
+                    x - broad_phase_radius,
+                    y - broad_phase_radius,
+                    2.0 * broad_phase_radius,
+                    2.0 * broad_phase_radius,
+                ),
+                Qt.ItemSelectionMode.IntersectsItemBoundingRect,
+                Qt.SortOrder.DescendingOrder,
+                transform,
+            )
+        except (TypeError, ValueError, AttributeError):
+            # Lightweight scene adapters may not implement the rectangle
+            # overload. Enumerating their items still preserves the exact
+            # viewport-space acceptance test below.
+            try:
+                broad_phase = self._scene.items()
+            except (TypeError, ValueError, AttributeError):
+                broad_phase = ()
+        known_wire_items = {id(item) for item in wire_candidates}
+        for item in tuple(broad_phase or ()):
+            if (
+                id(item) not in known_wire_items
+                and str(getattr(item, "connection_kind", "") or "").upper() == "SIMPLE_WIRE"
+                and callable(getattr(item, "insertion_target", None))
+            ):
+                wire_candidates.append(item)
+                known_wire_items.add(id(item))
+
+        viewport_pointer = transform.map(point)
         wire_hits = []
         terminal_hits = []
-        for item in tuple(candidates):
+        for item in tuple(wire_candidates):
             current = item
             while current is not None and not self._is_selectable(current):
                 parent = getattr(current, "parentItem", None)
@@ -250,7 +292,17 @@ class MouseEventAdapter:
                 terminal_hits.append(hit)
                 continue
             if hit.kind == CanvasHitKind.SIMPLE_WIRE_SEGMENT:
-                wire_hits.append(hit)
+                if hit.closest_point is None:
+                    continue
+                closest_viewport = transform.map(
+                    QPointF(float(hit.closest_point[0]), float(hit.closest_point[1]))
+                )
+                viewport_distance = math.hypot(
+                    float(closest_viewport.x()) - float(viewport_pointer.x()),
+                    float(closest_viewport.y()) - float(viewport_pointer.y()),
+                )
+                if viewport_distance <= self.WIRE_SELECTION_TOLERANCE_DIP:
+                    wire_hits.append((viewport_distance, hit))
                 continue
             # A terminal marker is above its owning equipment body in the
             # scene's z-order. Once one is found, lower-z symbol bodies must
@@ -291,9 +343,17 @@ class MouseEventAdapter:
 
         if not wire_hits:
             return CanvasHitTarget.none()
-        wire_hits.sort(key=lambda hit: (float(hit.distance), str(hit.core_connection_id or hit.draft_connection_id)))
-        nearest = wire_hits[0]
-        if len(wire_hits) > 1 and abs(float(wire_hits[1].distance) - float(nearest.distance)) <= 1e-6:
+        wire_hits.sort(
+            key=lambda candidate: (
+                candidate[0],
+                str(candidate[1].core_connection_id or candidate[1].draft_connection_id),
+            )
+        )
+        nearest_distance, nearest = wire_hits[0]
+        if (
+            len(wire_hits) > 1
+            and abs(wire_hits[1][0] - nearest_distance) <= 1e-6
+        ):
             # A true crossing/overlap has no uniquely implied electrical
             # target. Fail closed instead of choosing by Qt stacking order.
             return CanvasHitTarget.none()
