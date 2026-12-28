@@ -3240,3 +3240,12 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [x] Leave committed BusItem rendering, Core Bus identity and BusID + attachment-N endpoint contracts unchanged.
 - [ ] Visually verify Bus preview, placed authoring element and committed Bus at 0°, 90°, 180°, 270°, with non-default half-length/cardinality, mirror/scale combinations and wires attached at every boundary.
 - **Status:** SOURCE IMPLEMENTED — UNACCEPTED. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+## 2026-12-28 — SH-11 SLD authoring-control mode projection
+
+- [x] Project the Application-owned Edit/Study mode into the canonical SLD editor.
+- [x] Disable the SLD equipment Tool Shelf and Tool Settings in Study Mode.
+- [x] Preserve SLD canvas selection/navigation, Project Explorer and read-only Inspector access in Study Mode.
+- [x] Apply the mode projection to sld-editor from the existing composition-root transition, alongside Control, Protection and Study editors.
+- [ ] Confirm the Tool Shelf/Tool Settings disabled presentation, SLD selection and Inspector read-only behavior across all four discipline destinations in the GUI.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. Application remains the authorization authority. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
