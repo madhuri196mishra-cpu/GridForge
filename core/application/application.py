@@ -2468,6 +2468,7 @@ class Application:
         payload: Mapping[str, Any] | None = None,
     ) -> bool:
         """Append independently sourced field feedback; never infer it from Core."""
+        self._require_edit_mode("Protection field feedback recording")
         if self._protection_execution_audit_store is None:
             raise RuntimeError("Protection execution audit storage is not configured.")
         return self._protection_execution_audit_store.append_field_feedback(
@@ -8942,6 +8943,8 @@ class Application:
 
     def allocate_instrumentation_wiring_tag(self, record_kind: str):
         """Prepare a project-policy tag and candidate inventory without mutating the project."""
+        self._ensure_active()
+        self._require_edit_mode("Instrumentation wiring tag allocation")
         with self._execution_lock:
             return self._active_instrumentation_wiring_service().allocate_tag(record_kind)
 
