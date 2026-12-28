@@ -731,3 +731,11 @@ The newly supplied ETAP Load Flow Analysis screenshot is a direct main-window ar
 - Removed SLD, Control, Protection and Studies from the persistent top navigation toolbar to avoid duplicate selectors. Project, Libraries and Reports remain separate focused destinations.
 - Study Mode check state follows the active canonical workspace. No new workspace/action authority was added.
 - Source-level implementation only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI checks. Visual menu spacing and interaction acceptance remain pending.
+
+
+### SH-11 VIS-WIRE-01 — committed-wire stale realization correction (2026-12-28)
+
+- Corrected ui/canvas/sld_canvas_render_system.py: if a committed connection's new route or graphics realization fails, the renderer now retires the previous visible realization via _remove_realized() before publishing CONNECTION_REALIZATION_FAILED.
+- The obsolete render signature is cleared so the next synchronization attempts a fresh realization rather than taking the unchanged-signature reuse shortcut.
+- Cleanup continues to use the renderer's ownership-aware deactivation/unregistration path. If cleanup is incomplete, the helper retains the hidden item for retry; Core connection and endpoint identity are not changed.
+- **Status:** SOURCE CORRECTED; RUNTIME / GUI ACCEPTANCE OPEN. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
