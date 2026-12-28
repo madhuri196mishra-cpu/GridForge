@@ -332,12 +332,9 @@ class SymbolPreviewItem(QGraphicsItem):
         return tuple(points)
 
     def boundingRect(self) -> QRectF:
-        return QRectF(
-            -self._definition.width / 2.0,
-            -self._definition.height / 2.0,
-            self._definition.width,
-            self._definition.height,
-        )
+        """Use the same primitive-aware bounds as committed EquipmentItem."""
+        x, y, width, height = self._definition.local_bounds
+        return QRectF(x, y, width, height)
 
     def paint(self, painter: QPainter, option: Any, widget: Any = None) -> None:
         del option, widget
