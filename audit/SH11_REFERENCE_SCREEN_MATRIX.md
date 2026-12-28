@@ -759,3 +759,10 @@ The newly supplied ETAP Load Flow Analysis screenshot is a direct main-window ar
 - Added one `_bus_attachment_definition()` path that retains local Bus span/cardinality but neutralizes definition orientation. Both endpoint marker creation and snap_points() use it; the parent transform applies orientation once to visible symbol and attachments.
 - Committed BusItem / PresentationBootstrap paths remain unchanged.
 - **Disposition:** source implementation only. Compare preview, placed authoring Bus and committed Bus at cardinal orientations and across attachment indices; confirm wire endpoint alignment against the 57-reference SH-11 pack. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run; SH-11 remains PARTIAL.
+
+### SH-11 mode-aware SLD authoring surface — 2026-12-28
+
+- The SLD Tool Shelf and Tool Settings are now projected from the Application-owned Edit/Study mode.
+- Study Mode disables these authoring-only controls while preserving the drawing canvas, equipment selection/navigation, Project Explorer and Inspector for read-only inspection.
+- This is an interaction-policy requirement complementary to the reference layout; it does not claim pixel-level visual parity.
+- Source fetch-back only. Confirm disabled-state legibility, available inspection/navigation actions and all responsive layouts in an authorized GUI session. SH-11 remains PARTIAL.
