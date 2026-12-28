@@ -10986,7 +10986,9 @@ class Application:
         a separate ProtectionSystem decision cache. It never replaces the live
         Application runtime and never dispatches trip actions.
         """
+        self._require_study_mode("Protection Study snapshot evaluation")
         with self._execution_lock:
+            self._require_study_mode("Protection Study snapshot evaluation")
             lifecycle = self.project_lifecycle
             if not lifecycle.has_project or lifecycle.state != "ACTIVE" or lifecycle.context is None:
                 raise RuntimeError("Protection Study evaluation requires an active project.")
