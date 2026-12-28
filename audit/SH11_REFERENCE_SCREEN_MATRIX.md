@@ -740,3 +740,10 @@ The newly supplied ETAP Load Flow Analysis screenshot is a direct main-window ar
 - [x] Preserve the canonical Core connection, source/target endpoint identities and topology; report CONNECTION_REALIZATION_FAILED after retirement.
 - [ ] Verify failed route calculation, failed graphics construction, snap/selection unregistration retry and subsequent successful synchronization in the authorized GUI/test tranche.
 - **Disposition:** source correction integrated on the #2022 working branch; runtime/GUI acceptance remains open. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+
+### SH-11 SLD — VIS-DRAW-04 symbol primitive bounds and clipping (2026-12-28)
+- The built-in catalogue declares a 56×40 logical frame while several line primitives terminate at x=±28; their paint pen and EquipmentItem's wider line-hit stroker extend outside that frame. SymbolPreviewItem previously used only width/height, while EquipmentItem used its hit-path bounds, so preview, committed scene indexing and palette fitting did not share one outer bound.
+- Added SymbolDefinition.local_bounds: union of the declared frame, supported primitive geometry, paint-pen expansion and the committed line-hit/antialias envelope. Committed and preview graphics now consume this same rectangle; PaletteSymbolAdapter fits and centers its pixmap using it as well.
+- EquipmentItem.shape() remains the existing precise semantic hit path; symbol primitives, terminal anchors, catalogue IDs and Core/endpoint identity are unchanged.
+- **Disposition:** source implementation only. Compare all built-in and selected variants at palette, placement preview and committed canvas sizes, including high-DPI, text glyphs, line caps, selection and obstacle spacing. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run; SH-11 remains PARTIAL.
