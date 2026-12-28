@@ -1813,6 +1813,9 @@ def _build_application_impl(
         if normalized not in {"edit", "study"}:
             raise ValueError("Workbench mode must be 'edit' or 'study'.")
         if normalized != gridforge_application.workbench_mode.value:
+            scheduler_state = gridforge_application.control_scheduler_state
+            if scheduler_state in {"running", "paused"}:
+                gridforge_application.stop_control_scheduler()
             # A mode transition must not leave an equipment placement, wire,
             # Ladder connection/reorder, or Protection binding preview active.
             tool_manager.cancel()
