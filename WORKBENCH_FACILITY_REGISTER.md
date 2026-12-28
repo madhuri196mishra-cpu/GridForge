@@ -502,3 +502,8 @@ Baseline: #1696 head 799aa57b97f2555b2f61d318febaf02f78866cf8.
 - Activation generation is a transient Application fence, not durable engineering identity. Preserve project/document scope and monotonic revisions; distinguish presentation revision from engineering-authoring revision.
 - Consumer transition matrix covers Tool Shelf placement, Inspector, WireTool/SnapSystem, deletion, transforms, route editing, insertion, canvas composition, persistence/recovery, undo/redo, studies and cross-workspace interfaces.
 - Detailed report: `audit/SLD_SINGLE_DOCUMENT_FIELD_MIGRATION_MATRIX_AND_SCHEMA_2026-12-28.md` (commit c502882). Status: design/source study only; no production implementation or runtime acceptance.
+
+### 2026-12-28 — SH-11 VIS-DRAW-04 symbol bounds and clipping
+- Added one renderer-neutral SymbolDefinition.local_bounds contract including declared dimensions, primitive paint extents, line stroke expansion and committed hit-test envelope.
+- Applied the same bounds to committed EquipmentItem, transient SymbolPreviewItem and PaletteSymbolAdapter fitting. Precise committed selection shape and all symbol/terminal identities remain unchanged.
+- Source implementation only; catalogue-wide palette/preview/committed visual and high-DPI acceptance remains pending. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
