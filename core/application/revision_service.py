@@ -31,6 +31,8 @@ class RevisionService:
     _TOPOLOGY_COMMANDS = frozenset({
         "model.connect_terminal", "model.disconnect_terminal", "model.reconnect_terminal",
         "connectivity.create_simple_wire", "connectivity.remove_simple_wire",
+        "connectivity.reconnect_simple_wire",
+        "connectivity.replace_committed_simple_wire",
         "connectivity.create_junction", "connectivity.remove_junction",
         "network.commit_draft", "model.create_bus", "model.delete_bus", "model.create_line", "model.delete_line",
         "model.create_transformer", "model.delete_transformer",
@@ -231,13 +233,10 @@ class RevisionService:
             raise TypeError("command must be a Command")
         command_type = command.command_type
         if command_type == "sld.delete_selection_batch":
-            core_delete_types = {
-                "model.delete_bus", "model.delete_transformer",
-                "model.delete_breaker", "connectivity.remove_simple_wire",
-            }
             return any(
-                getattr(child, "command_type", None) in core_delete_types
+                cls.is_topology_command(child)
                 for child in tuple(command.payload.get("commands", ()))
+                if isinstance(child, Command)
             )
         # Measurement/protection equipment is not conductive topology. Its
         # creation or engineering/protection updates must never acquire a
@@ -375,27 +374,47 @@ class RevisionService:
 
     def record_selection_batch(
         self, command: Command, *, has_core_mutation: bool,
+        has_topology_mutation: bool = False,
         topology_revision: int | None = None,
     ) -> ProjectRevision:
-        """Record one mixed Core/SLD selection delete as one revision transition."""
+        """Record one mixed Core/SLD delete with separate model/topology revision effects."""
         if not isinstance(command, Command) or command.command_type != "sld.delete_selection_batch":
             raise ValueError("record_selection_batch requires sld.delete_selection_batch.")
-        if not isinstance(has_core_mutation, bool):
-            raise TypeError("has_core_mutation must be an explicit bool.")
-        if has_core_mutation:
+        if not isinstance(has_core_mutation, bool) or not isinstance(has_topology_mutation, bool):
+            raise TypeError("Core and topology mutation flags must be explicit bool values.")
+        if has_topology_mutation and not has_core_mutation:
+            raise ValueError("A topology mutation in a selection batch must also be a Core mutation.")
+        if has_topology_mutation:
             if not isinstance(topology_revision, int) or isinstance(topology_revision, bool):
-                raise ValueError("A Core selection delete requires the committed topology revision.")
+                raise ValueError("A topology-changing selection delete requires the committed topology revision.")
             if topology_revision < self._current.topology_revision:
                 raise ValueError("topology_revision must not move backwards.")
         elif topology_revision is not None:
-            raise ValueError("A presentation-only selection delete cannot supply topology_revision.")
+            raise ValueError("A selection delete without topology mutation cannot supply topology_revision.")
+        deleted_types = {
+            child.command_type.removeprefix("model.delete_")
+            for child in tuple(command.payload.get("commands", ()))
+            if isinstance(child, Command)
+            and child.command_type.startswith("model.delete_")
+        }
+        instrumentation_types = {
+            "current_transformer", "potential_transformer", "pt",
+            "capacitive_voltage_transformer", "cvt",
+        }
+        protection_equipment_types = {"relay"}
         next_revision = ProjectRevision(
             model_revision=self._current.model_revision + int(has_core_mutation),
-            topology_revision=(topology_revision if has_core_mutation else self._current.topology_revision),
+            topology_revision=(topology_revision if has_topology_mutation else self._current.topology_revision),
             presentation_revision=self._current.presentation_revision + 1,
             persisted_revision=self._current.persisted_revision,
-            instrumentation_revision=self._current.instrumentation_revision,
-            protection_equipment_revision=self._current.protection_equipment_revision,
+            instrumentation_revision=(
+                self._current.instrumentation_revision
+                + int(bool(deleted_types & instrumentation_types))
+            ),
+            protection_equipment_revision=(
+                self._current.protection_equipment_revision
+                + int(bool(deleted_types & protection_equipment_types))
+            ),
             protection_configuration_revision=self._current.protection_configuration_revision,
         )
         return self._record_transition(next_revision, command_id=str(command.command_id))

@@ -1,3 +1,24 @@
+2026-12-24 SH-11 SLD Explorer/Inspector source reconciliation: reviewed ProjectPanelWidget, EquipmentPanelWidget, PropertiesPanelWidget, MessagesPanelWidget and SLDEditor composition. Project Explorer is a read-only canonical hierarchy with equipment selection synchronization and exact project-document navigation; Equipment Library separately owns canonical catalogue search/category filtering and tool activation/drag. This is an intentional source separation, not a confirmed defect. Inspector has scrollable engineering forms, transformer/CT/PT-CVT/phase-domain specialist editors, validation/commit diagnostics, Apply/Commit, Commit Network and batch editing. Messages has search, severity/stream/source filters and diagnostic navigation. No further source defect justified a code change; rendered density, region proportions and diagnostics visibility require GUI comparison. SH-11 remains PARTIAL. No tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks.
+
+2026-12-24 SH-11 SLD source correction: corrected SH11-SLD-SRC-01 in ui/editors/common/tool_shelf.py. ToolShelf.__init__ now resolves canonical StyleTokens immediately after QWidget initialization, before reading tool_shelf_min_width_px or tool_shelf_search_min_width_px; removed the later redundant local resolution. Source fetch-back confirms ordering. No tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks; runtime verification deferred. SH-11 remains PARTIAL.
+
+2026-12-24 SH-11 SLD reference pass: reopened the original 57-images.zip and corrected the former over-broad SLD family assignment. The current direct SLD/network reference set is archive ordinals 4, 6, 8, 13, 24, 26, 38, 44, 46 and 49. Logic/control (2, 18, 32, 35, 52), administration (22, 31), report (29), dashboard (40), protection coordination (50), cabinet wiring (39) and hybrid electrical/protection (19) are explicitly separated. Mapped these originals to SLDEditor, ToolShelf, ProjectPanelWidget/EquipmentPanelWidget, PropertiesPanelWidget and MessagesPanelWidget in audit/SH11_REFERENCE_SCREEN_MATRIX.md. Confirmed source defect SH11-SLD-SRC-01: ToolShelf reads local tokens before resolving it. Also recorded that Project Explorer hierarchy search and Equipment Library search are separate surfaces. No application code changed pending the requested discrepancy-first review. Source fetch only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks. SH-11 remains PARTIAL; GUI discrepancy and acceptance status remain unverified.
+
+2026-12-24 SH-11: reviewed all five contact sheets from Library 57-images.zip; classified 54 unique images into electrical SLD/network, Protection/TCC, Control/logic, Studies/transient and project/library/results/report families. Added audit/SH11_REFERENCE_SCREEN_MATRIX.md with ordinal-to-family and source-surface mapping. This is preliminary family classification only: exact GridForge screen correspondence, individual-image detail review, discrepancy logging and GUI acceptance remain outstanding. SH-11 stays PARTIAL. No tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks.
+
+[2026-12-24] SH-11 / GF-MASTER-0148 — Results/transient layout inventory disposition: source inventory confirms the transient playback view's only outer vertical layout and its signal, playback and event-header horizontal rows now resolve spacing from StyleTokens. The Results, archive, comparison, catalogue and report layouts in engineering_workspace_tabs.py already use shared token margins/spacing; the outer workspace host intentionally retains zero margins. No additional nested layout-spacing correction is justified by source evidence. Do not invent list/chart heights or alter stretch factors without the per-screen reference mapping. Full 57-image reference-to-screen comparison and authorized GUI acceptance remain outstanding; status stays PARTIAL. Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks.
+[2026-12-24] SH-11 / GF-MASTER-0148 — Transient Results layout spacing: applied the shared StyleTokens spacing scale to the transient result view's outer content layout, signal selector row, playback controls row and event timeline header. Existing widget order, focus order, playback timing, source-sample navigation, chart/table dimensions and event behavior are unchanged. Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks. SH-11 remains PARTIAL pending full reference comparison and authorized GUI acceptance.
+[2026-12-24] SH-11 / GF-MASTER-0148 — Protection dialog and analytical panel spacing: applied the existing shared StyleTokens spacing scale to the Protection Function Authoring dialog (outer margins, vertical spacing and dynamic form spacing), ANSI Function Catalogue, TCC panel and Coordination Results panel. This is presentation-only; dialog fields, tab order, commands, chart data, study evidence and action behavior are unchanged. Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks. SH-11 remains PARTIAL pending detailed reference comparison and authorized GUI acceptance.
+[2026-12-24] SH-11 / GF-MASTER-0148 — Protection analytical plot dimensions: added semantic StyleTokens for the Protection TCC chart minimum height (260 px) and coordination-study plot minimum height (280 px), then applied them in `ui/protection/protection_engineering_panels.py`. Both dimensions remain unchanged; this centralizes presentation ownership without changing chart data, axes, study results, or interaction. Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks. SH-11 remains PARTIAL pending full reference comparison and authorized GUI acceptance.
+[2026-12-24] SH-11 / GF-MASTER-0148 — Protection/Results semantic height dimensions and topology token-scope correction: added named StyleTokens for Protection canvas minimum height, Study and transient chart minimum heights, transient boundary comparison minimum height, and commit-diagnostic list maximum height. Applied them in `ui/protection/protection_workspace.py`, `ui/workspace/engineering_workspace_tabs.py`, `ui/panels/transient_result_view.py` and `ui/panels/default_panels.py`. Also corrected `TopologyWorkspaceView.__init__` to resolve its local StyleTokens before using tokenized layout margins/spacing; this closes a source-level unbound-local defect introduced during prior SH-11 tokenization. Existing default dimensions and data/action behavior are preserved. Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks. SH-11 remains PARTIAL pending full reference comparison and authorized GUI acceptance.
+[2026-12-24] SH-11 / GF-MASTER-0148 — semantic engineering layout dimensions: `ui/styling/style_tokens.py` now owns named minimum-width tokens for the Tool Shelf/search field, project-state toolbar label, Study authoring inputs, and Control Inspector/canvas regions. `tool_shelf.py`, `main_window.py`, `study_cases_panel.py` and `control_workspace.py` consume those tokens instead of local numeric literals. Existing dimensions and workspace geometry behavior are preserved; tokens do not override user-resized splitter state. Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks. SH-11 remains PARTIAL pending per-reference screen comparison and authorized GUI acceptance.
+**2026-12-24 — SH-11 reference-pack inventory review:** inspected all 57 image entries in Library artifact `57-images.zip` using contact sheets; SHA-256 deduplication confirms 54 unique references and exact duplicate pairs 29/30, 35/36 and 51/52. The unique references span SLD/network modelling, control/logic diagrams, protection coordination and relay settings, study plots, equipment/property views, workspaces and engineering reports. This establishes the visual reference inventory, not a completed pixel-level product comparison: per-reference mapping to current GridForge screens and authorized GUI acceptance remain open.
+[2026-12-24] SH-11 / GF-MASTER-0148 — graphics typography tokenization: `ui/styling/style_tokens.py` now defines a semantic micro-text size for dense engineering annotations, and `ui/styling/presentation_style.py::visual_font` resolves title, section, engineering and annotation roles from the active StyleTokens. Existing numeric sizes (13/11/9/8 pt) are preserved by the defaults; theme overrides now reach QGraphics labels and symbols through the existing resolver. Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks. SH-11 remains PARTIAL pending detailed 57-reference comparison and authorized GUI acceptance.
+[2026-12-24] SH-11 / GF-MASTER-0148 — SLD contextual action-strip consistency: `ui/canvas/graphics_view.py` no longer applies a widget-local hard-coded stylesheet to the transient selection toolbar. Its background, border, foreground, hover state, button density and layout rhythm now resolve through the existing StyleManager-published StyleTokens and shared QSS. The overlay remains viewport-only and selection/action behavior is unchanged. Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks. SH-11 remains PARTIAL pending 57-image comparison and authorized GUI acceptance.
+**2026-12-24 — SH-11 Studies/Reports density consistency:** `ui/workspace/engineering_workspace_tabs.py` now uses canonical StyleTokens for the Study Results, transient/archive, comparison, execution catalog and engineering-report layout margins and spacing. The outer workspace host's zero-margin composition is preserved. No application lifecycle or engineering behavior changed; runtime/GUI acceptance remains deferred.
+
+**2026-12-24 — SH-11 SLD header consistency:** `ui/editors/sld/sld_editor.py` now consumes the shared StyleTokens spacing scale for header margins. The editor's zero-margin root and four-region splitter geometry are intentionally preserved. Source-only; no runtime or visual acceptance is claimed.
+
 | GF-MASTER-0037 | Batch 1A semantic-event provenance; historical Application mutation findings | Application | Command/transaction/history | Application mutation, transaction, SLD reconciliation, undo/redo and semantic-event ordering | CRITICAL | **STATICALLY VERIFIED — CLOSED** | Creation and update pre-commit reconciliation consume authoritative transaction-visible Core objects from ApplicationResult.value; CommandManager remains the sole command/transaction/history boundary; semantic publication remains post-commit | Prevents active-transaction SLD reconciliation from treating ReadModels as authoritative mutation state | One Command → one Transaction → Core + SLD pre-commit reconciliation → commit → history → semantic event → read projection | Yes |
 
 **Purpose:** lossless audit-register consolidation; no production remediation.
@@ -150,8 +171,10 @@ The following `GF-INT` findings are the authoritative current-head batch entries
 | GF-INT-083 | Project loading restores Core network and persistent SLD presentation before project-state activation | PASS / CLOSED | CLOSED | `core/application/project_lifecycle.py`; `open_project()` loads and validates the project, deserializes persistent presentation, activates the Network, installs ProjectContext/presentation, then activates project state. | GF-INT-084; GF-INT-085; GF-MASTER-0031 |
 | GF-INT-084 | Persisted SLD state is restored rather than regenerated during project opening | PASS / CLOSED | CLOSED | `core/application/project_lifecycle.py`; persistent presentation is deserialized and installed when present rather than discarded and reconstructed. | GF-INT-075; GF-INT-083; GF-INT-085 |
 | GF-INT-085 | Project-state activation still requires end-to-end proof that restored SLD state is not overwritten during immediate reconciliation | MEDIUM/HIGH | OPEN | `core/application/project_lifecycle.py`; project-state activation callback and SLD synchronization path; required invariant is restore → bind → reconcile semantic projection → preserve user geometry. | GF-INT-072; GF-INT-076; GF-INT-077; GF-INT-083; GF-INT-084 |
-| GF-INT-086 | SLDDocument dirty state and SLDState local-view dirty state have unclear load semantics | MEDIUM | OPEN | `ui/sld/sld_controller.py`; `ui/sld/sld_document.py`; `ui/sld/sld_state.py`; `replace_document()` resets controller/local state without clearly establishing the authoritative clean baseline for the loaded SLDDocument. | GF-INT-074; GF-INT-083; GF-INT-084; persistence/load lifecycle |
-| GF-INT-087 | Remove-node command can implicitly remove multiple SLD connections | MEDIUM | OPEN | `ui/sld/sld_model.py`; `core/application/services/sld_service.py`; removing one node automatically removes all attached SLD connections while command payload contains only node ID. | GF-INT-079; GF-INT-080; GF-MASTER-0037 |
+| GF-INT-086 | SLDDocument dirty state and SLDState local-view dirty state have unclear load semantics | MEDIUM | REMEDIATED — VERIFICATION DEFERRED | `ui/sld/sld_controller.py`; document replacement and ProjectLoaded reconciliation reset only transient `local_view_dirty`; replacement document `modified` state remains untouched and DocumentManager remains the persistent dirty authority. Source regressions cover replacement, document switch and failed replacement; not executed. | GF-INT-074; GF-INT-083; GF-INT-084; persistence/load lifecycle |
+| GF-INT-087 | Remove-node command can implicitly remove multiple SLD connections | MEDIUM | REMEDIATED — VERIFICATION DEFERRED | `core/application/services/sld_service.py`; `ui/sld/sld_controller.py`; `core/application/bootstrap.py`; node removal now rejects any attached connection unless it is explicitly removed as a child in the same dependency-closed Application batch. Controller composes engineer-owned connection children; bootstrap preflight rejects omissions; Core-backed relationships remain Core/Application-owned. Source regressions added; not executed. | GF-INT-079; GF-INT-080; GF-MASTER-0037 |
+| GF-INT-088 | Explicit Bus attachment conductor inventory can be duplicated when the phase-domain graph derives connected branch paths | MEDIUM | REMEDIATED — VERIFICATION DEFERRED | `core/network/phase_domain_conductor_network.py`; the SLD-derived graph now indexes explicit `BUS_CONDUCTOR` nodes by exact Bus ID, attachment ID and conductor role, then reuses that canonical node when branch construction reaches the same slot. Duplicate explicit claims for one attachment/role fail closed. Source regressions cover reuse and ambiguity; not executed. | SLD-42; physical conductor topology; GF-INT-087 |
+| GF-INT-089 | Semantic SLD selection deletion omits supported equipment types from dependency preflight, project history, revision classification, semantic events, runtime freshness and SLD reconciliation | HIGH | REMEDIATED — VERIFICATION DEFERRED | `core/application/bootstrap.py`; selection preflight resolves every typed `model.delete_*` command against the shared equipment-delete capability registry, includes all selected Core equipment in incident-wire dependency closure, and orders every supported delete after connection removal. `core/application/application.py` and `core/application/revision_service.py` distinguish Core model mutation from conductive-topology mutation, preserve project-scoped history, publish correct Network/Topology events, reconcile every deleted SLD node, advance instrumentation/relay freshness, and transactionally recompose Protection runtime for CT/PT/CVT/Relay deletion and history. Line/Cable retain branch-lead cleanup. Source regressions cover all registered equipment types, freshness classification, runtime recomposition, and connected-Bus delete/undo/redo; not executed. | SLD-43; equipment deletion capability registry; Protection runtime lifecycle; GF-INT-086 / GF-INT-087 |
 
 ## Batch 8/9 cross-reference register
 
@@ -164,6 +187,8 @@ The following `GF-INT` findings are the authoritative current-head batch entries
 - `GF-INT-085 ↔ GF-INT-077`
 - `GF-INT-086 ↔ persistence/load lifecycle`
 - `GF-INT-087 ↔ GF-INT-079 / GF-INT-080`
+- `GF-INT-088 ↔ SLD-42 / physical conductor topology`
+- `GF-INT-089 ↔ SLD-43 / typed equipment deletion / project revision tracking`
 
 Earlier relationships retained:
 
@@ -2000,3 +2025,291 @@ The `QEvent` dependency is imported through `ui.core.qt`, and `QEvent` is export
 Static inspection supports the pending-state checks, geometry guard, flag-clear ordering, editor show/resize retry path, nested-splitter event filter, Qt-boundary export, and retained targeted/maximize-restore sizing logic. This does not establish actual Qt event ordering or rendered visual results. Initial sizing after visibility, nested-splitter realization, preservation of user-adjusted positions, and maximize/restore behavior remain runtime verification criteria. UI Batch 1 is not declared fully closed until those criteria are verified separately.
 
 **Change boundary:** no production source changes were made for this register reconciliation.
+
+
+## 2026-12-18 — GF-MASTER-0123 Control diagnostic navigation identity and project-scope correction
+
+| Master ID | Finding | Severity | Status | Resolution evidence |
+|---|---|---|---|---|
+| GF-MASTER-0123 | Control diagnostic navigation did not fully validate action/interlock/component/input/source identity and project-scoped read-model ownership | HIGH | CORRECTED — VERIFICATION DEFERRED | `core/application/control_diagnostic_navigation.py` resolves exact Control action, component, interlock, input and four-part source identities with distinct resolved/missing/partial/ambiguous outcomes; `Application.resolve_control_diagnostic_navigation()` validates active project/read-model identity under the execution lock; `ui/control/control_workspace.py` rechecks project/read-model/activation generation before SelectionManager selection and presents matched input/source evidence. |
+
+**Verification boundary:** source inspection and GitHub fetch-back only. Tests, imports, compilation, CI/workflows, startup, runtime, GUI and numerical checks were not run. This finding is not closed and no issue was closed.
+
+
+## 2026-12-18 — GF-MASTER-0124 Control scheduler in-flight cancellation and UI thread-affinity gap
+
+| Master ID | Finding | Severity | Status | Evidence / required correction |
+|---|---|---|---|---|
+| GF-MASTER-0124 | A running Control cycle executes synchronously on the UI thread under the Application execution lock; Stop rejects in-flight cycles and synchronous event subscribers call Qt projections directly | HIGH | OPEN — ARCHITECTURE REQUIRED | `Application.poll_control_scheduler()` synchronously calls `execute_control_cycle()`; `stop_control_scheduler()` raises while a cycle is in flight; `LogicEngine.evaluate()` / `ControlEngine.evaluate()` lack cancellation checkpoints; `ApplicationEventBus.publish()` synchronously invokes `ControlUpdateCoordinator.refresh()`, which directly refreshes Qt canvas/UI. Implement cancellation-aware execution with a queued UI event/projection boundary while preserving atomic evaluate-to-dispatch and project fencing. |
+
+**Disposition:** CTL-11 remains PARTIAL and is the next implementation priority. No unsafe worker-thread shortcut was introduced. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. Finding remains open; no issue was closed.
+
+## 2026-12-19 — Selective Panda #1936 reconciliation: inactive SLD replacement
+
+Panda #1936 is an open contribution against root `main`; it is not copied wholesale into the engineering-workbench line. Re-audit confirmed that the current engineering-workbench base already contains explicit CANCEL handling before the clean-state fast path, the SLD asynchronous Future/UI-thread completion bridge, DocumentManager manager-owned dirty-state preservation, logical inactive-document/view preservation, and WorkspaceRealizer rollback metadata clearing. Those corrections were not duplicated.
+
+### GF-MASTER-0125 — CORRECTED — VERIFICATION DEFERRED
+
+`ProjectWorkspaceApplicationAdapter.replace_document()` unconditionally called `Application.activate_presentation(replacement)` and the presentation bridge even when the replaced SLD document was inactive. This contradicted the lifecycle's active-document/view preservation and could redirect the authoritative SLD presentation to a background tab.
+
+Correction: capture whether the replacement identity is the active document; only update Application presentation and the bridge for an active replacement. Failure rollback restores those presentation owners only when this operation had changed them.
+
+Regression source: `test_adapter_replacing_inactive_document_does_not_switch_application_presentation`.
+
+**Verification:** source/test fetch-back only. The regression test was not run; no imports, compilation, CI/workflows, startup, runtime or GUI checks were run.
+
+### PR #1936 register warning
+
+PR #1936 proposes GF-MASTER-0123 and GF-MASTER-0124 for document dirty-state and SLD async completion. On this engineering-workbench base those identifiers already belong to Control diagnostic navigation and the CTL-11 cancellation architecture gap. Its conflicting register rows are not imported. This separate finding uses GF-MASTER-0125.
+
+### Subsequent lifecycle integration chronology — PRs #1940 and #1941
+
+The #1936 reconciliation must be read against the later root lifecycle baseline, not as an instruction to copy its branch wholesale:
+
+- **Panda #1940 — merged into #1696:** retryable Canvas/Control/Protection teardown, subscription ownership and rollback-safe cleanup paths. These changes are already part of the root integration baseline and must not be re-imported.
+- **Panda #1936 — selective only:** workspace transition rollback, presentation recovery and PluginRegistry cleanup-pending safeguards were reconciled individually. Its broad branch remains open and is not a merge candidate as a whole.
+- **Panda #1941 — merged into #1696:** the inactive SLD replacement correction recorded as GF-MASTER-0125. It prevents an inactive document replacement from redirecting the active Application presentation.
+
+The current #1696 integration head after these contributions is tracked by the PR itself. Root audit identifiers GF-MASTER-0123 and GF-MASTER-0124 remain assigned to their existing Control findings; no Panda identifier proposal may overwrite or repurpose them. GF-MASTER-0125 is the distinct inactive-document presentation finding.
+
+**Register integrity:** the root CSV contains 124 unique Master IDs, zero duplicates, highest GF-MASTER-0125. GF-MASTER-0122 is absent from the current CSV; it is not backfilled or silently renumbered.
+
+**Acceptance boundary:** source integration and fetch-back are not runtime acceptance. Tests, imports, compilation, CI/workflows, startup, runtime and GUI checks remain unexecuted.
+
+
+
+## 2026-12-23 — GF-MASTER-0132: dependency-ordered shell shutdown
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** Static source review found that the composition cleanup queue disposed UI update delivery, subscriptions and Control/Protection workspace services before calling `UILifecycle.close()`. The queue also scheduled `WorkspaceController.close()` separately even though the lifecycle already owns it as its workspace-teardown callback. A failed document-close or workspace-teardown stage could therefore be followed by disposal of dependencies needed for a later retry, and the workspace close could be invoked twice.
+
+**Correction:** `UILifecycle.close()` now executes before the remaining normal-shutdown cleanup queue. Startup-failure cleanup likewise attempts the lifecycle first and returns immediately on failure, retaining all later resources for retry. The lifecycle performs document close, workspace teardown and presentation cleanup in strict dependency order; a failed stage raises immediately and remains retryable. Duplicate `WorkspaceController.close()` queue entries were removed from both lifecycle-owned paths. Only after lifecycle completion does the shell dispose event delivery, observers, remaining workspace resources, plugins and Application services.
+
+**Verification boundary:** source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. SH-12 remains PARTIAL pending subscription-owner audit, stale-selection invalidation, project-scoped service disposal and lifecycle acceptance.
+
+**Identifier allocation (reconciled 2026-12-23):** GF-MASTER-0126 through GF-MASTER-0129 are assigned to the four Panda #1970 lifecycle findings. Panda proposals GF-MASTER-0130/0131 are superseded by canonical SH-12 records GF-MASTER-0132/0133. Canonical SH-12 records GF-MASTER-0132 through GF-MASTER-0137 remain unchanged.
+
+
+## 2026-12-23 — GF-MASTER-0133: composition-owned timer lifecycle
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** Static source review found that the DraftNetwork commit polling timer was parented to the window but not registered with composition cleanup, while delayed workspace projection retries used `QTimer.singleShot` and therefore had no cancellable owner during project transitions or shell replacement.
+
+**Correction:** added `OwnedTimerRegistry`, which attempts every owned timer stop and retains failed stops for cleanup-queue retry. The DraftNetwork commit polling timer is registered. Workspace projection retries now use window-parented single-shot `QTimer` instances registered with shell-wide and transition-scoped timer owners; a newer committed workspace transition cancels obsolete retry timers, and shell cleanup stops remaining timers. Generation fencing remains as a second stale-callback guard. Cleanup queues now support stop-on-first-failure and retain all unattempted dependent operations for retry.
+
+**Verification boundary:** source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. SH-12 remains PARTIAL pending complete subscription ownership, stale-selection invalidation, project-scoped service disposal and lifecycle acceptance.
+
+
+## 2026-12-23 — Current canonical register count after SH-12 corrections
+
+Current canonical CSV snapshot (reconciled 2026-12-24): **146 primary Master ID records, 146 unique IDs, zero duplicate primary IDs**. Whole-file scan: **159 GF-MASTER token occurrences and 146 distinct token values**; repeated aliases and relationship references are not duplicate primary records. Repeated textual references include GF-MASTER-0016 (3), GF-MASTER-0040 (3), GF-MASTER-0042 (2), GF-MASTER-0073 (2), GF-MASTER-0091 (2), GF-MASTER-0094 (2), GF-MASTER-0099 (2), GF-MASTER-0126 (3), GF-MASTER-0132 (2), and GF-MASTER-0137 (2). GF-MASTER-0122 remains present and unchanged. GF-MASTER-0126 through GF-MASTER-0129 remain assigned to Panda #1970 findings; canonical SH-12 findings GF-MASTER-0132 through GF-MASTER-0145 remain distinct and unchanged. Panda proposals GF-MASTER-0130/0131 are superseded by canonical GF-MASTER-0132/0133. Panda PR #1973's two lifecycle regression-test files were reviewed but are not copied in this source-only tranche; test integration is deferred per current implementation scope.
+
+
+## 2026-12-23 — GF-MASTER-0134: transient selection scope invalidation
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** The canonical `SelectionManager` is shared by SLD, Control and Protection and owns transient UI identities. Static review found that committed project/document identity transitions refreshed the workspace projections but did not centrally invalidate selection identities belonging to the previous active scope. An identity reused in a newly opened project/document could therefore appear selected even though it referred to a different engineering object.
+
+**Correction:** `main.py` now tracks the active project/document identity tuple at the workspace event boundary. On a committed event whose project or active document identity changes, it clears the canonical SelectionManager before projection synchronization. Events that preserve the same scope—including rollback publication restoring the original project/document—retain the existing selection. This remains UI-only and does not alter Core or persisted engineering data.
+
+**Verification boundary:** source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. SH-12 remains PARTIAL pending complete observer/subscription ownership, project-scoped service disposal and lifecycle acceptance.
+
+
+## 2026-12-23 — GF-MASTER-0135: retryable project-scoped solver disposal
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** Static review found that `Application._run_project_transition_locked()` invalidated the outgoing `SimulationSessionService` and called `MultiPluginSolverOrchestrator.close()` after a project activation committed, but did not retain a distinct pending-disposal obligation when one or more plugin solver `close()` callbacks failed. The orchestrator already retains failed solver instances and removes successfully closed instances, but Application did not gate the next project activation on discharging the remaining instances.
+
+**Correction:** Application now marks outgoing project-scope cleanup pending before closing the orchestrator. If any close or session re-arm step fails, the pending flag remains set. Before any subsequent project activation, Application retries orchestrator disposal and only then calls `SimulationSessionService.prepare_for_new_project()`. A failed retry blocks the next activation rather than allowing another project to proceed with an unresolved outgoing solver owner. This uses the orchestrator's existing per-instance retry behavior and does not alter solver physics or project data.
+
+**Verification boundary:** source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. SH-12 remains PARTIAL pending other project-scoped service/observer audits and lifecycle acceptance.
+
+
+## 2026-12-23 — GF-MASTER-0136: single ordered MeasurementChannelService activation
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** Source tracing found two project-state activation owners for the same MeasurementChannelService in the canonical bootstrap. `Application.attach_project_lifecycle()` composed a generic measurement activation before the existing project-state activator. The bootstrap's `activate_project_state()` also activates the measurement registry, but deliberately does so only after activating candidate instrumentation wiring and temperature-instrument state. The earlier generic activation therefore provisioned candidate PT/CVT channels while the instrumentation-wiring provider still exposed the outgoing project's inventory. Because PT/CVT channel validation requires the exact in-service physical secondary circuit, this could reject a valid project transition before the correctly ordered activation ran.
+
+**Correction:** `Application.attach_project_lifecycle()` now accepts the explicit keyword `measurement_activation_managed_by_project_state`. Its default remains `False`, preserving the generic fallback for other compositions. Canonical bootstrap passes `True` because its project-state activator owns the full dependency order. Sample-publication callback binding and lifecycle ownership tracking remain in `attach_project_lifecycle()`; only the duplicate early activation is skipped. The canonical order is now instrumentation wiring → temperature instruments → MeasurementChannelService → Protection configuration/runtime composition.
+
+**Verification boundary:** exact source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. Runtime acceptance must cover project switch/open with PT/CVT secondary circuits, rollback after a later activation-stage failure, and project close.
+
+
+## 2026-12-23 — GF-MASTER-0137: Protection diagnostics observer reference teardown
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** The Protection workspace already tracks its Application event-bus subscriptions and disposes the canvas, Explorer, Inspector, status panel, TCC panel and interaction controller. A focused ownership trace found that `ProtectionDiagnosticsPanel` retained two externally supplied collaborators—the shared Messages diagnostic sink and the cross-workspace `DiagnosticNavigationRouter`—but the workspace disposal queue did not release them.
+
+**Correction:** `ProtectionDiagnosticsPanel.dispose()` now clears both retained references. `ProtectionWorkspace.dispose()` invokes that method as an owned cleanup operation, after queued/Application event delivery is disconnected and before disposal completes. The operation participates in the existing retryable cleanup-step queue. No Application event-bus, Core, or ProtectionRuntime ownership was added or changed.
+
+**Verification boundary:** exact source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. SH-12 remains PARTIAL pending the remaining project-scoped observer/service audit and lifecycle acceptance.
+
+## 2026-12-23 — Panda #1970 lifecycle register reconciliation
+
+Panda #1970 was prepared from root `main`, where its proposed GF-MASTER-0123 through GF-MASTER-0126 identifiers were available. The current #1696 branch already assigns GF-MASTER-0123 to Control diagnostic navigation, GF-MASTER-0124 to CTL-11 cancellation architecture, and GF-MASTER-0125 to inactive SLD presentation replacement. Those historical canonical assignments remain unchanged.
+
+The four source corrections were independently confirmed on the current #1696 branch; this is a register/provenance reconciliation only. The canonical records are:
+
+- **GF-MASTER-0126 — CORRECTED — VERIFICATION DEFERRED:** `DocumentManager.replace()` preserves manager-owned dirty reasons across replacement of a Document object with the same stable identity.
+- **GF-MASTER-0127 — CORRECTED — VERIFICATION DEFERRED:** DraftNetwork commit uses the Application asynchronous API and UI-thread semantic completion boundary.
+- **GF-MASTER-0128 — CORRECTED — VERIFICATION DEFERRED:** `WorkspaceRealizer.clear_realization()` clears layout, workspace and focus identity in a `finally` path while preserving teardown failure.
+- **GF-MASTER-0129 — CORRECTED — VERIFICATION DEFERRED:** `EngineeringEditorHost.activate()` prepares the candidate before outgoing editor teardown and invalidates host identity if outgoing teardown fails.
+
+Panda's original identifiers are retained as aliases in the metadata rows; canonical IDs GF-MASTER-0123 through GF-MASTER-0125 were not reassigned. No production source was transplanted and no regression source was duplicated. The canonical workbench task register records SH-06 as SOURCE COMPLETE — ACCEPTANCE DEFERRED: the shared event-delivery and direct-consumer ownership inventory is complete at source level, while injected acquisition/unsubscription failure and project/document/worker-queue runtime acceptance remain open. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+## 2026-12-23 — GF-MASTER-0138: dashboard partial-construction subscription ownership
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** `MotorTelemetryDashboardWidget` acquired its external `StudyCompleted` Application subscription from its constructor. The composition root stored the widget in `resources` only after the constructor returned. If `subscribe()` partially registered and its compensating `unsubscribe()` also failed, the constructor raised while the ApplicationEventBus retained the bound callback; startup cleanup had no reference to the widget with which to retry release.
+
+**Correction:** the dashboard now supports `auto_subscribe=False` and an explicit idempotent `subscribe()` method. Canonical `main.py` constructs the dashboard without acquiring the subscription, stores the widget in startup resources, and only then subscribes. Startup-failure cleanup explicitly queues `dispose()` before `close()`; the existing stop-on-error cleanup queue retains both operations for retry if disposal fails. The default constructor behavior remains auto-subscribing for standalone callers.
+
+**Verification boundary:** exact source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. Acceptance must inject subscribe-after-register failure, compensating unsubscribe failure, successful retry, and startup cleanup ordering. SH-12 remains PARTIAL pending the remaining lifecycle audit and acceptance.
+
+## 2026-12-23 — GF-MASTER-0139: SLD observer partial-construction ownership
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** `SLDController` and `SLDLayerManagerWidget` both acquired Application event subscriptions from their constructors. The composition root retained each object only after construction returned. If subscription acquisition registered a callback and then raised, and compensating unsubscription also failed, the event bus could retain a bound callback without a retryable composition-root owner.
+
+**Correction:** both types now support `auto_subscribe=False` and explicit retryable `subscribe()` methods while preserving auto-subscription as the default for standalone callers. Canonical `main.py` creates each with deferred acquisition, records it in startup resources, and then subscribes. The layer manager is included in the shared owned-subscription cleanup queue used by startup failure and normal shutdown; SLDController is explicitly disposed by both lifecycle queues.
+
+**Verification boundary:** exact source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. Acceptance must inject subscribe-after-register and unsubscribe-failure cases for both owners and verify repeated startup/shutdown cleanup. SH-12 remains PARTIAL pending the remaining lifecycle audit and acceptance.
+
+## 2026-12-23 — GF-MASTER-0140: Protection workspace partial-construction observer ownership
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** `ProtectionWorkspace` bound three shared SelectionManager signals and subscribed to Application events during construction. The composition root retained the workspace only after construction returned. If a binding or subscription failed after partial acquisition and compensating disposal also failed, the composition root had no explicit retryable owner.
+
+**Correction:** `ProtectionWorkspace` now supports `auto_subscribe=False` and an explicit retryable `subscribe()` method. The method acquires child SelectionManager bindings and Application subscriptions only after the workspace has been stored in startup resources. Canonical `main.py` uses deferred acquisition; the existing startup-failure and normal shutdown cleanup paths already own `ProtectionWorkspace.dispose()`.
+
+**Verification boundary:** exact source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. Acceptance must inject partial signal binding, late Application subscription, failed compensation and repeated disposal, and verify startup and normal shutdown ordering. SH-12 remains PARTIAL pending the remaining lifecycle audit and acceptance.
+
+## 2026-12-23 — GF-MASTER-0141: Control selection observer partial-construction ownership
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** `ControlWorkspace` connected its canonical shared SelectionManager callback at the end of construction. The composition root stored the workspace in startup cleanup resources only after construction returned. A late signal-binding failure could therefore leave a shared callback without an explicit composition-root owner.
+
+**Correction:** `ControlWorkspace` now supports `auto_bind_selection=False` and an idempotent `bind_selection_manager()` method. Canonical `main.py` constructs the workspace without the external signal binding, stores it in resources, and then binds. The existing startup-failure and normal shutdown queues own `ControlWorkspace.dispose()`, which disconnects the callback as a retryable cleanup step.
+
+**Verification boundary:** exact source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. Acceptance must inject a late signal-binding failure, verify callback release/repeated disposal, and verify startup/normal shutdown ordering. SH-12 remains PARTIAL pending the remaining lifecycle audit and acceptance.
+
+## 2026-12-23 — GF-MASTER-0142: SelectionProjectionCoordinator partial composition ownership
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** `SelectionProjectionCoordinator` connected the shared SelectionManager callback and attached Application read models inside its constructor. `CanvasComposer` appended the projection's disposal callback to its rollback stack only after construction returned. If Application attachment failed after the signal connection, the shared SelectionManager could retain the bound callback without the composition rollback owner.
+
+**Correction:** the coordinator now supports `auto_bind_selection=False` and an explicit `bind_selection_manager()`. `CanvasComposer` creates it without external acquisition, immediately registers `dispose()` on the existing reverse-order cleanup stack, and only then binds the SelectionManager and attaches Application read models. The default constructor remains automatic for standalone callers.
+
+**Verification boundary:** exact source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. Acceptance must inject selection-bind and Application-attach/read failures and verify rollback leaves no retained callback. SH-12 remains PARTIAL pending the remaining lifecycle audit and acceptance.
+
+## 2026-12-23 — GF-MASTER-0143: DraftNetwork selection identity across commit/undo/redo
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** A successful DraftNetwork commit returned the authoritative `created_elements` mapping, but CommandHistory retained only the inverse journal and discarded that mapping. On undo, Application semantic events therefore lacked the mapping needed to translate Core equipment identities back to their restored draft identities. The selection projection also used first-match `select_single()` updates, losing multi-selection and handling terminal identities separately from the rest of the snapshot.
+
+**Correction:** CommandRecord now retains recursively frozen `created_elements` history metadata for `network.commit_draft`. CommandManager publishes that metadata on undo; redo records the fresh mapping produced by normal re-execution. SelectionProjectionCoordinator now transforms one complete SelectionManager snapshot and restores it atomically. Draft/Core remapping is restricted to SLD node, connection and terminal domains; terminal roles and bus-attachment markers are preserved, unmapped identities remain unchanged, and Control/Protection domains are never interpreted as draft equipment IDs. A reconciliation guard suppresses recursive projection while the snapshot is restored.
+
+**Verification boundary:** exact source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. Acceptance must cover multiple selected draft objects, commit/undo/redo, terminal and bus-attachment identities, stale/missing draft objects, multiple documents, and unchanged Control/Protection selections. The related Panda #1988 branch is based on stale root main and is not merged wholesale.
+
+## 2026-12-23 — GF-MASTER-0144: Protection ProjectClosed delivery provenance
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** `ProtectionWorkspace` treated `ProjectClosed` as an unscoped exception at its final UI mutation boundary. A direct owner-thread delivery therefore bypassed the queued activation envelope and could clear a project that had already been reopened. The worker-queued path had the inverse defect: it compared the event's outgoing activation generation N with the projectless lifecycle generation N+1 and rejected the legitimate close.
+
+**Correction:** both direct and queued paths now accept `ProjectClosed` only when the lifecycle is exactly `NO_PROJECT`, has no active context, and its activation generation is exactly one greater than the event's outgoing activation generation. The event must also carry a non-empty outgoing project ID and a valid positive generation. Other Application events retain exact project/generation matching.
+
+**Regression source:** delayed close after a newer project activation is ignored; the immediate preceding activation's queued close is accepted and clears Protection state. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. SH-12 remains PARTIAL pending lifecycle acceptance.
+
+## 2026-12-23 — GF-MASTER-0145: concurrent UI event posting order
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** `UIUpdateBoundary` assigned monotonically increasing envelope IDs under `_lifecycle_lock` but posted each Qt queued signal after releasing the lock. Since `ApplicationEventBus.publish()` can execute concurrently on publisher threads, a later envelope could be posted before an earlier one, reordering queued lifecycle or paired semantic notifications.
+
+**Correction:** queued-signal posting now occurs in the same lifecycle-lock critical section as envelope allocation and registration. The bridge's explicit Qt queued connection remains unchanged, so projection delivery still runs on the owner thread. A signal-posting failure removes its envelope and balances pending/dropped metrics.
+
+**Regression source:** blocks the first signal post while a second publisher attempts to post and asserts the emitted envelope IDs remain `[1, 2]`. Separately reviewed `PropertiesPanelWidget`'s async commit scope `(project_id, activation_generation, document_id)` and `Application.complete_async_commit()`; stale project/document completions are rejected before semantic event publication and release the single-flight guard in `finally`. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. SH-12 remains PARTIAL pending acceptance.
+## 2026-12-24 — GF-MASTER-0146: SH-10 dialog, dynamic-control and shortcut source closeout
+
+**Status: CORRECTED — VERIFICATION DEFERRED.** The SH-10 source inventory is recorded across the 96 changed `ui/**/*.py` modules and `main.py`. It covers the Command Palette and Getting Started dialogs; SLD insertion dialogs; Protection function authoring and PT/CVT deletion confirmation; SLD document dirty-close and project-transition Save/Discard/Cancel flows; native file dialogs; and standard informational/error message boxes. Dynamic controls include the SLD Inspector, Reports/Results projections, Topology and Map inventory controls.
+
+**Correction evidence:** modal confirmation dialogs expose accessible names/descriptions, distinct button identities and deterministic focus order; dynamic Inspector and Reports controls expose accessible descriptions and focus traversal; document tabs expose stable identity and lifecycle semantics. Shortcut ownership is traced from ToolDefinition through ActionDefinition and UIActionRouter to MenuPlugin and GraphicsView. The duplicate SLD tool Delete shortcut was removed so canonical Delete owns the key; MenuPlugin rejects normalized collisions in effective shortcut contexts; GraphicsView preflights SLD shortcuts against duplicates and reserved G/Ctrl+G/O controls before replacing bindings. No second action registry was introduced.
+
+**Verification boundary:** exact source fetch-back only. No tests, imports, compilation, CI/workflows, startup, Qt runtime, GUI or numerical checks were run. Keyboard-only engineer journeys, screen-reader announcement and reading order, native file-dialog focus, and dynamic third-party plugin runtime collision/context behavior remain acceptance gates. SH-10 is SOURCE COMPLETE — ACCEPTANCE DEFERRED.
+
+## 2026-12-24 — GF-MASTER-0147: REP-02 discipline reports, catalog and package export
+
+**Status: PARTIAL — SESSION CATALOG/EXPORT INTEGRATED; PERSISTENCE/ACCEPTANCE DEFERRED.**
+
+The report evidence contract provides immutable, versioned Application-owned documents for SLD, Control, Protection and live/archive Studies, plus deterministic cross-discipline package assembly. Control reports retain source `ProjectRevision` and cycle UUID; Protection reports retain project/activation identity, source revision, evaluation time/domain, configuration identity, exact-cycle audit records and audit-chain integrity disposition. SLD reports retain document/presentation identity separately from Core electrical authority and include fresh Application validation evidence. Study reports wrap existing live/archive exports without recalculation.
+
+**REP-02 integration:** PR #1997 merged at `27b6aa3f671ff8b8a2b1f1655cc51c8daebcbc7d`.
+
+**REP-01/03/04 integration:** The substantive source from PR #1998 was selectively integrated onto the current #1696 branch. Application report builders publish into a session-scoped, active-project/activation catalog. The Reports workspace now exposes report identity/provenance/section status, current SLD and selected live/archive Study report generation, individual JSON export and complete four-discipline package JSON export. Reports navigation opens the Engineering Reports catalog; the existing live/archive Execution Catalog remains available as a separate tab. The UI host performs the file dialog and same-directory atomic replacement; Application retains report and package authority.
+
+**Remaining:** durable report retention/archive lineage, automatic UI refresh from every Control/Protection execution path, advanced catalog filtering/grouping, complete cross-discipline comparisons and functional acceptance.
+
+**Verification boundary:** static source review and exact fetch-back only. No tests, imports, compilation, lint, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+## 2026-12-24 — GF-MASTER-0148: SH-11 visual hierarchy and status presentation
+
+**Status: PARTIAL — SOURCE CORRECTIONS INTEGRATED; ACCEPTANCE DEFERRED.**
+
+Added a shared semantic typography scale (caption/body/section/title), spacing scale, control and toolbar heights, and panel-header sizing to the immutable presentation tokens. StyleManager already resolves all StyleTokens fields, so no second token resolver or styling registry was introduced. The shared stylesheet now consumes these tokens for global hierarchy, command controls, inputs, tabs, group boxes, panel headers and Tool Shelf presentation. ToolShelf layout margins and spacing now consume the active resolved tokens.
+
+Project chrome now exposes explicit saved/dirty/inactive presentation state, and StatusPlugin's existing project/validation fields expose presentation-only semantic states for saved/modified/current/warning/invalid/information. Application and UI projections remain authoritative; no new status model or engineering state was added.
+
+**Verification boundary:** exact source fetch-back only; QSS placeholder names were checked against StyleTokens. No tests, imports, compilation, lint, CI/workflows, startup, runtime, GUI or numerical checks were run. SH-11 remains open pending detailed comparison against the 57-image reference sheet, broader panel-by-panel consistency review and interactive GUI acceptance. The Library reference sheet was located as `chart-1(2).png`; it contains 57 numbered UI thumbnails. Source follow-through also aligned `MessagesPanelWidget`, Project Explorer, Equipment Library, Properties Inspector, Study Case authoring, Control scheduler/navigation rows, Control toolbar and Protection Inspector layout/form spacing to the existing StyleTokens resolver; the existing `panelTitle` semantic role remains in use. No third-party branding was copied.
+
+
+### GF-MASTER-0148 — SH-11 additional shell/editor layout token reconciliation (2026-12-24)
+
+The Element List, SLD document tabs, reusable EditorRegionFrame and SLD canvas header now consume the canonical StyleTokens spacing resolver. Added compact (2 px) and dense (5 px) semantic tokens to preserve existing tab/header dimensions exactly. Intentional zero-margin composition roots and user-owned splitter geometry remain unchanged. This closes the identified source-level spacing-token gaps in these surfaces; it does not establish visual equivalence to the 57-image pack. SH-11 remains PARTIAL pending individual rendered-screen comparison and authorized GUI acceptance. No tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+
+### GF-MASTER-0148 — SH-11 command chrome and control-density token reconciliation (2026-12-24)
+
+ShellPlugin header spacing, phase-domain conductor inspector inset, Control tool-palette button height, toolbar min/max height and Command Palette/Getting Started minimum widths now resolve through the existing StyleTokens contract. Added semantic toolbar 34/42 px and dialog 620/680 px tokens; effective dimensions are preserved. This is source consistency only, not responsive or rendered visual acceptance. SH-11 remains PARTIAL pending GridForge screenshot capture, individual reference-to-screen comparison and authorized GUI acceptance. No tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+
+2026-12-25 SH-11 Control source reconciliation — reviewed the current Control workspace, toolbar, tool palette, Inspector, surface host, transient result view and canonical StyleTokens. The workspace source composes the ladder/control canvas, Explorer, Inspector, status, cycle-time and scheduler inputs, read-only execution report, structured diagnostics and navigation. Existing toolbar/palette/Inspector/canvas bounds and scheduler/navigation spacing already use shared tokens. Corrected four remaining local dimensions in `ui/control/control_workspace.py`: 120 px cycle-time input, 100 px scheduler-period input, 190 px execution-report maximum height and 110 px diagnostic-list maximum height now resolve through new semantic StyleTokens fields with identical defaults. No scheduler timing, execution, diagnostic ordering, focus, command routing, splitter geometry or engineering behavior changed. Updated the Control reference family mapping in `audit/SH11_REFERENCE_SCREEN_MATRIX.md`. Static source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks. SH-11 remains PARTIAL; individual full-resolution reference comparison and GUI acceptance are deferred.
+
+
+2026-12-25 SH-11 Protection / Studies / Reports source reconciliation — Protection workspace and engineering panels already consume canonical StyleTokens for Inspector spacing, canvas minimum height, TCC chart minimum height and coordination plot minimum height; no further geometry correction was justified. Study Case authoring had four remaining local dimensions: three 100 px list maximum heights and one 92 px transient-event minimum height. Added semantic StyleTokens with identical defaults and migrated the consumers in ui/panels/study_cases_panel.py. ReportsWorkspaceView is composed in ui/workspace/engineering_workspace_tabs.py; its result, archive, comparison, catalogue and report-action layouts already use shared spacing tokens. Project/Equipment/Properties panels and commit diagnostics also use the canonical token system. No engineering data, study execution, playback, report lineage, action routing or splitter geometry changed. Source-only fetch-back; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/numerical checks. SH-11 remains PARTIAL pending full-resolution reference matching and authorized GUI acceptance.
+
+
+2026-12-25 SH-11 individual reference classification — opened the original archive images at full resolution and recorded per-ordinal source ownership in audit/SH11_REFERENCE_SCREEN_MATRIX.md. Protection candidates 3, 5, 12, 16, 17, 28, 35/36 (exact duplicate), and 54 are mapped to Protection evaluation/settings/coordination/TCC surfaces, separating embedded SLDs from Protection-owned settings and curves. Study/Reports candidates 7, 9, 21, 27, 31, 45 and 46 are explicitly reclassified to study analysis, transient results, ReportsWorkspaceView or SLD/Inspector as appropriate. Ordinal 41 is excluded from Protection as a control/automation logic schematic; duplicate pairs are not counted twice. This is source-to-reference classification only; it does not establish rendered feature parity. GUI comparison remains deferred until PR #1696 is merged and runtime inspection is authorized. SH-11 remains PARTIAL.
+
+
+2026-12-25 SH-11 SLD full-resolution correction — reopened the 10 previously assigned SLD candidates individually. Corrected the source family matrix: direct SLD application-screen candidates are ordinals 4, 6, 8, 13 and 46; ordinal 26 is an electrical network diagram without an application shell; ordinal 24 is a 3D cabinet/panel design with embedded electrical drawings; ordinal 38 is a Protection Logic editor; ordinals 44 and 49 are PLC/function-block logic editors. Removed unsupported mappings of 49 to Project/Equipment Explorer, 44 to dark SLD/results, 38 to multi-window SLD/results and 24 to compact/mobile SLD. The matrix's earlier assignments for these four references are superseded. No UI implementation inferred from third-party references; SH-11 remains PARTIAL pending detailed semantic source correspondence and authorized GUI acceptance.
+
+
+2026-12-25 SH-11 Control full-resolution correction — reopened former Control candidates and corrected the family set to 1, 11, 14, 44, 49 and 57. Ordinal 1 is a PLC ladder editor; 11 is a logic designer; 14 is a PLC variables/code/function-block environment; 44 and 49 are PLC function-block editors; 57 is an automation function-block/HMI project environment. Current GridForge source confirms ControlWorkspace, ControlCanvas, LadderView and LadderProjection. It does not establish parity for all function-block, variables/code-pane or grouped automation/HMI authoring surfaces; these remain explicit source-parity questions. Reclassified former false positives 2, 15, 18, 20, 32, 35/36, 42, 47 and 52 to electrical wiring, Protection, SLD, Short-Circuit or duplicate-reference families. No new editor was invented from a vendor screenshot. SH-11 remains PARTIAL.
+
+
+2026-12-25 SH-11 Studies / Reports full-resolution correction — individually reopened reference originals. Study references 7, 23, 27, 31 and 45 map to transient-stability authoring, multi-panel analysis, result inspection and time-series plotting; embedded one-line content remains SLD-owned. Ordinal 43 is a Protection coordination workbench, not a generic Studies dashboard. Ordinal 56 is an IEC 909 Short Circuit Report artifact with faulted-bus duty and branch-contribution tables. Corrected false assignments: ordinal 9 is an electrical installation design workspace with cable/protection intersection graph, ordinal 21 is NetPM project administration, and ordinal 46 is an SLD/project/device hierarchy screen. GridForge ReportsWorkspaceView is in ui/workspace/engineering_workspace_tabs.py; core/application/report_document.py wraps an existing lossless Study export while preserving source revision and execution identity. Exact printed report layout/pagination parity remains unproven. See audit/SH11_REFERENCE_SCREEN_MATRIX.md. SH-11 remains PARTIAL.
+
+
+- **GF-MASTER-0149 — Application Measurement callback ownership teardown — CORRECTED, verification deferred:** Application.shutdown() now releases only its own _on_measurement_sample_published callback from MeasurementChannelService before draining StudyService and solver resources. The service's new unbind_sample_published_handler(handler) clears the binding only when the currently installed callback matches the supplied owner; a replacement callback is preserved. This closes an Application-reference retention path for shared/external measurement services. Source fetch-back only; no tests or runtime checks. SH-12 remains PARTIAL.
+
+
+- **GF-MASTER-0150 — Measurement service Application binding teardown — CORRECTED, verification deferred:** bootstrap now retains the exact channel-usage validator closure and solver-instance authorizer bound into MeasurementChannelService. Application.shutdown conditionally unbinds both exact callbacks; service APIs preserve any replacement binding. This closes two additional retained-reference paths to Application / its solver orchestrator. Source fetch-back only; no tests or runtime checks. SH-12 remains PARTIAL.
+
+
+- **GF-MASTER-0151 — Instrumentation and temperature service callback teardown — CORRECTED, verification deferred:** bootstrap retains the exact composition-owned inventory validator, receiver validator, measurement wiring inventory provider and temperature measurement-channel provider. Application.shutdown conditionally unbinds each through owner-safe service APIs, preserving replacement bindings. Project-transition activation order is unchanged. Source fetch-back only; no tests or runtime checks. SH-12 remains PARTIAL.
+
+
+- **GF-MASTER-0152 — CT primary orientation and SLD insertion compensation — CORRECTED, acceptance deferred:** ElectricalInsertionService resolves inserted CT P1/P2 roles from ordered endpoint A/B constraints, accepts complementary CT-to-CT polarity and rejects equal-polarity leads during preflight; non-CT mappings are preserved. SLD insertion rollback attempts each independent inverse after BaseException and retains original causes in BaseExceptionGroup. Contributor regression tests were not integrated or run. Source fetch-back only; full engineer journey, recovery UI/artifact policy, undo/redo and save/reopen acceptance remain open.
+
+
+### SH-12 / GF-MASTER-0153 — CommandManager callback teardown (2026-12-25)
+- Application.shutdown now conditionally releases the exact Application-owned pre-commit hook, history-scope provider and recovery snapshot provider from the active CommandManager. Replacement callbacks installed by another composition are preserved.
+- CommandManager exposes its configured recovery snapshot provider through a read-only property so teardown can perform an identity/equality-guarded release rather than clearing unknown state.
+- Scope is limited to the active manager at shutdown. Handler registry ownership and manager replacement handoff remain separately audited. Source fetch-back only; no tests or runtime checks.
+
+## 2026-12-25 — SH-12 runtime ownership and callback retention
+
+**Disposition:** PARTIALLY SOURCE-CORRECTED — VERIFICATION DEFERRED; SH-12 remains OPEN.
+
+- Candidate CommandManager replacement now releases the superseded manager's SLD/extension handler registry, Application-bound pre-commit hook, history-scope provider and recovery snapshot provider after candidate composition succeeds.
+- The exact prior manager composition is restored on lifecycle rollback. A rejected candidate manager is made inert before the prior manager is restored.
+- Recovery callback ownership accessors were added to CommandManager to support exact handoff/rollback.
+- ProjectLifecycleService activation order and reverse compensation were inspected. Application-owned presentation/post-network callbacks use candidate activation arguments rather than retaining a fixed candidate Network.
+- The lifecycle service still retains Application-owned activators, and MeasurementChannelService retains the Application sample-publication callback. No explicit Application disposal/detachment contract was established; this remains open.
+
+**Source:** `core/application/command_manager.py`; `core/application/bootstrap.py`; `core/application/application.py`; `core/application/project_lifecycle.py`; `core/application/services/measurement_channel_service.py`.
+
+**Implementation commits:** `6c91c0cd4a527096994037e39bdb0f66d968b850`; `f649e425e331d976bd6f759e57c56215d3cabb52`; `bac257083818c3eab5783268be03505b680b72a8`.
+
+**Supplementary audit:** `audit/SH-12_RUNTIME_OWNERSHIP_AUDIT_2026-12-25.md`.
+
+**Verification boundary:** source fetch-back only. No tests, imports, compilation, CI, workflows, startup, runtime, GUI or numerical checks were performed.
+
+| GF-MASTER-0156 | SH-11 / Qt composition | Control workspace focus ownership | `ControlWorkspace` registered a focus sequence ending in an Inspector widget constructed without a parent and mounted later by the shared editor composition | MEDIUM | REMEDIATED — VERIFICATION DEFERRED | Cross-window `QWidget.setTabOrder` registration could emit a Qt warning and leave keyboard traversal inconsistent | Focus order must be assigned only among widgets in the same top-level window; shared-region controls belong to composition-level ordering | Yes |
+
+| GF-MASTER-0157 | SH-11 / Qt composition | Library branch editor layout ownership | `_branch_editor_form` was constructed with `_branch_editor` as parent and then added to a second `QVBoxLayout` on that widget | MEDIUM | REMEDIATED — VERIFICATION DEFERRED | Qt attempted to install a second layout and reparent an already-owned `QFormLayout`, producing both reported layout warnings | Each QWidget must have one top-level layout; nested form layouts must be parentless until inserted exactly once | Yes |

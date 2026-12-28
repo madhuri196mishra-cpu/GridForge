@@ -12,7 +12,8 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from ui.core.qt import QHBoxLayout, QTabBar, QToolButton, QWidget
+from ui.styling import resolve_style_tokens
+from ui.core.qt import QHBoxLayout, QTabBar, QToolButton, QWidget, Qt
 
 
 class SLDDocumentTabs(QWidget):
@@ -27,26 +28,39 @@ class SLDDocumentTabs(QWidget):
         self._reordering = False
 
         self._tabs = QTabBar(self)
+        self._tabs.setAccessibleName("Open SLD documents")
+        self._tabs.setAccessibleDescription(
+            "Switch between open SLD documents with Left and Right arrows. "
+            "Use the tab close control to request document closure."
+        )
+        self._tabs.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._tabs.setMovable(True)
         self._tabs.setTabsClosable(True)
         self._tabs.setDocumentMode(True)
-        self._tabs.tabBarClicked.connect(self._on_tab_clicked)
+        self._tabs.currentChanged.connect(self._on_current_tab_changed)
         self._tabs.tabCloseRequested.connect(self._on_tab_close_requested)
         self._tabs.tabMoved.connect(self._on_tab_moved)
 
         self._new_button = QToolButton(self)
         self._new_button.setText("+")
+        self._new_button.setAccessibleName("New SLD document")
+        self._new_button.setAccessibleDescription("Create a new SLD document in the active project.")
+        self._new_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._new_button.setToolTip("New SLD Document")
         self._new_button.setAutoRaise(True)
         self._new_button.clicked.connect(self._on_new_clicked)
 
+        tokens = resolve_style_tokens()
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 2, 4, 2)
-        layout.setSpacing(2)
+        layout.setContentsMargins(tokens.space_xs_px, tokens.space_compact_px, tokens.space_xs_px, tokens.space_compact_px)
+        layout.setSpacing(tokens.space_compact_px)
         layout.addWidget(self._tabs, 1)
         layout.addWidget(self._new_button, 0)
+        QWidget.setTabOrder(self._tabs, self._new_button)
 
         self.setObjectName("SLDDocumentTabs")
+        self.setAccessibleName("SLD document navigation")
+        self.setAccessibleDescription("Open document tabs and the command to create a new SLD document.")
 
     @property
     def tab_bar(self) -> QTabBar:
@@ -97,7 +111,13 @@ class SLDDocumentTabs(QWidget):
                     label += " *"
                 index = self._tabs.addTab(label)
                 self._tabs.setTabData(index, document_id)
-                self._tabs.setTabToolTip(index, document_id)
+                self._tabs.setTabToolTip(index, f"{label} — document ID: {document_id}")
+                self._tabs.setTabWhatsThis(
+                    index,
+                    f"SLD document {label}; document ID {document_id}; "
+                    f"{'unsaved changes' if label.endswith(' *') else 'no dirty marker reported'}. "
+                    "Select this tab to activate the document through the workspace lifecycle."
+                )
                 if document.document_id == active_id:
                     active_index = index
 
@@ -109,15 +129,32 @@ class SLDDocumentTabs(QWidget):
             self._reordering = previous_reordering
 
     def _document_id_at(self, index: int) -> str | None:
+        if isinstance(index, bool) or not isinstance(index, int):
+            return None
+        if index < 0 or index >= self._tabs.count():
+            return None
         data = self._tabs.tabData(index)
-        return str(data) if data is not None else None
+        if not isinstance(data, str) or not data.strip():
+            return None
+        return data.strip()
 
-    def _on_tab_clicked(self, index: int) -> None:
+    def _on_current_tab_changed(self, index: int) -> None:
+        """Route mouse and keyboard tab changes through the same lifecycle callback."""
         if self._reordering:
             return
+        manager = self._document_manager
+        callback = self._activate_callback
         document_id = self._document_id_at(index)
-        if document_id is not None and self._activate_callback is not None:
-            self._activate_callback(document_id)
+        if manager is None or callback is None or document_id is None:
+            return
+        # Ignore stale tab payloads and already-active selections. Refresh and
+        # reorder paths preserve manager authority and must not reactivate it.
+        documents = tuple(manager.documents())
+        if not any(str(document.document_id) == document_id for document in documents):
+            return
+        if document_id == getattr(manager, "active_document_id", None):
+            return
+        callback(document_id)
 
     def _on_new_clicked(self) -> None:
         if self._new_callback is not None:

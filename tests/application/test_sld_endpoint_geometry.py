@@ -10,6 +10,67 @@ from core.application.services.sld_endpoint_geometry import (
 from core.application.services.sld_service import SLDService
 
 
+def test_series_insertion_route_split_terminates_at_terminal_anchors_not_symbol_centre():
+    polyline = [
+        (0.0, 40.0),
+        (20.0, 40.0),
+        (40.0, 40.0),
+        (60.0, 40.0),
+        (80.0, 40.0),
+    ]
+    input_anchor = (45.0, 35.0)
+    output_anchor = (55.0, 45.0)
+    symbol_centre = (50.0, 40.0)
+
+    first, second = SLDService._split_insertion_route(
+        polyline=polyline,
+        segment_index=2,
+        input_anchor=input_anchor,
+        output_anchor=output_anchor,
+    )
+
+    assert first == [(0.0, 40.0), (20.0, 40.0), (40.0, 40.0), input_anchor]
+    assert second == [output_anchor, (60.0, 40.0), (80.0, 40.0)]
+    assert symbol_centre not in first
+    assert symbol_centre not in second
+    assert first[-1] == input_anchor
+    assert second[0] == output_anchor
+
+
+def test_series_insertion_route_split_handles_first_and_last_segments():
+    polyline = [(0.0, 0.0), (20.0, 0.0), (40.0, 0.0)]
+    input_anchor = (10.0, -5.0)
+    output_anchor = (30.0, 5.0)
+
+    first, second = SLDService._split_insertion_route(
+        polyline=polyline,
+        segment_index=0,
+        input_anchor=input_anchor,
+        output_anchor=output_anchor,
+    )
+    assert first == [(0.0, 0.0), input_anchor]
+    assert second == [output_anchor, (20.0, 0.0), (40.0, 0.0)]
+
+    first, second = SLDService._split_insertion_route(
+        polyline=polyline,
+        segment_index=1,
+        input_anchor=input_anchor,
+        output_anchor=output_anchor,
+    )
+    assert first == [(0.0, 0.0), (20.0, 0.0), input_anchor]
+    assert second == [output_anchor, (40.0, 0.0)]
+
+
+def test_series_insertion_route_split_rejects_invalid_segment_index():
+    with pytest.raises(ValueError, match="segment index"):
+        SLDService._split_insertion_route(
+            polyline=[(0.0, 0.0), (10.0, 0.0)],
+            segment_index=1,
+            input_anchor=(4.0, -2.0),
+            output_anchor=(6.0, 2.0),
+        )
+
+
 @pytest.mark.parametrize(
     ("rotation", "scale", "mirror_x", "mirror_y", "expected"),
     [
@@ -116,12 +177,7 @@ def test_insertion_fails_closed_when_endpoint_anchor_resolver_is_unavailable():
 def test_reconcile_insertion_rejects_before_transaction_or_sld_mutation_without_resolver():
     from types import SimpleNamespace
 
-    class _EndpointRef:
-        def __init__(self, node_id):
-            self.node_id = node_id
-
-        def to_dict(self):
-            return {"kind": "equipment", "node_id": self.node_id}
+    from ui.sld.sld_model import SLDEndpoint, SLDEndpointKind
 
     class _Route:
         def to_dict(self):
@@ -131,8 +187,18 @@ def test_reconcile_insertion_rejects_before_transaction_or_sld_mutation_without_
         connection_id = "sld-wire-core-wire"
         source_node_id = "source"
         target_node_id = "target"
-        source_endpoint = _EndpointRef("source")
-        target_endpoint = _EndpointRef("target")
+        source_endpoint = SLDEndpoint(
+            kind=SLDEndpointKind.BUS,
+            node_id="source",
+            bus_id="BUS-A",
+            attachment_id="attachment-0",
+        )
+        target_endpoint = SLDEndpoint(
+            kind=SLDEndpointKind.BUS,
+            node_id="target",
+            bus_id="BUS-B",
+            attachment_id="attachment-0",
+        )
         route = _Route()
         layer_id = "default"
         properties = {
@@ -198,6 +264,7 @@ def test_reconcile_insertion_rejects_before_transaction_or_sld_mutation_without_
         "target": (90.0, 20.0),
         "points": (),
         "route_ownership": "auto",
+        "routing_mode": "direct",
     }
 
     with pytest.raises(ValidationError) as error:
@@ -366,3 +433,185 @@ def test_insertion_anchor_uses_persisted_symbol_transform(
         (10.0, 20.0),
         presentation,
     ) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("input_role", "output_role", "anchors", "error_code"),
+    [
+        ("A", "B", {"A": (10.0, 0.0)}, "INSERTION_TERMINAL_ANCHOR_UNAVAILABLE"),
+        ("A", "A", {"A": (10.0, 0.0)}, "INSERTION_TERMINAL_MAPPING_INVALID"),
+        ("A", "B", {"A": (0.0, 0.0), "B": (0.0, 0.0)}, "INSERTION_TERMINAL_ANCHORS_NOT_DISTINCT"),
+        ("A", "B", {"A": (float("nan"), 0.0), "B": (0.0, 10.0)}, "INSERTION_TERMINAL_ANCHOR_UNAVAILABLE"),
+    ],
+)
+def test_series_insertion_rejects_missing_or_invalid_terminal_anchors(
+    input_role, output_role, anchors, error_code
+):
+    with pytest.raises(ValidationError) as error:
+        SLDService._resolve_insertion_terminal_anchors(
+            equipment_id="BRK-1",
+            input_role=input_role,
+            output_role=output_role,
+            terminal_anchors=anchors,
+            position=(100.0, 100.0),
+            orientation=0.0,
+            presentation=None,
+        )
+
+    assert error.value.code == error_code
+
+
+def test_series_insertion_resolves_both_terminal_anchors_in_symbol_coordinates():
+    input_anchor, output_anchor = SLDService._resolve_insertion_terminal_anchors(
+        equipment_id="BRK-1",
+        input_role="A",
+        output_role="B",
+        terminal_anchors={"A": (-20.0, 0.0), "B": (20.0, 0.0)},
+        position=(100.0, 100.0),
+        orientation=90.0,
+        presentation={"rotation": 90.0, "scale": 1.0, "properties": {}},
+    )
+
+    assert input_anchor == pytest.approx((100.0, 80.0))
+    assert output_anchor == pytest.approx((100.0, 120.0))
+
+
+def test_reconcile_insertion_rolls_back_partial_second_wire_creation(monkeypatch):
+    from core.application.transaction import Transaction
+    from ui.equipment.symbol.symbol_base import SymbolBase
+    from ui.sld.sld_document import SLDDocument
+    from ui.sld.sld_model import SLDEndpoint, SLDEndpointKind, SLDRoute
+
+    document = SLDDocument("project-a:sld", project_id="project-a")
+    source_endpoint = SLDEndpoint(
+        kind=SLDEndpointKind.BUS,
+        node_id="source",
+        bus_id="BUS-A",
+        attachment_id="attachment-0",
+    )
+    target_endpoint = SLDEndpoint(
+        kind=SLDEndpointKind.BUS,
+        node_id="target",
+        bus_id="BUS-B",
+        attachment_id="attachment-0",
+    )
+    document.model.create_node("source", equipment_id="BUS-A", x=0.0, y=0.0)
+    document.model.create_node("target", equipment_id="BUS-B", x=100.0, y=0.0)
+    original = document.model.create_connection(
+        connection_id="sld-wire-core-wire",
+        source_node_id="source",
+        target_node_id="target",
+        source_endpoint=source_endpoint,
+        target_endpoint=target_endpoint,
+        route=SLDRoute(routing_mode="direct", ownership="auto", points=()),
+        properties={
+            "connection_kind": "SIMPLE_WIRE",
+            "core_connection_id": "core-wire",
+            "presentation_owner": "projection",
+        },
+    )
+    original_snapshot = original.to_dict()
+    service = SLDService(
+        document,
+        symbol_presentation_factory=lambda _kind: SymbolBase(
+            "breaker", "breaker"
+        ).to_dict(),
+        endpoint_anchor_resolver=lambda node, _endpoint: node.position,
+    )
+    transaction = Transaction()
+    original_create_connection = document.model.create_connection
+    calls = 0
+
+    def create_then_fail_on_second_replacement(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        created = original_create_connection(*args, **kwargs)
+        if calls == 2:
+            # Simulate a model operation that mutates its collection and then
+            # raises before SLDService can capture the returned object identity.
+            raise RuntimeError("simulated second replacement construction failure")
+        return created
+
+    monkeypatch.setattr(
+        document.model,
+        "create_connection",
+        create_then_fail_on_second_replacement,
+    )
+
+    with pytest.raises(RuntimeError, match="second replacement construction failure"):
+        service.reconcile_insertion(
+            connection_id="core-wire",
+            equipment_id="BRK-1",
+            equipment_type="breaker",
+            insertion_position=(50.0, 0.0),
+            orientation=0.0,
+            segment_index=0,
+            input_endpoint={
+                "kind": "terminal",
+                "object_id": "BRK-1",
+                "terminal_role": "A",
+            },
+            output_endpoint={
+                "kind": "terminal",
+                "object_id": "BRK-1",
+                "terminal_role": "B",
+            },
+            replacement_connection_ids=("core-wire-A", "core-wire-B"),
+            transaction=transaction,
+            terminal_anchors={"A": (-5.0, 0.0), "B": (5.0, 0.0)},
+            route_geometry={
+                "presentation_id": "sld-wire-core-wire",
+                "core_connection_id": "core-wire",
+                "source_endpoint": source_endpoint.to_dict(),
+                "target_endpoint": target_endpoint.to_dict(),
+                "source": (0.0, 0.0),
+                "target": (100.0, 0.0),
+                "points": (),
+                "route_ownership": "auto",
+                "routing_mode": "direct",
+            },
+        )
+
+    assert transaction.undo_count == 1
+    transaction.rollback()
+
+    assert document.model.get_connection_optional("sld-wire-core-wire").to_dict() == original_snapshot
+    assert document.model.get_node_by_equipment_id_optional("BRK-1") is None
+    assert document.model.get_connection_optional("sld-wire-core-wire-A") is None
+    assert document.model.get_connection_optional("sld-wire-core-wire-B") is None
+    assert transaction.rolled_back
+
+
+def test_sld_endpoint_from_dict_requires_only_kind_specific_identity_fields():
+    from ui.sld.sld_model import SLDEndpoint, SLDEndpointKind
+
+    equipment = SLDEndpoint.from_dict({
+        "kind": "equipment",
+        "node_id": "breaker-node",
+        "equipment_id": "BRK-1",
+        "terminal_role": "A",
+    })
+    bus = SLDEndpoint.from_dict({
+        "kind": "bus",
+        "node_id": "bus-node",
+        "bus_id": "BUS-1",
+        "attachment_id": "attachment-0",
+    })
+
+    assert equipment.kind is SLDEndpointKind.EQUIPMENT
+    assert equipment.bus_id is None
+    assert equipment.attachment_id is None
+    assert bus.kind is SLDEndpointKind.BUS
+    assert bus.equipment_id is None
+    assert bus.terminal_role is None
+
+
+def test_sld_endpoint_from_dict_still_rejects_missing_required_bus_attachment_identity():
+    from ui.sld.sld_model import SLDEndpoint
+
+    with pytest.raises(ValueError, match="attachment_id"):
+        SLDEndpoint.from_dict({
+            "kind": "bus",
+            "node_id": "bus-node",
+            "bus_id": "BUS-1",
+        })

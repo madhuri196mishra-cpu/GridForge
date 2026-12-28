@@ -20,6 +20,8 @@ from core.analysis.power_flow_preparation import (
 )
 from core.analysis.power_flow_result_conversion import (
     EngineeringPowerFlowBusResult,
+    EngineeringPowerFlowBranchResult,
+    EngineeringPowerFlowTransformerResult,
     EngineeringPowerFlowResult,
     PowerFlowResultConverter,
 )
@@ -91,6 +93,8 @@ __all__ = [
     "PreparedShunt",
     "PreparedPowerFlow",
     "EngineeringPowerFlowBusResult",
+    "EngineeringPowerFlowBranchResult",
+    "EngineeringPowerFlowTransformerResult",
     "EngineeringPowerFlowResult",
     "PowerFlowResultConverter",
     "LineFlowCalculator",

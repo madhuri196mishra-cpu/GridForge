@@ -22,6 +22,8 @@ from core.application import Application
 from core.application.commands.selection_commands import DeleteSelectionBatchCommand
 from core.application.commands.equipment_deletion import create_equipment_delete_command
 from core.application.commands.simple_wire_commands import RemoveSimpleWireConnectionCommand
+from core.application.commands.committed_branch_replacement_commands import ReplaceCommittedSimpleWireCommand
+from core.network import TopologyEndpointReference
 from core.application.commands.draft_commands import RemoveDraftEquipmentCommand, RemoveDraftConnectionCommand
 from core.application.events import ProjectClosed, ProjectLoaded
 from core.application.commands.model_commands import ReplaceBranchModelCommand
@@ -58,6 +60,8 @@ class SLDController:
         projection_manager: Optional[SLDProjectionManager] = None,
         application: Optional[Application] = None,
         workspace_lifecycle: Optional[ProjectWorkspaceLifecycle] = None,
+        *,
+        auto_subscribe: bool = True,
     ) -> None:
         if not isinstance(projection_manager, SLDProjectionManager):
             raise TypeError(
@@ -71,9 +75,37 @@ class SLDController:
         self._document_activation_handler = None
         self._presentation_refresh_handler = None
         self._active_layer_by_document: dict[str, str] = {}
-        if self._application is not None:
-            self._application.event_bus.subscribe(ProjectLoaded, self._on_project_loaded)
-            self._application.event_bus.subscribe(ProjectClosed, self._on_project_closed)
+        self._disposed = False
+        self._project_event_subscriptions: list[tuple[type, object]] = []
+        if not isinstance(auto_subscribe, bool):
+            raise TypeError("auto_subscribe must be bool.")
+        if auto_subscribe:
+            self.subscribe()
+
+    def subscribe(self) -> None:
+        """Acquire project observers after the composition root records ownership."""
+        if self._disposed:
+            raise RuntimeError("A disposed SLDController cannot subscribe.")
+        if self._application is None or self._project_event_subscriptions:
+            return
+        try:
+            for event_type, callback in (
+                (ProjectLoaded, self._on_project_loaded),
+                (ProjectClosed, self._on_project_closed),
+            ):
+                # Track first so rollback compensates a subscription that
+                # registers with the bus before raising.
+                self._project_event_subscriptions.append((event_type, callback))
+                self._application.event_bus.subscribe(event_type, callback)
+        except BaseException as exc:
+            try:
+                self.dispose()
+            except BaseException as cleanup_exc:
+                raise BaseExceptionGroup(
+                    "SLDController subscription acquisition and rollback failed.",
+                    [exc, cleanup_exc],
+                ) from exc
+            raise
 
     @property
     def state(self) -> SLDState:
@@ -125,6 +157,14 @@ class SLDController:
         if handler is not None:
             handler()
 
+    def refresh_presentation(self) -> bool:
+        """Refresh the active composite SLD projection after an Application draft edit."""
+        handler = self._presentation_refresh_handler
+        if handler is None:
+            return False
+        handler()
+        return True
+
     def bind_document_activation_handler(self, handler: Any) -> None:
         """Bind document activation to the coordinated workspace transaction.
 
@@ -167,10 +207,10 @@ class SLDController:
             raise RuntimeError("SLDController requires the canonical ProjectWorkspaceLifecycle.")
         existing = lifecycle.documents.get(document.document_id)
         if existing is None:
-            lifecycle.documents.register(document)
+            lifecycle.register_document(document)
         elif existing is not document:
             self._active_layer_by_document.pop(document.document_id, None)
-            lifecycle.documents.replace(document)
+            lifecycle.replace_document(document)
         if lifecycle.documents.active_document_id == document.document_id:
             self.reconcile_presentation()
 
@@ -189,10 +229,17 @@ class SLDController:
             raise TypeError("document must be an SLDDocument")
         lifecycle = self._require_workspace_lifecycle()
         existing = lifecycle.documents.get(document.document_id)
-        if existing is not document:
+        replaced = existing is not document
+        if replaced:
             self._active_layer_by_document.pop(document.document_id, None)
         lifecycle.replace_document(document)
         self.reconcile_presentation()
+        if replaced:
+            # Reset transient local-view dirtiness only after replacement and
+            # presentation reconciliation succeed. The DocumentManager
+            # remains authoritative for persistent dirty state and derives it
+            # from the replacement document's own modified flag.
+            self._state.local_view_dirty = False
         return document
 
     def get_document(self, document_id: str) -> Optional[SLDDocument]:
@@ -231,7 +278,7 @@ class SLDController:
                     self.application.activate_presentation(document)
                 except BaseException:
                     if previous is not None:
-                        lifecycle.documents.activate(previous)
+                        lifecycle.activate_document_id(previous)
                         previous_document = lifecycle.documents.active_document
                         if previous_document is not None:
                             try:
@@ -254,29 +301,83 @@ class SLDController:
             return None
         if self.application.presentation is not document:
             self.application.activate_presentation(document)
+        if self._state.active_document_id != document.document_id:
+            # A document switch restores that document's own dirty state from
+            # DocumentManager; do not carry the previous document's local-view
+            # flag across identities.
+            self._state.local_view_dirty = False
         self._state.active_document_id = document.document_id
         self._state.clear_selection()
         return document
 
-    def _on_project_loaded(self, _event: ProjectLoaded) -> None:
+    def _active_project_scope(self) -> tuple[str, int] | None:
+        lifecycle = getattr(self._application, "project_lifecycle", None)
+        context = getattr(lifecycle, "context", None) if lifecycle is not None else None
+        project_id = getattr(context, "project_id", None)
+        generation = getattr(lifecycle, "activation_generation", None)
+        if (
+            not isinstance(project_id, str)
+            or not project_id.strip()
+            or isinstance(generation, bool)
+            or not isinstance(generation, int)
+            or generation < 1
+        ):
+            return None
+        return project_id.strip(), generation
+
+    def _on_project_loaded(self, event: ProjectLoaded) -> None:
+        if self._disposed:
+            return
+        scope = self._active_project_scope()
+        payload = getattr(event, "payload", {}) or {}
+        if (
+            scope is None
+            or payload.get("project_id") != scope[0]
+            or payload.get("activation_generation") != scope[1]
+        ):
+            return
         # Active-layer selection is transient UI state, not project persistence.
         # A newly loaded project may reuse document/layer IDs, so never carry
         # authoring selection across the project boundary.
         self._active_layer_by_document.clear()
+        # ProjectLoaded installs deserialized SLD documents as the persisted
+        # baseline. Persistent dirtiness is separately restored by the
+        # DocumentManager from each document's modified state.
+        self._state.local_view_dirty = False
         self.reconcile_presentation()
 
     def _on_project_closed(self, _event: ProjectClosed) -> None:
+        if self._disposed:
+            return
+        # A delayed close event must not reset a replacement project's state.
+        if self._active_project_scope() is not None:
+            return
         self._active_layer_by_document.clear()
         self._state.reset()
 
     def dispose(self) -> None:
+        """Release project observers exactly; retain failed disconnects for retry."""
+        self._disposed = True
+        failures: list[BaseException] = []
         if self._application is not None:
-            self._application.event_bus.unsubscribe(ProjectLoaded, self._on_project_loaded)
-            self._application.event_bus.unsubscribe(ProjectClosed, self._on_project_closed)
+            event_bus = self._application.event_bus
+            remaining: list[tuple[type, object]] = []
+            for event_type, callback in reversed(self._project_event_subscriptions):
+                try:
+                    event_bus.unsubscribe(event_type, callback)
+                except BaseException as exc:
+                    failures.append(exc)
+                    remaining.append((event_type, callback))
+            self._project_event_subscriptions = list(reversed(remaining))
         self._active_layer_by_document.clear()
         self._state.reset()
         self._document_activation_handler = None
         self._presentation_refresh_handler = None
+        if failures:
+            raise BaseExceptionGroup(
+                "SLDController project observer teardown failed; cleanup remains retryable.",
+                failures,
+            )
 
     @property
     def document_count(self) -> int:
@@ -522,6 +623,75 @@ class SLDController:
             refresh()
         return result
 
+    def replace_selected_simple_wire(
+        self,
+        *,
+        connection_id: str,
+        replacement_type: str,
+        branch_id: str,
+        parameters: Mapping[str, Any],
+        name: str = "",
+    ) -> Any:
+        """Replace one selected committed Simple Wire through the Application command boundary."""
+        document = self._require_active_document()
+        identity = str(connection_id).strip()
+        if not identity:
+            raise ValueError("connection_id is required.")
+        connection = document.model.get_connection_optional(identity)
+        if connection is None:
+            matches = tuple(
+                item for item in document.model.connections
+                if str(item.properties.get("core_connection_id") or "") == identity
+            )
+            connection = matches[0] if len(matches) == 1 else None
+        if connection is None:
+            raise KeyError(f"SLD Simple Wire presentation {identity!r} is not present in the active document.")
+
+        properties = connection.properties
+        if str(properties.get("connection_kind", "")).strip().upper() != "SIMPLE_WIRE":
+            raise ValueError("Selected SLD connection is not a Simple Wire projection.")
+        if str(properties.get("lifecycle_state", "BOUND")).strip().upper() != "BOUND":
+            raise ValueError("Only a BOUND committed Simple Wire can be replaced.")
+        core_connection_id = str(properties.get("core_connection_id") or "").strip()
+        if not core_connection_id:
+            raise ValueError("Selected Simple Wire presentation has no canonical Core connection identity.")
+
+        layer = next((item for item in document.layers if item.layer_id == connection.layer_id), None)
+        if layer is None or layer.locked:
+            raise ValueError("Cannot replace a Simple Wire on a missing or locked SLD layer.")
+
+        source = _core_endpoint(connection.source_endpoint)
+        target = _core_endpoint(connection.target_endpoint)
+        source_topology = (
+            TopologyEndpointReference.from_bus(source)
+            if source.is_bus
+            else TopologyEndpointReference.from_terminal(source)
+        )
+        target_topology = (
+            TopologyEndpointReference.from_bus(target)
+            if target.is_bus
+            else TopologyEndpointReference.from_terminal(target)
+        )
+        route = connection.route.to_dict() if connection.route is not None else None
+        result = self._require_application().execute(ReplaceCommittedSimpleWireCommand(
+            connection_id=core_connection_id,
+            endpoint_a=source_topology,
+            endpoint_b=target_topology,
+            branch_kind=replacement_type,
+            branch_id=branch_id,
+            parameters=dict(parameters),
+            name=name,
+            presentation_route=route,
+            presentation_layer_id=connection.layer_id,
+        ))
+        if not result.success:
+            raise RuntimeError(result.message)
+
+        self._state.deselect_connection(connection.connection_id)
+        self._state.mark_dirty()
+        self._refresh_presentation()
+        return result
+
     def remove_node(self, node_id: str) -> SLDNode:
         """Remove only the persistent SLD representation identified by ``node_id``.
 
@@ -683,6 +853,29 @@ class SLDController:
                 continue
             if equipment_id:
                 raise ValueError(f"Selected SLD node {node_id!r} references unresolved equipment {equipment_id!r}.")
+            # Node removal is intentionally not a cascading presentation delete.
+            # Include every attached engineer-owned SLD-only connection as an
+            # explicit child so Application can preflight and order the whole
+            # dependency-closed deletion before any mutation.
+            for attached in document.model.connections:
+                if attached.source_node_id != node.node_id and attached.target_node_id != node.node_id:
+                    continue
+                attached_properties = attached.properties
+                if (
+                    attached_properties.get("core_connection_id")
+                    or attached_properties.get("projection_source") is not None
+                    or attached_properties.get("connection_kind") == "SIMPLE_WIRE"
+                    or attached_properties.get("orphaned_from_core_connection_id")
+                    or attached_properties.get("presentation_owner") != "engineer"
+                ):
+                    raise ValueError(
+                        f"Cannot delete SLD-only node {node.node_id!r}: attached connection "
+                        f"{attached.connection_id!r} is not an independently deletable engineer connection."
+                    )
+                append(
+                    RemoveSLDConnectionCommand(connection_id=attached.connection_id),
+                    attached.connection_id,
+                )
             append(RemoveSLDNodeCommand(node_id=node_id), node_id)
 
         for selected_id in selected_connection_ids:
@@ -704,7 +897,22 @@ class SLDController:
             properties = connection.properties
             core_id = str(properties.get("core_connection_id") or "").strip()
             draft_id = str(properties.get("draft_connection_id") or "").strip()
-            if properties.get("connection_kind") == "SIMPLE_WIRE" or core_id:
+            connection_kind = str(properties.get("connection_kind", "")).strip().upper()
+            if connection_kind in {"LINE", "CABLE"}:
+                if not core_id or core_id not in elements:
+                    raise ValueError(
+                        f"Selected {connection_kind} presentation {connection.connection_id!r} "
+                        "has no resolvable canonical Core branch identity."
+                    )
+                core_element_type = str(elements[core_id].element_type).strip().upper()
+                if core_element_type != connection_kind:
+                    raise ValueError(
+                        f"Selected {connection_kind} presentation {connection.connection_id!r} "
+                        f"does not match Core element type {core_element_type!r}."
+                    )
+                append(create_equipment_delete_command(core_element_type, core_id), core_id)
+                selected_core_equipment.add(core_id)
+            elif connection_kind == "SIMPLE_WIRE" or core_id:
                 if not core_id or core_id not in wires:
                     raise ValueError(
                         f"Selected Core-backed connection {connection.connection_id!r} has no resolvable Simple Wire identity."

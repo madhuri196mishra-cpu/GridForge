@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import hashlib
+import json
 from dataclasses import dataclass
 import math
 from threading import RLock
@@ -15,6 +17,7 @@ from typing import Any, Callable
 
 from core.application.endpoint_resolver import resolve_terminal_reference
 from core.application.results import ApplicationResult
+from core.application.solver_provider import ElectricalExchangeFrame
 from core.application.transaction import Transaction
 from core.model import CurrentTransformer, EndpointReference, EquipmentType
 from core.measurement.measurement_channel import (
@@ -22,10 +25,33 @@ from core.measurement.measurement_channel import (
     MeasurementPhase,
     MeasurementQuality,
     MeasurementSignalType,
+    MeasurementValidity,
 )
 from core.measurement.measurement_provisioning import MeasurementProvisioning
 from core.network.network import Network
 from core.network.voltage_instrument_measurement_association import VoltageInstrumentMeasurementAssociationResolver
+
+
+@dataclass(frozen=True, slots=True)
+class MeasurementFeedbackSnapshot:
+    """Detached view of one authenticated channel sample for feedback consumers."""
+
+    channel_id: str
+    project_id: str
+    activation_generation: int
+    producer_id: str
+    source_id: str
+    value: float | complex | None
+    timestamp: float | None
+    timestamp_domain: str | None
+    sample_sequence: int | None
+    quality: str
+    validity: str
+    available: bool
+    unit: str
+    signal_type: str
+    phase: str
+    producer_clock_epoch: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,11 +72,12 @@ class MeasurementSampleAttestation:
     channel_id: str
     quality: MeasurementQuality
     available: bool
+    producer_clock_epoch: str
     payload_digest: str | None = None
     acquisition_frame_id: str | None = None
 
     def __post_init__(self) -> None:
-        for name in ("producer_id", "project_id", "timestamp_domain", "signature", "channel_id"):
+        for name in ("producer_id", "project_id", "timestamp_domain", "signature", "channel_id", "producer_clock_epoch"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip() or value != value.strip():
                 raise ValueError(f"{name} must be a canonical non-empty string.")
@@ -76,6 +103,201 @@ class MeasurementSampleAttestation:
                 raise ValueError("payload_digest must be a lowercase SHA-256 hex digest.")
 
 
+@dataclass(frozen=True, slots=True)
+class ProducerClockEpochTransitionAuthorization:
+    """Explicit signed authorization for one producer clock-incarnation change.\n\n    The configured verifier must authenticate signed_payload_digest and\n    authorize authorized_by for this project/channel operation.\n    """
+
+    authorization_id: str
+    authorized_by: str
+    project_id: str
+    activation_generation: int
+    producer_id: str
+    channel_id: str
+    timestamp_domain: str
+    previous_epoch: str
+    new_epoch: str
+    previous_sample_sequence: int
+    first_sample_sequence: int
+    minimum_timestamp: float
+    signature: str
+
+    @property
+    def signed_payload(self) -> dict[str, Any]:
+        """Canonical authorization fields; the detached signature is excluded."""
+        return {
+            "schema": "gridforge.producer-clock-epoch-transition.v1",
+            "authorization_id": self.authorization_id,
+            "authorized_by": self.authorized_by,
+            "project_id": self.project_id,
+            "activation_generation": self.activation_generation,
+            "producer_id": self.producer_id,
+            "channel_id": self.channel_id,
+            "timestamp_domain": self.timestamp_domain,
+            "previous_epoch": self.previous_epoch,
+            "new_epoch": self.new_epoch,
+            "previous_sample_sequence": self.previous_sample_sequence,
+            "first_sample_sequence": self.first_sample_sequence,
+            "minimum_timestamp": float(self.minimum_timestamp),
+        }
+
+    @property
+    def signed_payload_digest(self) -> str:
+        canonical = json.dumps(self.signed_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def __post_init__(self) -> None:
+        for name in (
+            "authorization_id", "authorized_by", "project_id", "producer_id",
+            "channel_id", "timestamp_domain", "previous_epoch", "new_epoch", "signature",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a canonical non-empty string.")
+        if self.previous_epoch == self.new_epoch:
+            raise ValueError("A producer epoch transition must change the epoch.")
+        if isinstance(self.activation_generation, bool) or not isinstance(self.activation_generation, int) or self.activation_generation < 1:
+            raise ValueError("activation_generation must be a positive integer.")
+        for name in ("previous_sample_sequence", "first_sample_sequence"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer.")
+        if isinstance(self.minimum_timestamp, bool) or not isinstance(self.minimum_timestamp, (int, float)) or not math.isfinite(self.minimum_timestamp):
+            raise ValueError("minimum_timestamp must be finite.")
+
+
+@dataclass(frozen=True, slots=True)
+class SolverMeasurementBinding:
+    """Explicit identity/engineering contract between a solver result and a channel.
+
+    This describes correspondence only. It does not grant authority to publish
+    solver output as authenticated live telemetry.
+    """
+
+    binding_id: str
+    producer_id: str
+    channel_id: str
+    equipment_id: str
+    terminal_role: str
+    signal_type: MeasurementSignalType
+    phase: MeasurementPhase
+    unit: str
+    quantity: str
+    secondary_terminal_role: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in (
+            "binding_id", "producer_id", "channel_id", "equipment_id",
+            "terminal_role", "unit", "quantity",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a canonical non-empty string.")
+        if self.secondary_terminal_role is not None and (
+            not isinstance(self.secondary_terminal_role, str)
+            or not self.secondary_terminal_role.strip()
+            or self.secondary_terminal_role != self.secondary_terminal_role.strip()
+        ):
+            raise ValueError("secondary_terminal_role must be None or a canonical non-empty string.")
+        if not isinstance(self.signal_type, MeasurementSignalType):
+            raise TypeError("signal_type must be a MeasurementSignalType.")
+        if not isinstance(self.phase, MeasurementPhase):
+            raise TypeError("phase must be a MeasurementPhase.")
+
+
+
+@dataclass(frozen=True, slots=True)
+class SolverMeasurementResultAttestation:
+    """Trusted provenance envelope for one solver-derived engineering result."""
+
+    provider_id: str
+    solver_instance_id: str
+    project_id: str
+    activation_generation: int
+    frame_epoch: int
+    frame_time: float
+    topology_revision: int
+    binding_id: str
+    producer_id: str
+    channel_id: str
+    quantity: str
+    unit: str
+    phase: MeasurementPhase
+    payload_digest: str
+    signature: str
+
+    def __post_init__(self) -> None:
+        for name in (
+            "provider_id", "solver_instance_id", "project_id", "binding_id",
+            "producer_id", "channel_id", "quantity", "unit", "signature",
+        ):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a canonical non-empty string.")
+        for name in ("activation_generation", "frame_epoch", "topology_revision"):
+            value = getattr(self, name)
+            minimum = 1 if name == "activation_generation" else 0
+            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                raise ValueError(f"{name} has an invalid integer value.")
+        if isinstance(self.frame_time, bool) or not isinstance(self.frame_time, (int, float)) or not math.isfinite(self.frame_time):
+            raise ValueError("frame_time must be finite.")
+        if not isinstance(self.phase, MeasurementPhase):
+            raise TypeError("phase must be a MeasurementPhase.")
+        if (
+            not isinstance(self.payload_digest, str)
+            or len(self.payload_digest) != 64
+            or any(character not in "0123456789abcdef" for character in self.payload_digest)
+        ):
+            raise ValueError("payload_digest must be a lowercase SHA-256 hex digest.")
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorizedSolverMeasurementResult:
+    """Application-authorized solver result; not a physical sensor sample."""
+
+    binding_id: str
+    channel_id: str
+    value: float | complex
+    frame_epoch: int
+    frame_time: float
+    topology_revision: int
+    provider_id: str
+    solver_instance_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class MeasurementSamplePublication:
+    """One authenticated channel update belonging to a committed acquisition frame."""
+
+    channel_id: str
+    value: float | complex
+    attestation: MeasurementSampleAttestation
+    quality: MeasurementQuality
+    available: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.channel_id, str) or not self.channel_id.strip() or self.channel_id != self.channel_id.strip():
+            raise ValueError("channel_id must be a canonical non-empty string.")
+        if not isinstance(self.attestation, MeasurementSampleAttestation):
+            raise TypeError("attestation must be MeasurementSampleAttestation.")
+        if not isinstance(self.quality, MeasurementQuality):
+            raise TypeError("quality must be MeasurementQuality.")
+        if not isinstance(self.available, bool):
+            raise TypeError("available must be bool.")
+        if isinstance(self.value, bool) or not isinstance(self.value, (int, float, complex)):
+            raise TypeError("measurement value must be numeric.")
+        numeric = complex(self.value)
+        if not (math.isfinite(numeric.real) and math.isfinite(numeric.imag)):
+            raise ValueError("measurement value must be finite.")
+
+
+@dataclass(frozen=True, slots=True)
+class MeasurementFrameNotificationFailure:
+    """A post-commit consumer notification failure; sample data remains committed."""
+
+    channel_id: str
+    message: str
+
+
 class MeasurementChannelService:
     """Own the active project's authoritative MeasurementChannel collection.
 
@@ -88,13 +310,19 @@ class MeasurementChannelService:
         self,
         *,
         source_verifier: Callable[[MeasurementSampleAttestation, MeasurementChannel, float | complex], bool] | None = None,
+        solver_result_verifier: Callable[[SolverMeasurementResultAttestation, SolverMeasurementBinding, float | complex], bool] | None = None,
         clock: Callable[[], float] | None = None,
         clock_domain: str | None = None,
         max_source_clock_skew_seconds: float = 2.0,
         execution_lock: Any | None = None,
+        producer_epoch_transition_verifier: Callable[[ProducerClockEpochTransitionAuthorization, MeasurementChannel], bool] | None = None,
     ) -> None:
         if source_verifier is not None and not callable(source_verifier):
             raise TypeError("source_verifier must be callable when provided.")
+        if solver_result_verifier is not None and not callable(solver_result_verifier):
+            raise TypeError("solver_result_verifier must be callable when provided.")
+        if producer_epoch_transition_verifier is not None and not callable(producer_epoch_transition_verifier):
+            raise TypeError("producer_epoch_transition_verifier must be callable when provided.")
         if clock is not None and not callable(clock):
             raise TypeError("clock must be callable when provided.")
         if clock_domain is not None and (not isinstance(clock_domain, str) or not clock_domain.strip() or clock_domain != clock_domain.strip()):
@@ -102,6 +330,10 @@ class MeasurementChannelService:
         if isinstance(max_source_clock_skew_seconds, bool) or not isinstance(max_source_clock_skew_seconds, (int, float)) or not math.isfinite(max_source_clock_skew_seconds) or max_source_clock_skew_seconds <= 0:
             raise ValueError("max_source_clock_skew_seconds must be finite and positive.")
         self._source_verifier = source_verifier
+        self._producer_epoch_transition_verifier = producer_epoch_transition_verifier
+        self._authorized_epoch_transitions: dict[str, ProducerClockEpochTransitionAuthorization] = {}
+        self._solver_result_verifier = solver_result_verifier
+        self._solver_instance_authorizer: Callable[[str, str, str, int], bool] | None = None
         self._clock = clock
         self._clock_domain = clock_domain
         self._max_source_clock_skew_seconds = float(max_source_clock_skew_seconds)
@@ -116,11 +348,85 @@ class MeasurementChannelService:
         self._sample_published_handler: Callable[[str, float, float, str], Any] | None = None
         self._instrumentation_wiring_provider: Callable[[], Any] | None = None
 
+    def authorize_producer_clock_epoch_transition(
+        self, authorization: ProducerClockEpochTransitionAuthorization,
+    ) -> None:
+        """Verify and stage one explicit, single-use producer-incarnation transition."""
+        with self._execution_lock:
+            if self._producer_epoch_transition_verifier is None:
+                raise PermissionError("A trusted producer epoch-transition authorization verifier is not configured.")
+            if not isinstance(authorization, ProducerClockEpochTransitionAuthorization):
+                raise TypeError("authorization must be ProducerClockEpochTransitionAuthorization.")
+            if self._context is None or self._project_id is None or self._activation_generation < 1:
+                raise PermissionError("Producer epoch transition requires an active project.")
+            channel = self.require(authorization.channel_id)
+            current_epoch = getattr(channel, "producer_clock_epoch", None)
+            if (
+                authorization.project_id != self._project_id
+                or authorization.activation_generation != self._activation_generation
+                or authorization.producer_id != getattr(channel, "producer_id", None)
+                or authorization.timestamp_domain != self._clock_domain
+                or authorization.previous_epoch != current_epoch
+                or authorization.previous_sample_sequence != channel.sample_sequence
+                or not isinstance(channel.sample_sequence, int)
+                or isinstance(channel.sample_sequence, bool)
+                or channel.timestamp is None
+                or authorization.minimum_timestamp <= channel.timestamp
+                or not isinstance(current_epoch, str) or not current_epoch.strip()
+            ):
+                raise PermissionError("Producer epoch-transition authorization does not match the active project, channel or current producer incarnation.")
+            if authorization.channel_id in self._authorized_epoch_transitions:
+                raise PermissionError("A producer epoch transition is already staged for this channel.")
+            try:
+                verified = self._producer_epoch_transition_verifier(authorization, channel)
+            except Exception as exc:
+                raise PermissionError("Producer epoch-transition authorization verification failed.") from exc
+            if verified is not True:
+                raise PermissionError("Producer epoch-transition authorization was not authenticated.")
+            self._authorized_epoch_transitions[authorization.channel_id] = authorization
+
+    def bind_solver_instance_authorizer(
+        self, authorizer: Callable[[str, str, str, int], bool] | None
+    ) -> None:
+        """Bind the Application orchestrator's active provider-instance authority."""
+        if authorizer is not None and not callable(authorizer):
+            raise TypeError("solver instance authorizer must be callable or None.")
+        self._solver_instance_authorizer = authorizer
+
     def bind_instrumentation_wiring_provider(self, provider: Callable[[], Any] | None) -> None:
         """Bind the active project's canonical physical instrumentation inventory."""
         if provider is not None and not callable(provider):
             raise TypeError("instrumentation wiring provider must be callable or None.")
         self._instrumentation_wiring_provider = provider
+
+    def unbind_instrumentation_wiring_provider(self, provider: Callable[[], Any]) -> bool:
+        """Release only the matching physical-inventory provider owner."""
+        if not callable(provider):
+            raise TypeError("instrumentation wiring provider must be callable.")
+        if self._instrumentation_wiring_provider != provider:
+            return False
+        self._instrumentation_wiring_provider = None
+        return True
+
+    def unbind_solver_instance_authorizer(
+        self, authorizer: Callable[[str, str, str, int], bool]
+    ) -> bool:
+        """Release only the exact solver authority installed by this owner."""
+        if not callable(authorizer):
+            raise TypeError("solver instance authorizer must be callable.")
+        if self._solver_instance_authorizer != authorizer:
+            return False
+        self._solver_instance_authorizer = None
+        return True
+
+    def unbind_channel_usage_validator(self, validator: Callable[[str], bool]) -> bool:
+        """Release only the exact channel-usage validator installed by this owner."""
+        if not callable(validator):
+            raise TypeError("channel usage validator must be callable.")
+        if self._channel_usage_validator != validator:
+            return False
+        self._channel_usage_validator = None
+        return True
 
     def _require_voltage_secondary_circuit(
         self,
@@ -219,6 +525,18 @@ class MeasurementChannelService:
             raise TypeError("sample-published handler must be callable or None.")
         self._sample_published_handler = handler
 
+    def unbind_sample_published_handler(
+        self,
+        handler: Callable[[str, float, float, str], Any],
+    ) -> bool:
+        """Release this owner's callback without removing a replacement binding."""
+        if not callable(handler):
+            raise TypeError("sample-published handler must be callable.")
+        if self._sample_published_handler != handler:
+            return False
+        self._sample_published_handler = None
+        return True
+
     def bind_execution_lock(self, execution_lock: Any) -> None:
         """Use the Application command lock so publication cannot race breaker authorization."""
         if not callable(getattr(execution_lock, "__enter__", None)) or not callable(getattr(execution_lock, "__exit__", None)):
@@ -236,6 +554,19 @@ class MeasurementChannelService:
         """Trusted clock-domain identity used for authenticated live sample ingress."""
         return self._clock_domain
 
+    def trusted_time(self) -> tuple[float, str]:
+        """Capture a validated timestamp from the configured trusted source clock."""
+        with self._execution_lock:
+            if self._clock is None or not isinstance(self._clock_domain, str) or not self._clock_domain.strip():
+                raise PermissionError("Trusted measurement clock authority is not configured.")
+            try:
+                value = self._clock()
+            except Exception as exc:
+                raise PermissionError("Trusted measurement clock is unavailable.") from exc
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise PermissionError("Trusted measurement clock returned an invalid timestamp.")
+            return float(value), self._clock_domain
+
     @property
     def project_id(self) -> str | None:
         return self._project_id
@@ -252,6 +583,194 @@ class MeasurementChannelService:
     @property
     def channels(self) -> Mapping[str, MeasurementChannel]:
         return dict(self._channels)
+
+    def validate_solver_measurement_binding(
+        self,
+        binding: SolverMeasurementBinding,
+    ) -> MeasurementChannel:
+        """Validate an explicit solver-result binding against the active canonical channel."""
+        if not isinstance(binding, SolverMeasurementBinding):
+            raise TypeError("binding must be a SolverMeasurementBinding.")
+        if self._context is None or self._network is None or self._project_id != self._context.project_id:
+            raise RuntimeError("Solver measurement binding requires an active project and canonical Network.")
+        channel = self.require(binding.channel_id)
+        if channel.producer_id != binding.producer_id:
+            raise ValueError("Solver binding producer identity does not match the configured channel producer.")
+        source = channel.source
+        source_id = getattr(source, "id", None)
+        if source is None or source_id != binding.equipment_id:
+            raise ValueError("Solver binding equipment identity does not match the channel source.")
+        try:
+            canonical_source = self._network.get_by_identity(binding.equipment_id)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Solver binding equipment is absent from the active canonical Network.") from exc
+        if canonical_source is not source:
+            raise ValueError("Solver binding source is not the active canonical equipment object.")
+        terminal = channel.source_terminal
+        if (
+            terminal is None
+            or terminal.equipment_id != binding.equipment_id
+            or terminal.terminal_role != binding.terminal_role
+        ):
+            raise ValueError("Solver binding terminal identity/role does not match the channel source terminal.")
+        secondary = channel.secondary_terminal
+        actual_secondary_role = None if secondary is None else secondary.terminal_role
+        if actual_secondary_role != binding.secondary_terminal_role:
+            raise ValueError("Solver binding secondary terminal does not match the channel configuration.")
+        if channel.signal_type is not binding.signal_type or channel.phase is not binding.phase:
+            raise ValueError("Solver binding signal type or phase does not match the channel.")
+        if channel.unit.strip().upper() != binding.unit.strip().upper():
+            raise ValueError("Solver binding engineering unit does not match the channel.")
+        if not binding.quantity.strip():
+            raise ValueError("Solver binding quantity must identify an explicit solver result member.")
+        return channel
+
+    @staticmethod
+    def solver_result_payload_digest(
+        *,
+        binding: SolverMeasurementBinding,
+        value: float | complex,
+        frame: ElectricalExchangeFrame,
+        topology_revision: int,
+        project_id: str,
+        activation_generation: int,
+        provider_id: str,
+        solver_instance_id: str,
+    ) -> str:
+        """Return the canonical SHA-256 digest that a solver attestation must sign."""
+        if not isinstance(binding, SolverMeasurementBinding):
+            raise TypeError("binding must be a SolverMeasurementBinding.")
+        if not isinstance(frame, ElectricalExchangeFrame):
+            raise TypeError("frame must be an ElectricalExchangeFrame.")
+        if isinstance(value, bool) or not isinstance(value, (int, float, complex)):
+            raise TypeError("solver measurement value must be numeric.")
+        numeric = complex(value)
+        if not (math.isfinite(numeric.real) and math.isfinite(numeric.imag)):
+            raise ValueError("solver measurement value must be finite.")
+        if isinstance(topology_revision, bool) or not isinstance(topology_revision, int) or topology_revision < 0:
+            raise ValueError("topology_revision must be a non-negative integer.")
+        for name, identity in (
+            ("project_id", project_id),
+            ("provider_id", provider_id),
+            ("solver_instance_id", solver_instance_id),
+        ):
+            if not isinstance(identity, str) or not identity.strip() or identity != identity.strip():
+                raise ValueError(f"{name} must be a canonical non-empty string.")
+        if isinstance(activation_generation, bool) or not isinstance(activation_generation, int) or activation_generation < 1:
+            raise ValueError("activation_generation must be a positive integer.")
+        if frame.topology_revision != topology_revision:
+            raise ValueError("topology_revision must match the committed exchange frame.")
+        canonical = {
+            "schema": "gridforge.solver-measurement-result.v1",
+            "project_id": project_id,
+            "activation_generation": activation_generation,
+            "provider_id": provider_id,
+            "solver_instance_id": solver_instance_id,
+            "frame_epoch": frame.epoch,
+            "frame_time": float(frame.time),
+            "topology_revision": topology_revision,
+            "binding": {
+                "binding_id": binding.binding_id,
+                "producer_id": binding.producer_id,
+                "channel_id": binding.channel_id,
+                "equipment_id": binding.equipment_id,
+                "terminal_role": binding.terminal_role,
+                "secondary_terminal_role": binding.secondary_terminal_role,
+                "signal_type": binding.signal_type.value,
+                "phase": binding.phase.value,
+                "unit": binding.unit,
+                "quantity": binding.quantity,
+            },
+            "value": {"real": float(numeric.real), "imag": float(numeric.imag)},
+        }
+        payload = json.dumps(
+            canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
+    def authorize_solver_measurement_result(
+        self,
+        *,
+        binding: SolverMeasurementBinding,
+        value: float | complex,
+        attestation: SolverMeasurementResultAttestation,
+        frame: ElectricalExchangeFrame,
+        topology_revision: int,
+    ) -> AuthorizedSolverMeasurementResult:
+        """Authenticate one solver result against the exact committed frame and project."""
+        with self._execution_lock:
+            if self._solver_result_verifier is None:
+                raise PermissionError("Trusted solver-result provenance verification is not configured.")
+            if not isinstance(attestation, SolverMeasurementResultAttestation):
+                raise TypeError("attestation must be SolverMeasurementResultAttestation.")
+            if not isinstance(frame, ElectricalExchangeFrame):
+                raise TypeError("frame must be the committed ElectricalExchangeFrame.")
+            channel = self.validate_solver_measurement_binding(binding)
+            if isinstance(value, bool) or not isinstance(value, (int, float, complex)):
+                raise TypeError("solver measurement value must be numeric.")
+            numeric = complex(value)
+            if not (math.isfinite(numeric.real) and math.isfinite(numeric.imag)):
+                raise ValueError("solver measurement value must be finite.")
+            if isinstance(topology_revision, bool) or not isinstance(topology_revision, int) or topology_revision < 0:
+                raise ValueError("topology_revision must be a non-negative integer.")
+            if frame.topology_revision != topology_revision:
+                raise PermissionError("Committed exchange frame topology revision does not match the active topology.")
+            expected = {
+                "project_id": self._project_id,
+                "activation_generation": self._activation_generation,
+                "frame_epoch": frame.epoch,
+                "frame_time": frame.time,
+                "topology_revision": topology_revision,
+                "binding_id": binding.binding_id,
+                "producer_id": binding.producer_id,
+                "channel_id": binding.channel_id,
+                "quantity": binding.quantity,
+                "unit": binding.unit,
+                "phase": binding.phase,
+            }
+            for name, expected_value in expected.items():
+                if getattr(attestation, name) != expected_value:
+                    raise PermissionError(f"Solver-result attestation {name} does not match the active frame/binding.")
+            authorizer = self._solver_instance_authorizer
+            if authorizer is None:
+                raise PermissionError("Application solver-instance authorization is not configured.")
+            try:
+                instance_authorized = authorizer(
+                    attestation.provider_id, attestation.solver_instance_id,
+                    attestation.project_id, attestation.activation_generation,
+                )
+            except Exception as exc:
+                raise PermissionError("Application solver-instance authorization failed.") from exc
+            if instance_authorized is not True:
+                raise PermissionError("Attested solver instance is not active under the registered provider.")
+            expected_digest = self.solver_result_payload_digest(
+                binding=binding,
+                value=value,
+                frame=frame,
+                topology_revision=topology_revision,
+                project_id=self._project_id,
+                activation_generation=self._activation_generation,
+                provider_id=attestation.provider_id,
+                solver_instance_id=attestation.solver_instance_id,
+            )
+            if attestation.payload_digest != expected_digest:
+                raise PermissionError("Solver-result payload digest does not match the canonical frame/binding/value payload.")
+            try:
+                verified = self._solver_result_verifier(attestation, binding, value)
+            except Exception as exc:
+                raise PermissionError("Solver-result provenance verification failed.") from exc
+            if verified is not True:
+                raise PermissionError("Solver-result provenance was not authenticated.")
+            return AuthorizedSolverMeasurementResult(
+                binding_id=binding.binding_id,
+                channel_id=channel.id,
+                value=value,
+                frame_epoch=attestation.frame_epoch,
+                frame_time=float(attestation.frame_time),
+                topology_revision=attestation.topology_revision,
+                provider_id=attestation.provider_id,
+                solver_instance_id=attestation.solver_instance_id,
+            )
 
     def get(self, channel_id: str) -> MeasurementChannel | None:
         return self._channels.get(self._normalize_id(channel_id))
@@ -279,8 +798,9 @@ class MeasurementChannelService:
         """Publish only a signed, project-bound sample with trusted clock validation.
 
         The deployment verifier must authenticate producer identity and the
-        complete attestation/value tuple, including payload_digest when supplied
-        (for example, using a device certificate and signature). The acquisition
+        complete attestation/value tuple, including producer_clock_epoch and
+        payload_digest when supplied (for example, using a device certificate
+        and signature). The acquisition
         runtime independently checks raw payload/digest equality before conversion.
         Caller-supplied clock labels alone are never trusted.
         """
@@ -300,6 +820,30 @@ class MeasurementChannelService:
                 raise PermissionError("Published quality/availability must exactly match the signed measurement attestation.")
             if getattr(channel, "producer_id", None) != attestation.producer_id:
                 raise PermissionError("Measurement producer identity does not match the configured channel producer.")
+            current_epoch = getattr(channel, "producer_clock_epoch", None)
+            staged_transition = self._authorized_epoch_transitions.get(channel.id)
+            epoch_transition = current_epoch is not None and current_epoch != attestation.producer_clock_epoch
+            if staged_transition is not None and not epoch_transition:
+                # An old-incarnation sample after staging invalidates the
+                # one-shot authorization; it cannot be carried forward after
+                # the baseline sequence has advanced.
+                self._authorized_epoch_transitions.pop(channel.id, None)
+                staged_transition = None
+            if epoch_transition:
+                if (
+                    staged_transition is None
+                    or staged_transition.previous_epoch != current_epoch
+                    or staged_transition.new_epoch != attestation.producer_clock_epoch
+                    or staged_transition.project_id != self._project_id
+                    or staged_transition.activation_generation != self._activation_generation
+                    or staged_transition.producer_id != attestation.producer_id
+                    or staged_transition.timestamp_domain != attestation.timestamp_domain
+                    or staged_transition.previous_sample_sequence != channel.sample_sequence
+                    or attestation.sample_sequence != staged_transition.first_sample_sequence
+                    or attestation.timestamp < staged_transition.minimum_timestamp
+                    or (channel.timestamp is not None and attestation.timestamp <= channel.timestamp)
+                ):
+                    raise PermissionError("Measurement producer clock epoch changed without a matching, authenticated recommissioning authorization and first-sample baseline.")
             if attestation.project_id != self._project_id or attestation.activation_generation != self._activation_generation:
                 raise PermissionError("Measurement attestation belongs to a different project activation.")
             if attestation.timestamp_domain != self._clock_domain or channel.timestamp_domain != self._clock_domain:
@@ -326,8 +870,8 @@ class MeasurementChannelService:
             # acquisition layer can report loss of source availability.
             if available and self._is_voltage_instrument_channel(channel):
                 self._validate_live_voltage_source(channel)
-            if channel.sample_sequence is not None and attestation.sample_sequence <= channel.sample_sequence:
-                raise ValueError("Measurement sample sequence must increase monotonically.")
+            if not epoch_transition and channel.sample_sequence is not None and attestation.sample_sequence <= channel.sample_sequence:
+                raise ValueError("Measurement sample sequence must increase monotonically within a producer clock epoch.")
             if channel.timestamp is not None and attestation.timestamp < channel.timestamp:
                 raise ValueError("Measurement source timestamp cannot move backwards.")
             channel.update(
@@ -339,15 +883,181 @@ class MeasurementChannelService:
                 available=available,
                 sample_sequence=attestation.sample_sequence,
                 acquisition_frame_id=attestation.acquisition_frame_id,
+                producer_clock_epoch=attestation.producer_clock_epoch,
             )
+            if epoch_transition:
+                self._authorized_epoch_transitions.pop(channel.id, None)
             handler = self._sample_published_handler
             if handler is not None:
                 return handler(
                     channel.id,
                     float(attestation.timestamp),
                     float(trusted_now),
+                    attestation.acquisition_frame_id or "",
                 )
             return None
+
+    def publish_samples(
+        self,
+        publications: Sequence[MeasurementSamplePublication],
+        *,
+        acquisition_frame_id: str,
+    ) -> tuple[Any, ...]:
+        """Atomically commit one authenticated multi-channel acquisition frame.
+
+        All sample mutations are validated and applied under the shared
+        Application execution lock before any Protection callback is invoked.
+        If validation or mutation fails, every affected channel sample is
+        restored. The existing per-channel callback contract is preserved and
+        each callback observes the fully committed frame.
+        """
+        if not isinstance(publications, Sequence) or isinstance(publications, (str, bytes)):
+            raise TypeError("publications must be a sequence of MeasurementSamplePublication values.")
+        if not publications:
+            raise ValueError("A measurement publication frame cannot be empty.")
+        if not isinstance(acquisition_frame_id, str) or not acquisition_frame_id.strip() or acquisition_frame_id != acquisition_frame_id.strip():
+            raise ValueError("acquisition_frame_id must be a canonical non-empty string.")
+        if any(not isinstance(item, MeasurementSamplePublication) for item in publications):
+            raise TypeError("Every publication must be a MeasurementSamplePublication.")
+        channel_ids = [item.channel_id for item in publications]
+        if len(set(channel_ids)) != len(channel_ids):
+            raise ValueError("A measurement publication frame cannot update one channel more than once.")
+
+        first = publications[0].attestation
+        frame_identity = (
+            first.project_id, first.activation_generation, first.timestamp,
+            first.timestamp_domain, first.acquisition_frame_id,
+        )
+        if first.acquisition_frame_id != acquisition_frame_id:
+            raise ValueError("Measurement attestation frame identity does not match acquisition_frame_id.")
+        for item in publications:
+            attestation = item.attestation
+            if (
+                attestation.project_id, attestation.activation_generation,
+                attestation.timestamp, attestation.timestamp_domain,
+                attestation.acquisition_frame_id,
+            ) != frame_identity:
+                raise ValueError("All samples in a frame must share project, activation, timestamp, clock domain and frame ID; producer epochs are channel-specific.")
+            if attestation.channel_id != item.channel_id:
+                raise PermissionError("Publication channel identity does not match its signed attestation.")
+            if attestation.quality is not item.quality or attestation.available is not item.available:
+                raise PermissionError("Publication quality/availability does not match its signed attestation.")
+
+        with self._execution_lock:
+            if self._clock is None:
+                raise PermissionError("Trusted measurement clock is not configured.")
+            try:
+                trusted_now = self._clock()
+            except Exception as exc:
+                raise PermissionError("Trusted measurement clock is unavailable.") from exc
+            if isinstance(trusted_now, bool) or not isinstance(trusted_now, (int, float)) or not math.isfinite(trusted_now):
+                raise PermissionError("Trusted measurement clock returned an invalid timestamp.")
+            resolved: list[tuple[MeasurementSamplePublication, MeasurementChannel]] = []
+            states: dict[str, tuple[Any, ...]] = {}
+            for item in publications:
+                channel = self.require(item.channel_id)
+                resolved.append((item, channel))
+                states[channel.id] = (
+                    channel.raw_value, channel.timestamp, channel.timestamp_domain,
+                    channel.quality, channel.available, channel.sample_sequence,
+                    channel.acquisition_frame_id, channel.producer_clock_epoch,
+                    self._authorized_epoch_transitions.get(channel.id),
+                )
+            handler = self._sample_published_handler
+            try:
+                self._sample_published_handler = None
+                for item, channel in resolved:
+                    self.publish_sample(
+                        channel.id, item.value, attestation=item.attestation,
+                        quality=item.quality, available=item.available,
+                    )
+            except BaseException:
+                for channel_id, state in states.items():
+                    channel = self._channels.get(channel_id)
+                    if channel is not None:
+                        (
+                            channel.raw_value, channel.timestamp, channel.timestamp_domain,
+                            channel.quality, channel.available, channel.sample_sequence,
+                            channel.acquisition_frame_id, channel.producer_clock_epoch,
+                            authorized_transition,
+                        ) = state
+                        if authorized_transition is not None:
+                            self._authorized_epoch_transitions[channel_id] = authorized_transition
+                raise
+            finally:
+                self._sample_published_handler = handler
+
+            if handler is None:
+                return ()
+            notifications: list[Any] = []
+            for _, channel in resolved:
+                try:
+                    notifications.append(
+                        handler(channel.id, float(first.timestamp), float(trusted_now), acquisition_frame_id)
+                    )
+                except Exception as exc:
+                    # Sample commit is already complete. Continue notifying the
+                    # remaining channels and return an explicit per-channel
+                    # failure instead of misreporting the frame as rolled back.
+                    notifications.append(MeasurementFrameNotificationFailure(
+                        channel_id=channel.id,
+                        message=str(exc) or exc.__class__.__name__,
+                    ))
+            return tuple(notifications)
+
+    def read_feedback_snapshot(self, channel_id: str) -> MeasurementFeedbackSnapshot:
+        """Capture authenticated sample provenance and trusted freshness for Control feedback.
+
+        The method exposes no mutable MeasurementChannel object. Unavailable,
+        stale or invalid samples carry no value so consumers cannot mistake a
+        retained last-good value for current equipment state.
+        """
+        with self._execution_lock:
+            if self._context is None or self._project_id is None or self._activation_generation < 1:
+                raise PermissionError("Control feedback requires an active project measurement registry.")
+            if self._clock is None or self._clock_domain is None or self._source_verifier is None:
+                raise PermissionError("Trusted measurement source verification and clock authority are not configured.")
+            channel = self.require(channel_id)
+            if not isinstance(channel.producer_id, str) or not channel.producer_id.strip():
+                raise PermissionError("Control feedback channel has no configured producer identity.")
+            if channel.timestamp is None or channel.timestamp_domain is None or channel.sample_sequence is None or not isinstance(channel.producer_clock_epoch, str) or not channel.producer_clock_epoch.strip():
+                raise PermissionError("Control feedback channel has no authenticated sample provenance, including producer clock epoch.")
+            if channel.stale_after is None:
+                raise PermissionError("Control feedback channel has no configured freshness ceiling.")
+            if channel.timestamp_domain != self._clock_domain:
+                raise PermissionError("Control feedback channel timestamp domain is not trusted by the Application.")
+            try:
+                trusted_now = self._clock()
+            except Exception as exc:
+                raise PermissionError("Trusted measurement clock is unavailable.") from exc
+            if isinstance(trusted_now, bool) or not isinstance(trusted_now, (int, float)) or not math.isfinite(trusted_now):
+                raise PermissionError("Trusted measurement clock returned an invalid timestamp.")
+            if channel.timestamp > trusted_now:
+                raise PermissionError("Control feedback sample is future-dated against the trusted clock.")
+            validity = channel.validity(current_time=float(trusted_now))
+            is_valid = validity is MeasurementValidity.VALID
+            value = channel.value if is_valid else None
+            source_id = str(getattr(channel, "source_id", "")).strip()
+            if not source_id:
+                raise PermissionError("Control feedback channel has no canonical engineering source identity.")
+            return MeasurementFeedbackSnapshot(
+                channel_id=channel.id,
+                project_id=self._project_id,
+                activation_generation=self._activation_generation,
+                producer_id=channel.producer_id,
+                source_id=source_id,
+                value=value,
+                timestamp=float(channel.timestamp),
+                timestamp_domain=channel.timestamp_domain,
+                sample_sequence=channel.sample_sequence,
+                quality=str(getattr(channel.quality, "value", channel.quality)),
+                validity=str(getattr(validity, "value", validity)),
+                available=bool(channel.available),
+                unit=str(channel.unit),
+                signal_type=str(getattr(channel.signal_type, "value", channel.signal_type)),
+                phase=str(getattr(channel.phase, "value", channel.phase)),
+                producer_clock_epoch=channel.producer_clock_epoch,
+            )
 
     def publish_unavailable(
         self,
@@ -432,6 +1142,7 @@ class MeasurementChannelService:
         self._context = context
         self._project_id = next_project_id
         self._activation_generation = generation if context is not None else 0
+        self._authorized_epoch_transitions.clear()
         self._network = network if context is not None else None
         self._channels = next_channels
 
@@ -1119,4 +1830,4 @@ def _validate_voltage_phase_binding(association: Any, phase: MeasurementPhase) -
         raise ValueError(f"PT/CVT channel phase {phase.value!r} does not match resolved primary conductors; expected {expected.value!r}.")
 
 
-__all__ = ["MeasurementChannelService"]
+__all__ = ["MeasurementSampleAttestation", "MeasurementFeedbackSnapshot", "MeasurementChannelService"]

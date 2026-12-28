@@ -3,40 +3,67 @@
 from __future__ import annotations
 
 from uuid import uuid4
+from threading import get_ident
+import logging
 
 from core.application.events import ProjectClosed, ProjectLoaded, SLDPresentationChanged
 from ui.core.qt import (
     QCheckBox, QDoubleSpinBox, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget,
+    QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget, Qt, Signal,
 )
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class SLDLayerManagerWidget(QWidget):
     """Thin UI over the canonical SLDController layer-command API."""
 
-    def __init__(self, *, sld_controller, parent=None) -> None:
+    _queued_application_event = Signal(object)
+
+    def __init__(self, *, sld_controller, parent=None, auto_subscribe: bool = True) -> None:
         super().__init__(parent)
         self._controller = sld_controller
+        self._owner_thread_id = get_ident()
+        self._disposed = False
+        self._queued_application_event.connect(
+            self._apply_application_event,
+            Qt.ConnectionType.QueuedConnection,
+        )
         self._event_bus = sld_controller.application.event_bus
-        self._event_bus.subscribe(SLDPresentationChanged, self._on_presentation_changed)
-        self._event_bus.subscribe(ProjectLoaded, self._on_project_lifecycle_changed)
-        self._event_bus.subscribe(ProjectClosed, self._on_project_lifecycle_changed)
+        self._event_subscriptions: list[tuple[type, object]] = []
         self.destroyed.connect(self._dispose_event_subscriptions)
+        if not isinstance(auto_subscribe, bool):
+            raise TypeError("auto_subscribe must be bool.")
         self.setObjectName("SLDLayerManager")
+        self.setAccessibleName("SLD layer manager")
+        self.setAccessibleDescription("Manage SLD presentation layers, their order, visibility, lock state and opacity through the SLD controller.")
         self._layers: tuple = ()
 
         root = QVBoxLayout(self)
         self._list = QListWidget(self)
         self._list.setObjectName("SLDLayerList")
+        self._list.setAccessibleName("SLD presentation layers")
+        self._list.setAccessibleDescription("Select a presentation layer to inspect or change its name, visibility, lock state and opacity.")
+        self._list.setFocusPolicy(Qt.StrongFocus)
         root.addWidget(self._list)
 
         self._name = QLineEdit(self)
         self._name.setObjectName("SLDLayerName")
+        self._name.setAccessibleName("Layer name")
+        self._name.setAccessibleDescription("Enter the display name for the selected SLD presentation layer.")
+        self._name.setFocusPolicy(Qt.StrongFocus)
         self._name.setPlaceholderText("Layer name")
         root.addWidget(self._name)
 
         self._visible = QCheckBox("Visible", self)
+        self._visible.setAccessibleName("Layer visibility")
+        self._visible.setAccessibleDescription("Show or hide the selected SLD presentation layer.")
+        self._visible.setFocusPolicy(Qt.StrongFocus)
         self._locked = QCheckBox("Locked", self)
+        self._locked.setAccessibleName("Layer edit lock")
+        self._locked.setAccessibleDescription("Prevent or allow editing of objects on the selected presentation layer.")
+        self._locked.setFocusPolicy(Qt.StrongFocus)
         checks = QHBoxLayout()
         checks.addWidget(self._visible)
         checks.addWidget(self._locked)
@@ -44,6 +71,9 @@ class SLDLayerManagerWidget(QWidget):
 
         self._opacity = QDoubleSpinBox(self)
         self._opacity.setObjectName("SLDLayerOpacity")
+        self._opacity.setAccessibleName("Layer opacity")
+        self._opacity.setAccessibleDescription("Set the selected presentation layer opacity from fully transparent to fully opaque.")
+        self._opacity.setFocusPolicy(Qt.StrongFocus)
         self._opacity.setRange(0.0, 1.0)
         self._opacity.setDecimals(2)
         self._opacity.setSingleStep(0.05)
@@ -56,12 +86,23 @@ class SLDLayerManagerWidget(QWidget):
         self._delete = QPushButton("Delete", self)
         self._up = QPushButton("Up", self)
         self._down = QPushButton("Down", self)
-        for button in (self._add, self._rename, self._delete, self._up, self._down):
+        for button, name, description in (
+            (self._add, "Add SLD layer", "Create a new presentation layer through the SLD controller."),
+            (self._rename, "Rename SLD layer", "Rename the selected presentation layer."),
+            (self._delete, "Delete SLD layer", "Delete the selected presentation layer using the controller's layer policy."),
+            (self._up, "Move SLD layer up", "Move the selected presentation layer earlier in drawing order."),
+            (self._down, "Move SLD layer down", "Move the selected presentation layer later in drawing order."),
+        ):
+            button.setAccessibleName(name)
+            button.setAccessibleDescription(description)
+            button.setFocusPolicy(Qt.StrongFocus)
             actions.addWidget(button)
         root.addLayout(actions)
 
         self._status = QLabel(self)
         self._status.setObjectName("SLDLayerStatus")
+        self._status.setAccessibleName("SLD layer manager status")
+        self._status.setAccessibleDescription("Reports layer creation, editing, deletion and validation feedback.")
         root.addWidget(self._status)
 
         self._list.currentRowChanged.connect(self._selection_changed)
@@ -74,25 +115,115 @@ class SLDLayerManagerWidget(QWidget):
         self._up.clicked.connect(lambda: self._move_layer(-1))
         self._down.clicked.connect(lambda: self._move_layer(1))
         self.refresh()
+        if auto_subscribe:
+            self.subscribe()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self.refresh()
 
-    def _on_presentation_changed(self, _event) -> None:
+    def _on_presentation_changed(self, event) -> None:
+        self._queue_application_event(event)
+
+    def _on_project_lifecycle_changed(self, event) -> None:
+        self._queue_application_event(event)
+
+    def _queue_application_event(self, event) -> None:
+        if self._disposed:
+            return
+        if get_ident() != self._owner_thread_id:
+            self._queued_application_event.emit(event)
+            return
+        self._apply_application_event(event)
+
+    def _active_project_scope(self) -> tuple[str, int] | None:
+        lifecycle = getattr(self._controller.application, "project_lifecycle", None)
+        context = getattr(lifecycle, "context", None) if lifecycle is not None else None
+        project_id = getattr(context, "project_id", None)
+        generation = getattr(lifecycle, "activation_generation", None)
+        if (
+            not isinstance(project_id, str)
+            or not project_id.strip()
+            or isinstance(generation, bool)
+            or not isinstance(generation, int)
+            or generation < 1
+        ):
+            return None
+        return project_id.strip(), generation
+
+    def _apply_application_event(self, event) -> None:
+        if self._disposed:
+            return
+        scope = self._active_project_scope()
+        if isinstance(event, ProjectClosed):
+            if scope is not None:
+                return
+        else:
+            payload = getattr(event, "payload", {}) or {}
+            if (
+                scope is None
+                or payload.get("project_id") != scope[0]
+                or payload.get("activation_generation") != scope[1]
+            ):
+                return
         self.refresh()
 
-    def _on_project_lifecycle_changed(self, _event) -> None:
-        self.refresh()
+    def subscribe(self) -> None:
+        """Acquire Application observers after the composition root records ownership."""
+        if self._disposed:
+            raise RuntimeError("A disposed SLDLayerManagerWidget cannot subscribe.")
+        if self._event_bus is None or self._event_subscriptions:
+            return
+        try:
+            for event_type, callback in (
+                (SLDPresentationChanged, self._on_presentation_changed),
+                (ProjectLoaded, self._on_project_lifecycle_changed),
+                (ProjectClosed, self._on_project_lifecycle_changed),
+            ):
+                # Retain attempted ownership before acquisition so rollback
+                # also compensates a subscribe implementation that raises late.
+                self._event_subscriptions.append((event_type, callback))
+                self._event_bus.subscribe(event_type, callback)
+        except BaseException as exc:
+            try:
+                self.dispose()
+            except BaseException as cleanup_exc:
+                raise BaseExceptionGroup(
+                    "SLD layer manager subscription acquisition and rollback failed.",
+                    [exc, cleanup_exc],
+                ) from exc
+            raise
 
-    def _dispose_event_subscriptions(self, *_args) -> None:
+    def dispose(self) -> None:
+        """Release exact Application observers; failed unsubscriptions remain retryable."""
+        self._disposed = True
         event_bus = self._event_bus
         if event_bus is None:
             return
-        event_bus.unsubscribe(SLDPresentationChanged, self._on_presentation_changed)
-        event_bus.unsubscribe(ProjectLoaded, self._on_project_lifecycle_changed)
-        event_bus.unsubscribe(ProjectClosed, self._on_project_lifecycle_changed)
-        self._event_bus = None
+        failures: list[BaseException] = []
+        remaining: list[tuple[type, object]] = []
+        for event_type, callback in reversed(self._event_subscriptions):
+            try:
+                event_bus.unsubscribe(event_type, callback)
+            except BaseException as exc:
+                failures.append(exc)
+                remaining.append((event_type, callback))
+        self._event_subscriptions = list(reversed(remaining))
+        if not self._event_subscriptions:
+            self._event_bus = None
+        if failures:
+            raise BaseExceptionGroup(
+                "SLD layer manager observer teardown failed; cleanup remains retryable.",
+                failures,
+            )
+
+    def _dispose_event_subscriptions(self, *_args) -> None:
+        # Qt destruction is a final safety net. Owners should call dispose()
+        # before destroying the widget so a failed disconnect can be retried.
+        try:
+            self.dispose()
+        except BaseException:
+            _LOGGER.exception("SLD layer manager observer cleanup failed during QObject destruction.")
 
     def refresh(self) -> None:
         document = self._controller.active_document

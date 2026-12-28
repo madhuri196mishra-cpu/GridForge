@@ -170,13 +170,13 @@ class ResetCoilItem(ControlLogicItem):
 
 
 class TimerItem(ControlLogicItem):
-    def __init__(self, object_id: str, **kwargs):
-        super().__init__(object_id, "timer", **kwargs)
+    def __init__(self, object_id: str, *, component_type: str = "timer", **kwargs):
+        super().__init__(object_id, component_type, **kwargs)
 
 
 class LatchItem(ControlLogicItem):
-    def __init__(self, object_id: str, **kwargs):
-        super().__init__(object_id, "latch", **kwargs)
+    def __init__(self, object_id: str, *, component_type: str = "latch", **kwargs):
+        super().__init__(object_id, component_type, **kwargs)
 
 
 class InterlockItem(ControlLogicItem):

@@ -86,6 +86,9 @@ class ProjectionState:
     endpoint_references: Mapping[str, Any] = field(default_factory=dict)
     validation_state: Mapping[str, Any] = field(default_factory=dict)
     attributes: Mapping[str, Any] = field(default_factory=dict)
+    project_id: str | None = None
+    activation_generation: int | None = None
+    document_id: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.object_id, str) or not self.object_id:
@@ -113,6 +116,18 @@ class ProjectionState:
         object.__setattr__(self, "endpoint_references", _freeze(self.endpoint_references))
         object.__setattr__(self, "validation_state", _freeze(self.validation_state))
         object.__setattr__(self, "attributes", _freeze(self.attributes))
+        provenance = (self.project_id, self.activation_generation, self.document_id)
+        if any(value is not None for value in provenance):
+            if (
+                not isinstance(self.project_id, str) or not self.project_id.strip()
+                or isinstance(self.activation_generation, bool)
+                or not isinstance(self.activation_generation, int)
+                or self.activation_generation < 1
+                or not isinstance(self.document_id, str) or not self.document_id.strip()
+            ):
+                raise ValueError("ProjectionState project/document provenance must be complete and valid.")
+            object.__setattr__(self, "project_id", self.project_id.strip())
+            object.__setattr__(self, "document_id", self.document_id.strip())
 
     @classmethod
     def empty(cls, object_id: str, display_type: str) -> "ProjectionState":
@@ -120,4 +135,71 @@ class ProjectionState:
         return cls(object_id=object_id, display_type=display_type)
 
 
-__all__ = ["EngineeringParameterState", "ProjectionState"]
+def active_project_activation_scope(application: Any) -> tuple[str, int] | None:
+    """Return the exact active Application project identity and activation generation."""
+    lifecycle = getattr(application, "project_lifecycle", None)
+    if lifecycle is None or getattr(lifecycle, "state", None) != "ACTIVE":
+        return None
+    context = getattr(lifecycle, "context", None)
+    project_id = getattr(context, "project_id", None)
+    generation = getattr(lifecycle, "activation_generation", None)
+    if (
+        not isinstance(project_id, str) or not project_id.strip()
+        or isinstance(generation, bool) or not isinstance(generation, int)
+        or generation < 1
+        or not bool(getattr(lifecycle, "has_project", False))
+    ):
+        return None
+    return project_id.strip(), generation
+
+
+def active_project_document_scope(application: Any) -> tuple[str, int, str] | None:
+    """Return the exact active project, activation generation and SLD document."""
+    project_scope = active_project_activation_scope(application)
+    if project_scope is None:
+        return None
+    lifecycle = application.project_lifecycle
+    presentation = getattr(lifecycle, "presentation", None)
+    document_id = getattr(presentation, "document_id", None)
+    if not isinstance(document_id, str) or not document_id.strip():
+        return None
+    return project_scope[0], project_scope[1], document_id.strip()
+
+
+def projection_target_scope(target: Any) -> tuple[str, int, str] | None:
+    """Extract complete provenance from an existing projected engineering target."""
+    if target is None:
+        return None
+    project_id = getattr(target, "project_id", None)
+    generation = getattr(target, "activation_generation", None)
+    document_id = getattr(target, "document_id", None)
+    if (
+        not isinstance(project_id, str) or not project_id.strip()
+        or isinstance(generation, bool) or not isinstance(generation, int)
+        or generation < 1
+        or not isinstance(document_id, str) or not document_id.strip()
+    ):
+        return None
+    return project_id.strip(), generation, document_id.strip()
+
+
+def is_projection_target_current(application: Any, target: Any) -> bool:
+    """Fail closed unless a target's complete provenance matches the live SLD scope."""
+    expected = projection_target_scope(target)
+    return expected is not None and expected == active_project_document_scope(application)
+
+
+def is_project_activation_current(application: Any, expected: tuple[str, int] | None) -> bool:
+    """Check a project-scoped editor session immediately before an Application mutation."""
+    return expected is not None and expected == active_project_activation_scope(application)
+
+
+__all__ = [
+    "EngineeringParameterState",
+    "ProjectionState",
+    "active_project_activation_scope",
+    "active_project_document_scope",
+    "projection_target_scope",
+    "is_projection_target_current",
+    "is_project_activation_current",
+]

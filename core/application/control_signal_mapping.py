@@ -142,6 +142,14 @@ def _type_from_name(name: str) -> type:
         raise ValueError(f"Unsupported persisted Control signal type {name!r}.") from exc
 
 
+def _matches_expected_type(value: Any, expected_type: type | tuple[type, ...]) -> bool:
+    """Apply the declared Python type contract without bool-as-number leakage."""
+    expected = expected_type if isinstance(expected_type, tuple) else (expected_type,)
+    if isinstance(value, bool) and bool not in expected and any(item in (int, float) for item in expected):
+        return False
+    return isinstance(value, expected_type)
+
+
 @dataclass(frozen=True, slots=True)
 class ControlSignalMapping:
     """Immutable canonical mapping owned by the Application layer."""
@@ -326,6 +334,9 @@ class ControlSignalMapping:
                         "stale_after": channel.stale_after,
                         "producer_id": channel.producer_id,
                         "validity": channel.validity,
+                        "source_equipment_type": channel.source_equipment_type,
+                        "commissioning_status": channel.commissioning_status,
+                        "commissioning_diagnostics": channel.commissioning_diagnostics,
                     }
                 elif source.domain == "core":
                     read_model = read_service.element(source.element_type, source.object_id)
@@ -347,7 +358,8 @@ class ControlSignalMapping:
                 # can reach Control evaluation or command dispatch.
                 diagnostics.append(
                     f"Unable to read signal '{source.signal}' from "
-                    f"{source.element_type}:{source.object_id}: "
+                    f"{source.element_type}:{source.object_id} for destination "
+                    f"{destination.control_id}:{destination.component_id}.{destination.input_name}: "
                     f"{type(exc).__name__}: {exc}"
                 )
                 continue
@@ -410,6 +422,23 @@ class ControlSignalMapping:
                         f"accepted units are {destination.accepted_units}; no implicit conversion is performed."
                     )
                     signal_quality = ControlSignalQuality.WRONG_TYPE
+
+                source_equipment_type = str(envelope.get("source_equipment_type") or "").strip().casefold()
+                instrument_backed = source_equipment_type in {
+                    "ct", "current_transformer", "current_transformers",
+                    "pt", "potential_transformer", "potential_transformers",
+                    "cvt", "capacitive_voltage_transformer", "capacitive_voltage_transformers",
+                }
+                if instrument_backed:
+                    commissioning_status = str(envelope.get("commissioning_status", "")).strip().upper()
+                    if commissioning_status != "QUALIFIED":
+                        diagnostics.append(
+                            f"Instrument-backed MeasurementChannel '{source.object_id}' cannot feed Control: "
+                            f"commissioning status is {commissioning_status or 'UNKNOWN'}."
+                        )
+                        for item in envelope.get("commissioning_diagnostics", ()):
+                            diagnostics.append(str(item))
+                        signal_quality = ControlSignalQuality.INVALID
 
                 # Validate canonical MeasurementChannel snapshots against the
                 # active cycle time. A connected graph edge is not availability.
@@ -477,6 +506,12 @@ class ControlSignalMapping:
                 # The resolver has already normalized and validated the source
                 # quality. Preserve the source marker separately for diagnostics.
                 interlock_envelope["source_quality"] = interlock_envelope.get("quality")
+                interlock_envelope["source_identity"] = (
+                    source.domain,
+                    source.element_type,
+                    source.object_id,
+                    source.signal,
+                )
                 interlock_envelope["quality"] = signal_quality.value
                 interlock_inputs.setdefault(destination.control_id, {})[destination.input_name] = interlock_envelope
                 value = envelope.get("value")
@@ -506,9 +541,13 @@ class ControlSignalMapping:
             # interlock input will therefore fail closed as missing.
             quality[binding]=signal_quality
             if signal_quality is not ControlSignalQuality.VALID:
-                diagnostics.append(f"Signal '{source.signal}' on {source.element_type}:{source.object_id} has quality {signal_quality.value}.")
+                diagnostics.append(
+                    f"Signal '{source.signal}' on {source.element_type}:{source.object_id} "
+                    f"mapped to {destination.control_id}:{destination.component_id}.{destination.input_name} "
+                    f"has quality {signal_quality.value}."
+                )
                 continue
-            if source.expected_type is not None and not isinstance(value, source.expected_type):
+            if source.expected_type is not None and not _matches_expected_type(value, source.expected_type):
                 expected = source.expected_type
                 expected_name = (
                     ", ".join(item.__name__ for item in expected)
@@ -517,6 +556,7 @@ class ControlSignalMapping:
                 )
                 diagnostics.append(
                     f"Signal '{source.signal}' on {source.element_type}:{source.object_id} "
+                    f"mapped to {destination.control_id}:{destination.component_id}.{destination.input_name} "
                     f"has type {type(value).__name__}; expected {expected_name}."
                 )
                 continue

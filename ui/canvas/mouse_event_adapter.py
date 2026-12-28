@@ -274,7 +274,14 @@ class MouseEventAdapter:
             # endpoint are collapsed; different endpoints fail closed.
             unique_terminals = {}
             for hit in terminal_hits:
-                identity = (hit.terminal_kind, hit.equipment_id, hit.terminal_role, hit.attachment_id)
+                identity = (
+                    hit.terminal_kind,
+                    hit.equipment_id,
+                    hit.terminal_role,
+                    hit.terminal_id,
+                    hit.attachment_id,
+                    hit.draft_equipment_type,
+                )
                 unique_terminals.setdefault(identity, hit)
             if len(unique_terminals) != 1:
                 return CanvasHitTarget.ambiguous_terminals(
@@ -321,7 +328,10 @@ class MouseEventAdapter:
                 presentation_id=getattr(item, "presentation_id", None),
                 core_connection_id=getattr(item, "core_connection_id", None),
             )
-        return CanvasHitTarget.node(object_id)
+        return CanvasHitTarget.node(
+            object_id,
+            node_kind=getattr(item, "sld_node_kind", None),
+        )
 
     @staticmethod
     def _is_selectable(item: Any) -> bool:

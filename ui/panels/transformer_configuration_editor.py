@@ -20,9 +20,9 @@ from typing import Any
 
 from ui.core.qt import (
     QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QPlainTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPlainTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, Qt,
 )
-from ui.projection.projection_state import ProjectionState
+from ui.projection.projection_state import ProjectionState, is_projection_target_current, projection_target_scope
 from .engineering_parameter_editor import (
     EngineeringConfigurationIntent,
     EngineeringParameterEditor,
@@ -142,14 +142,22 @@ class TransformerConfigurationEditor(QWidget):
         super().__init__(parent)
         self.setObjectName("TransformerConfigurationEditor")
         self._target: ProjectionState | None = None
+        self._target_scope: tuple[str, int, str] | None = None
         self._editor: EngineeringParameterEditor | None = None
         self._controls: dict[str, Any] = {}
         self._status = QLabel("Select a committed Transformer to configure winding and multiport data.", self)
         self._status.setWordWrap(True)
+        self.setAccessibleName("Transformer engineering configuration editor")
+        self.setAccessibleDescription("Stage transformer winding construction, neutral grounding, zero-sequence test evidence and externally supplied terminal-admittance multiport data.")
+        self._status.setAccessibleName("Transformer configuration status")
+        self._status.setAccessibleDescription("Reports staged-edit validation and Application command outcomes for the selected Transformer.")
+        self._status.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 8, 0, 8)
 
         winding_group = QGroupBox("Winding construction and zero-sequence tests", self)
+        winding_group.setAccessibleName("Transformer winding and zero-sequence configuration")
+        winding_group.setAccessibleDescription("Edit HV/LV winding connections, phase and neutral terminal roles, grounding impedance, vector group and zero-sequence test evidence.")
         winding_form = QFormLayout(winding_group)
         for field, label, hint in (
             ("hv_winding_connection", "HV winding connection", "Core winding-connection value"),
@@ -175,6 +183,9 @@ class TransformerConfigurationEditor(QWidget):
         ):
             control = QPlainTextEdit(winding_group) if field in {"hv_phase_roles", "lv_phase_roles", "vector_group_configuration", "zero_sequence_test_configuration", "zero_sequence_two_winding_test_data"} else QLineEdit(winding_group)
             control.setPlaceholderText(hint)
+            control.setAccessibleName(label)
+            control.setAccessibleDescription(f"Transformer engineering parameter {field}. {hint} Values are staged locally and validated by the Application/Core boundary when applied.")
+            control.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             if isinstance(control, QPlainTextEdit):
                 control.setMinimumHeight(88)
                 control.setMaximumHeight(150)
@@ -184,10 +195,18 @@ class TransformerConfigurationEditor(QWidget):
         root.addWidget(winding_group)
 
         multiport_group = QGroupBox("Externally supplied terminal-admittance multiport", self)
+        multiport_group.setAccessibleName("Transformer terminal-admittance multiport")
+        multiport_group.setAccessibleDescription("Inspect and stage externally supplied SI terminal-admittance matrix and supporting manufacturer/test evidence.")
         multiport_form = QFormLayout(multiport_group)
         self._matrix_table = QTableWidget(multiport_group)
+        self._matrix_table.setAccessibleName("Ordered transformer terminal-admittance matrix")
+        self._matrix_table.setAccessibleDescription("Displays the terminal-ordered complex admittance matrix in Siemens; it is not synthesized from scalar impedance or vector-group labels.")
+        self._matrix_table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._matrix_table.setObjectName("TransformerTerminalAdmittanceMatrix")
         self._matrix_grid_button = QPushButton("Build / load ordered terminal matrix grid", multiport_group)
+        self._matrix_grid_button.setAccessibleName("Build or load ordered terminal matrix grid")
+        self._matrix_grid_button.setAccessibleDescription("Create or load the matrix grid using the selected Transformer's authoritative ordered terminal inventory.")
+        self._matrix_grid_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._matrix_grid_button.clicked.connect(self._on_build_matrix_grid)
         multiport_form.addRow("Ordered terminal matrix", self._matrix_grid_button)
         multiport_form.addRow("Admittance matrix (S)", self._matrix_table)
@@ -200,6 +219,9 @@ class TransformerConfigurationEditor(QWidget):
         ):
             control = QPlainTextEdit(multiport_group) if field in {"phase_domain_terminal_admittance_siemens", "zero_sequence_multiport_evidence", "phase_domain_delta_loop_states"} else QLineEdit(multiport_group)
             control.setPlaceholderText(hint)
+            control.setAccessibleName(label)
+            control.setAccessibleDescription(f"Transformer multiport engineering parameter {field}. {hint} Values are staged locally and validated by the Application/Core boundary when applied.")
+            control.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             control.setToolTip(hint)
             if isinstance(control, QPlainTextEdit):
                 control.setMinimumHeight(104 if field == "phase_domain_terminal_admittance_siemens" else 88)
@@ -216,12 +238,22 @@ class TransformerConfigurationEditor(QWidget):
             self,
         )
         note.setWordWrap(True)
+        note.setAccessibleName("Transformer multiport engineering data guidance")
+        note.setAccessibleDescription("Manufacturer/test input is authoritative; matrix units are Siemens and Core/Application validation governs terminal ordering, dimensions, grounding, topology and evidence fingerprints.")
         root.addWidget(note)
 
         actions = QHBoxLayout()
         self._apply_winding = QPushButton("Apply Winding / Test Configuration", self)
         self._apply_multiport = QPushButton("Apply Multiport and Evidence", self)
         self._cancel = QPushButton("Discard Staged Edits", self)
+        for button, name, description in (
+            (self._apply_winding, "Apply transformer winding and test configuration", "Submit staged winding, grounding and zero-sequence test configuration through the Application command boundary."),
+            (self._apply_multiport, "Apply transformer multiport and evidence", "Submit the externally supplied terminal-admittance matrix and supporting evidence through the Application command boundary."),
+            (self._cancel, "Discard transformer staged edits", "Restore the editor from the current authoritative Transformer projection without submitting changes."),
+        ):
+            button.setAccessibleName(name)
+            button.setAccessibleDescription(description)
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         actions.addWidget(self._apply_winding)
         actions.addWidget(self._apply_multiport)
         actions.addWidget(self._cancel)
@@ -237,6 +269,7 @@ class TransformerConfigurationEditor(QWidget):
 
     def set_target(self, target: ProjectionState | None) -> None:
         self._target = target if target is not None and str(target.display_type).lower() in {"transformer", "transformers"} else None
+        self._target_scope = projection_target_scope(self._target)
         visible = self._target is not None and self._target.identity_kind == "element"
         self.setVisible(visible)
         if not visible:
@@ -501,12 +534,17 @@ class TransformerConfigurationEditor(QWidget):
             raise RuntimeError("Transformer editor is not bound to a selected Transformer and Application.")
         if self._target.identity_kind != "element":
             raise ValueError("Transformer engineering configuration is available only for committed elements.")
+        target = self._target
+        if self._target_scope is None or not is_projection_target_current(self._editor._application, target):
+            raise RuntimeError("Transformer edit blocked: the selected target belongs to a stale project activation or SLD document.")
         intent = EngineeringConfigurationIntent(
             element_type="transformer",
-            element_id=self._target.object_id,
+            element_id=target.object_id,
             values=values,
             identity_kind="element",
         )
+        if self._target is not target or not is_projection_target_current(self._editor._application, target):
+            raise RuntimeError("Transformer target changed before the engineering command could be submitted.")
         result = self._editor.submit(intent)
         if not getattr(result, "success", False):
             raise ValueError(getattr(result, "message", None) or "Application rejected the Transformer update.")

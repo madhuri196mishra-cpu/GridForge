@@ -352,6 +352,7 @@ class ShortCircuitResult:
     conductor_current_status: ContributionStatus | str = ContributionStatus.UNAVAILABLE
     conductor_current_diagnostics: tuple[str, ...] = ()
     transformer_delta_loop_currents: Mapping[str, Mapping[str, ShortCircuitTransformerDeltaLoopCurrent]] = field(default_factory=dict)
+    transformer_earth_return: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "values", _freeze_value(self.values))
@@ -370,6 +371,8 @@ class ShortCircuitResult:
                 normalized[loop_id] = record
             delta_records[transformer_id] = MappingProxyType(normalized)
         object.__setattr__(self, "transformer_delta_loop_currents", MappingProxyType(delta_records))
+        earth_return_records = _freeze_value(self.transformer_earth_return)
+        object.__setattr__(self, "transformer_earth_return", earth_return_records)
         if isinstance(self.fault_bus_index, bool) or not isinstance(self.fault_bus_index, int):
             raise TypeError("fault_bus_index must be an integer.")
         if self.fault_current is not None:
@@ -504,6 +507,7 @@ class ShortCircuitResult:
                 transformer_id: {loop_id: record.to_dict() for loop_id, record in records.items()}
                 for transformer_id, records in self.transformer_delta_loop_currents.items()
             },
+            "transformer_earth_return": self.transformer_earth_return,
             "provenance": dict(self.provenance),
         })
         return result

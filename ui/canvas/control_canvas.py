@@ -12,6 +12,7 @@ import math
 from typing import Any
 
 from .grid_scene import GridScene
+from core.control.component_capabilities import control_component_capability
 from ui.core.qt import QGraphicsLineItem, QGraphicsObject, QPainter, QRectF, QPointF
 from ui.control.ladder.ladder_geometry import LadderGeometryPolicy
 from ..items.control_items import ControlPortDirection, ControlPortPresentation
@@ -40,14 +41,24 @@ class _RungLabelItem(QGraphicsObject):
 class _ControlConnectionItem(QGraphicsLineItem):
     """Selectable projection of one authoritative Control connection."""
 
-    def __init__(self, connection_identity: tuple[str, str, str, str], *args: Any) -> None:
+    def __init__(self, connection_identity: tuple[str, str, str, str], incarnation_identity: tuple[str, str], *args: Any) -> None:
         super().__init__(*args)
         self._connection_identity = connection_identity
+        self._incarnation_identity = incarnation_identity
         self.setFlag(self.GraphicsItemFlag.ItemIsSelectable, True)
 
     @property
     def connection_identity(self) -> tuple[str, str, str, str]:
         return self._connection_identity
+
+    @property
+    def incarnation_identity(self) -> tuple[str, str]:
+        return self._incarnation_identity
+
+    @property
+    def object_id(self) -> tuple[str, str, str, str, str, str]:
+        """Expose semantic and incarnation identity to shared selection lookup."""
+        return (*self._connection_identity, *self._incarnation_identity)
 
 
 _ITEM_TYPES = {
@@ -80,10 +91,19 @@ class ControlCanvas(GridScene):
         self._control_read_model = None
         self._preview_item: ControlLogicItem | None = None
         self._connection_preview: QGraphicsLineItem | None = None
+        self._rung_preview_item: QGraphicsLineItem | None = None
 
     @property
     def control_read_model(self):
         return self._control_read_model
+
+    def reset_scene(self) -> None:
+        """Clear graphics and the read-model snapshot owned by this projection."""
+        super().reset_scene()
+        self._control_read_model = None
+        self._preview_item = None
+        self._connection_preview = None
+        self._rung_preview_item = None
 
     def project(self, read_model: Any) -> None:
         """Replace the graphical projection from an immutable read model."""
@@ -93,23 +113,28 @@ class ControlCanvas(GridScene):
         self._control_read_model = read_model
         self._preview_item = None
         self._connection_preview = None
+        self._rung_preview_item = None
 
-        rung_count = len(read_model.rungs)
         max_order = max((int(r.order) for r in read_model.rungs), default=0)
+        max_position = max(
+            (int(position) for rung in read_model.rungs for position in rung.positions.values()),
+            default=-1,
+        )
+        rail_width = LadderGeometryPolicy.rail_width(max_position)
         scene_height = max(320.0, LadderGeometryPolicy.rung_y(max_order) + LadderGeometryPolicy.RUNG_HEIGHT + 60.0)
-        self.set_canvas_rect(QRectF(-110.0, -40.0, 1080.0, scene_height))
+        self.set_canvas_rect(QRectF(-110.0, -40.0, rail_width + 180.0, scene_height))
         if read_model.rungs:
             top_y = LadderGeometryPolicy.rung_line_y(0) - 26.0
             bottom_y = LadderGeometryPolicy.rung_line_y(max_order) + 26.0
             left_rail = QGraphicsLineItem(0.0, top_y, 0.0, bottom_y)
-            right_rail = QGraphicsLineItem(900.0, top_y, 900.0, bottom_y)
+            right_rail = QGraphicsLineItem(rail_width, top_y, rail_width, bottom_y)
             rail_pen = visual_pen("control", VisualState.NORMAL, width=2.5)
             left_rail.setPen(rail_pen); right_rail.setPen(rail_pen)
             left_rail.setZValue(-5.0); right_rail.setZValue(-5.0)
             self.addItem(left_rail); self.addItem(right_rail)
         for rung in read_model.rungs:
             y = LadderGeometryPolicy.rung_line_y(rung.order)
-            rung_item = QGraphicsLineItem(0.0, y, 900.0, y)
+            rung_item = QGraphicsLineItem(0.0, y, rail_width, y)
             rung_item.setPen(visual_pen("control", VisualState.DISCONNECTED, width=1.0))
             self.addItem(rung_item)
             label = _RungLabelItem(f"Rung {rung.order + 1:03d}")
@@ -128,29 +153,39 @@ class ControlCanvas(GridScene):
                 str(connection.target_component),
                 str(connection.target_input),
             )
-            item = _ControlConnectionItem(identity)
+            item = _ControlConnectionItem(identity, (str(connection.source_component_instance_id), str(connection.target_component_instance_id)))
             item.setZValue(-10.0)
             item.setPen(visual_pen("control", VisualState.NORMAL, width=1.5))
             self.addItem(item)
 
         for component in read_model.components:
-            item_class = _ITEM_TYPES.get(component.component_type)
+            capability = control_component_capability(component.component_type)
+            if (
+                capability is None
+                or not capability.execution_supported
+                or not capability.persistence_supported
+            ):
+                raise ValueError(
+                    f"Control read model contains a component without an executable, "
+                    f"persistable capability: {component.component_type!r}."
+                )
+            item_class = _ITEM_TYPES.get(capability.presentation_key)
             if item_class is None:
                 raise ValueError(
-                    f"Control read model contains unsupported component type "
-                    f"{component.component_type!r}; refusing generic operational rendering."
+                    f"Control component {component.component_type!r} has no dedicated "
+                    f"canvas presentation for key {capability.presentation_key!r}."
                 )
+            state = bool(component.state.get("energized", component.state.get("q", False)))
             if item_class is ControlLogicItem:
+                item = item_class(component.component_id, component.component_type, state=state)
+            elif item_class in (TimerItem, LatchItem):
                 item = item_class(
                     component.component_id,
-                    component.component_type,
-                    state=bool(component.state.get("energized", component.state.get("q", False))),
+                    component_type=component.component_type,
+                    state=state,
                 )
             else:
-                item = item_class(
-                    component.component_id,
-                    state=bool(component.state.get("energized", component.state.get("q", False))),
-                )
+                item = item_class(component.component_id, state=state)
 
             rung = next((r for r in read_model.rungs if r.rung_id == component.rung_id), None)
             if rung is None and component.rung_id is not None:
@@ -239,17 +274,31 @@ class ControlCanvas(GridScene):
                     best_distance = distance
         return best
 
-    def create_semantic_preview(self, component_type: str) -> None:
+    def create_semantic_preview(self, component_type: str) -> bool:
+        """Create a transient preview only for a canonical, placeable capability."""
         self.clear_transient_preview()
-        item_class = _ITEM_TYPES.get(component_type, ControlLogicItem)
+        capability = control_component_capability(component_type)
+        if (
+            capability is None
+            or not capability.palette_available
+            or not capability.execution_supported
+            or not capability.persistence_supported
+        ):
+            return False
+        item_class = _ITEM_TYPES.get(capability.presentation_key)
+        if item_class is None:
+            return False
         if item_class is ControlLogicItem:
             item = item_class("__control_preview__", component_type)
+        elif item_class in (TimerItem, LatchItem):
+            item = item_class("__control_preview__", component_type=component_type)
         else:
             item = item_class("__control_preview__")
         item.setOpacity(0.45)
         item.setFlag(item.GraphicsItemFlag.ItemIsSelectable, False)
         self.addItem(item)
         self._preview_item = item
+        return True
 
     def update_semantic_preview(self, *, order: int, position: int) -> None:
         if self._preview_item is None:
@@ -259,6 +308,18 @@ class ControlCanvas(GridScene):
             LadderGeometryPolicy.rung_y(order),
         )
 
+    def update_rung_move_preview(self, order: int) -> None:
+        """Render a transient destination marker without mutating the read model."""
+        if self._rung_preview_item is None:
+            self._rung_preview_item = QGraphicsLineItem()
+            self._rung_preview_item.setOpacity(0.55)
+            self._rung_preview_item.setPen(visual_pen("control", VisualState.NORMAL, width=3.0))
+            self._rung_preview_item.setZValue(20.0)
+            self.addItem(self._rung_preview_item)
+        y = LadderGeometryPolicy.rung_line_y(int(order))
+        rect = self.sceneRect()
+        self._rung_preview_item.setLine(0.0, y, rect.right() - 70.0, y)
+
     def show_connection_preview(self, start: tuple[float, float], end: tuple[float, float]) -> None:
         if self._connection_preview is None:
             self._connection_preview = QGraphicsLineItem()
@@ -267,25 +328,35 @@ class ControlCanvas(GridScene):
         self._connection_preview.setLine(start[0], start[1], end[0], end[1])
 
     def clear_transient_preview(self) -> None:
-        for item in (self._preview_item, self._connection_preview):
+        for item in (self._preview_item, self._connection_preview, self._rung_preview_item):
             if item is not None:
                 self.removeItem(item)
         self._preview_item = None
         self._connection_preview = None
+        self._rung_preview_item = None
 
-    def connection_identity_exists(self, identity: tuple[str, str, str, str]) -> bool:
+    def component_incarnation_identity(self, component_id: str) -> str | None:
+        """Resolve the incarnation UUID for a component in this canvas projection."""
         model = self._control_read_model
         if model is None:
-            return False
-        return any(
-            (
-                str(c.source_component),
-                str(c.source_output),
-                str(c.target_component),
-                str(c.target_input),
-            ) == identity
-            for c in model.connections
+            return None
+        component = next(
+            (item for item in model.components if str(item.component_id) == str(component_id)),
+            None,
         )
+        return str(component.component_instance_id) if component is not None else None
+
+    def connection_incarnation_identity(self, identity: tuple[str, str, str, str]) -> tuple[str, str] | None:
+        model = self._control_read_model
+        if model is None:
+            return None
+        connection = next((item for item in model.connections if (str(item.source_component), str(item.source_output), str(item.target_component), str(item.target_input)) == identity), None)
+        if connection is None:
+            return None
+        return (str(connection.source_component_instance_id), str(connection.target_component_instance_id))
+
+    def connection_identity_exists(self, identity: tuple[str, str, str, str]) -> bool:
+        return self.connection_incarnation_identity(identity) is not None
 
 
 __all__ = ["ControlCanvas"]

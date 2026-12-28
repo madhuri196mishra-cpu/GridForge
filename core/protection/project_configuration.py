@@ -70,13 +70,15 @@ class ProtectionFunctionConfiguration:
         object.__setattr__(self, "function_code", self.function_code.upper())
         if self.residual_current_input is not None and not isinstance(self.residual_current_input, ResidualCurrentInputConfiguration):
             raise TypeError("residual_current_input must be ResidualCurrentInputConfiguration or None.")
-        if self.function_code in {"50N", "51N"}:
+        if self.function_code in {"50N", "51N", "64"}:
             if self.residual_current_input is None:
                 raise ValueError(f"ANSI {self.function_code} requires an explicit residual_current_input configuration.")
             if "residual_current" in self.input_channel_ids:
                 raise ValueError("residual_current is a derived relay input, not a physical MeasurementChannel ID.")
+            if self.function_code == "64" and self.input_channel_ids:
+                raise ValueError("ANSI 64 uses only its explicit derived residual_current source configuration.")
         elif self.residual_current_input is not None:
-            raise ValueError("Residual-current input configuration is valid only for ANSI 50N/51N functions.")
+            raise ValueError("Residual-current input configuration is valid only for ANSI 50N/51N/64 functions.")
         if not isinstance(self.enabled, bool):
             raise TypeError("enabled must be a boolean.")
         if not isinstance(self.blocked, bool):
@@ -368,6 +370,94 @@ class DifferentialProtectionSchemeConfiguration:
 
 
 @dataclass(frozen=True, slots=True)
+class ProtectionZoneConfiguration:
+    """Project-scoped protection boundary and its explicit relay/measurement membership."""
+
+    zone_id: str
+    project_id: str
+    protected_object_type: str
+    protected_object_id: str
+    relay_ids: tuple[str, ...]
+    protection_element_ids: tuple[str, ...]
+    measurement_binding_ids: tuple[str, ...]
+    topology_revision: int
+    trip_target_ids: tuple[str, ...] = ()
+    enabled: bool = False
+    commissioned: bool = False
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name in ("zone_id", "project_id", "protected_object_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a canonical non-empty string.")
+        object_type = str(self.protected_object_type).strip().lower()
+        if not object_type or object_type != self.protected_object_type:
+            raise ValueError("protected_object_type must be canonical lowercase text.")
+        object.__setattr__(self, "protected_object_type", object_type)
+        for name in ("relay_ids", "protection_element_ids", "measurement_binding_ids", "trip_target_ids"):
+            values = tuple(getattr(self, name))
+            if any(not isinstance(value, str) or not value.strip() or value != value.strip() for value in values):
+                raise ValueError(f"{name} must contain canonical non-empty identities.")
+            if len(set(values)) != len(values):
+                raise ValueError(f"{name} cannot contain duplicate identities.")
+            object.__setattr__(self, name, values)
+        if not self.relay_ids or not self.protection_element_ids:
+            raise ValueError("A protection zone requires at least one relay and one configured protection element.")
+        if isinstance(self.topology_revision, bool) or not isinstance(self.topology_revision, int) or self.topology_revision < 0:
+            raise ValueError("topology_revision must be a non-negative integer.")
+        if not isinstance(self.enabled, bool) or not isinstance(self.commissioned, bool):
+            raise TypeError("enabled and commissioned must be booleans.")
+        if self.commissioned and not self.measurement_binding_ids:
+            raise ValueError("A protection zone cannot be commissioned without measurement boundary bindings.")
+        if self.enabled and not self.commissioned:
+            raise ValueError("A protection zone cannot be enabled before commissioning.")
+        if not isinstance(self.metadata, Mapping):
+            raise TypeError("metadata must be a mapping.")
+        detached = _thaw_value(self.metadata)
+        try:
+            json.dumps(detached, sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Protection zone metadata must be finite JSON data: {exc}") from exc
+        object.__setattr__(self, "metadata", _freeze_value(detached))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "zone_id": self.zone_id,
+            "project_id": self.project_id,
+            "protected_object_type": self.protected_object_type,
+            "protected_object_id": self.protected_object_id,
+            "relay_ids": list(self.relay_ids),
+            "protection_element_ids": list(self.protection_element_ids),
+            "measurement_binding_ids": list(self.measurement_binding_ids),
+            "topology_revision": self.topology_revision,
+            "trip_target_ids": list(self.trip_target_ids),
+            "enabled": self.enabled,
+            "commissioned": self.commissioned,
+            "metadata": _thaw_value(self.metadata),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ProtectionZoneConfiguration":
+        if not isinstance(data, Mapping):
+            raise TypeError("protection zone configuration must be a mapping.")
+        return cls(
+            zone_id=data["zone_id"],
+            project_id=data["project_id"],
+            protected_object_type=data["protected_object_type"],
+            protected_object_id=data["protected_object_id"],
+            relay_ids=tuple(data.get("relay_ids", ())),
+            protection_element_ids=tuple(data.get("protection_element_ids", ())),
+            measurement_binding_ids=tuple(data.get("measurement_binding_ids", ())),
+            topology_revision=data["topology_revision"],
+            trip_target_ids=tuple(data.get("trip_target_ids", ())),
+            enabled=data.get("enabled", False),
+            commissioned=data.get("commissioned", False),
+            metadata=dict(data.get("metadata") or {}),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ProtectionProjectConfigurationSnapshot:
     """Detached, immutable persistence snapshot for one project activation."""
 
@@ -413,6 +503,7 @@ class ProtectionProjectConfiguration:
         self._elements: dict[str, ProtectionFunctionConfiguration] = {}
         self._bindings: dict[str, ProtectionMeasurementBinding] = {}
         self._differential_schemes: dict[str, DifferentialProtectionSchemeConfiguration] = {}
+        self._zones: dict[str, ProtectionZoneConfiguration] = {}
         self._synchronism_check_configuration: Mapping[str, Any] | None = None
         self._revision = 0
 
@@ -491,6 +582,66 @@ class ProtectionProjectConfiguration:
     def differential_schemes(self) -> tuple[DifferentialProtectionSchemeConfiguration, ...]:
         return tuple(self._differential_schemes.values())
 
+    @property
+    @_synchronized
+    def zones(self) -> tuple[ProtectionZoneConfiguration, ...]:
+        return tuple(self._zones.values())
+
+    @_synchronized
+    def get_zone(self, zone_id: str) -> ProtectionZoneConfiguration:
+        try:
+            return self._zones[zone_id]
+        except KeyError as exc:
+            raise KeyError(f"Protection zone is not configured: {zone_id}") from exc
+
+    def _validate_zone_membership(self, zone: ProtectionZoneConfiguration) -> None:
+        if zone.project_id != self.project_id:
+            raise ValueError("Protection zone belongs to a different project.")
+        elements = {element_id: self._elements.get(element_id) for element_id in zone.protection_element_ids}
+        if any(element is None for element in elements.values()):
+            missing = sorted(element_id for element_id, element in elements.items() if element is None)
+            raise ValueError("Protection zone references unknown protection element(s): " + ", ".join(missing))
+        configured_relays = {element.relay_id for element in elements.values() if element is not None}
+        if set(zone.relay_ids) != configured_relays:
+            raise ValueError("Protection zone relay membership must exactly match its configured Protection elements.")
+        for binding_id in zone.measurement_binding_ids:
+            binding = self._bindings.get(binding_id)
+            if binding is None:
+                raise ValueError(f"Protection zone references unknown measurement binding {binding_id!r}.")
+            if binding.protection_element_id not in zone.protection_element_ids:
+                raise ValueError(
+                    f"Protection zone measurement binding {binding_id!r} belongs to an element outside the zone."
+                )
+
+    @_synchronized
+    def add_zone(self, zone: ProtectionZoneConfiguration) -> None:
+        if not isinstance(zone, ProtectionZoneConfiguration):
+            raise TypeError("zone must be ProtectionZoneConfiguration.")
+        if zone.zone_id in self._zones:
+            raise ValueError(f"Protection zone already exists: {zone.zone_id}")
+        self._validate_zone_membership(zone)
+        self._zones[zone.zone_id] = zone
+        self._mark_changed()
+
+    @_synchronized
+    def replace_zone(self, zone: ProtectionZoneConfiguration) -> None:
+        if not isinstance(zone, ProtectionZoneConfiguration):
+            raise TypeError("zone must be ProtectionZoneConfiguration.")
+        if zone.zone_id not in self._zones:
+            raise KeyError(zone.zone_id)
+        self._validate_zone_membership(zone)
+        self._zones[zone.zone_id] = zone
+        self._mark_changed()
+
+    @_synchronized
+    def remove_zone(self, zone_id: str) -> ProtectionZoneConfiguration:
+        try:
+            zone = self._zones.pop(zone_id)
+        except KeyError as exc:
+            raise KeyError(f"Protection zone is not configured: {zone_id}") from exc
+        self._mark_changed()
+        return zone
+
     @_synchronized
     def add(self, configuration: ProtectionFunctionConfiguration) -> None:
         if not isinstance(configuration, ProtectionFunctionConfiguration):
@@ -529,6 +680,9 @@ class ProtectionProjectConfiguration:
                     raise ValueError(
                         "Cannot change an input association while a canonical measurement binding references it."
                     )
+        for zone in self._zones.values():
+            if configuration.element_id in zone.protection_element_ids and configuration.relay_id not in zone.relay_ids:
+                raise ValueError("Cannot move a Protection element to another relay while a protection zone references it.")
         referenced = {
             binding_id for binding_id in self._residual_binding_ids(configuration)
         }
@@ -551,6 +705,10 @@ class ProtectionProjectConfiguration:
         if any(scheme.protection_element_id == element_id for scheme in self._differential_schemes.values()):
             raise ValueError(
                 f"Cannot remove protection element {element_id!r} while a differential scheme is owned by it."
+            )
+        if any(element_id in zone.protection_element_ids for zone in self._zones.values()):
+            raise ValueError(
+                f"Cannot remove protection element {element_id!r} while a protection zone references it."
             )
         try:
             value = self._elements.pop(element_id)
@@ -605,6 +763,12 @@ class ProtectionProjectConfiguration:
             and any(binding.binding_id in scheme.measurement_binding_ids for scheme in self._differential_schemes.values())
         ):
             raise ValueError("A differential scheme member must remain a current measurement binding.")
+        if any(
+            binding.binding_id in zone.measurement_binding_ids
+            and binding.protection_element_id not in zone.protection_element_ids
+            for zone in self._zones.values()
+        ):
+            raise ValueError("Cannot reassign a measurement binding outside its protection zone membership.")
         configuration = self.get(binding.protection_element_id)
         residual_source = (
             configuration.function_code in {"50N", "51N"}
@@ -691,6 +855,8 @@ class ProtectionProjectConfiguration:
 
     @_synchronized
     def remove_measurement_binding(self, binding_id: str) -> ProtectionMeasurementBinding:
+        if any(binding_id in zone.measurement_binding_ids for zone in self._zones.values()):
+            raise ValueError(f"Cannot remove measurement binding {binding_id!r} while a protection zone references it.")
         if any(binding_id in scheme.measurement_binding_ids for scheme in self._differential_schemes.values()):
             raise ValueError(f"Cannot remove measurement binding {binding_id!r} while a differential scheme references it.")
         for configuration in self._elements.values():
@@ -712,6 +878,7 @@ class ProtectionProjectConfiguration:
             "elements": [item.to_dict() for item in self.elements],
             "measurement_bindings": [item.to_dict() for item in self.measurement_bindings],
             "differential_schemes": [item.to_dict() for item in self.differential_schemes],
+            "zones": [item.to_dict() for item in self.zones],
         }
         if self._synchronism_check_configuration is not None:
             payload["synchronism_check_configuration"] = _thaw_value(self._synchronism_check_configuration)
@@ -740,7 +907,12 @@ class ProtectionProjectConfiguration:
             raise TypeError("differential_schemes must be a list or tuple.")
         for item in schemes:
             result.add_differential_scheme(DifferentialProtectionSchemeConfiguration.from_dict(item))
+        zones = data.get("zones", ())
+        if not isinstance(zones, (list, tuple)):
+            raise TypeError("protection zones must be a list or tuple.")
+        for item in zones:
+            result.add_zone(ProtectionZoneConfiguration.from_dict(item))
         return result
 
 
-__all__ = ["ProtectionFunctionConfiguration", "DifferentialProtectionSchemeConfiguration", "ProtectionProjectConfiguration", "ProtectionProjectConfigurationSnapshot"]
+__all__ = ["ProtectionFunctionConfiguration", "DifferentialProtectionSchemeConfiguration", "ProtectionZoneConfiguration", "ProtectionProjectConfiguration", "ProtectionProjectConfigurationSnapshot"]

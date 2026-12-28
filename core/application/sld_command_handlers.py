@@ -23,6 +23,7 @@ from .commands.sld_commands import (
     SET_SLD_NODE_PRESENTATION,
     SET_SLD_CONNECTION_ROUTE,
     SET_SLD_NODE_PROPERTIES,
+    SET_SLD_ANNOTATION_BLOCKS,
     CREATE_SLD_LAYER,
     UPDATE_SLD_LAYER,
     DELETE_SLD_LAYER,
@@ -48,6 +49,7 @@ class SLDCommandHandlers:
             SET_SLD_NODE_TRANSFORMS: self.set_node_transforms,
             SET_SLD_CONNECTION_ROUTE: self.set_connection_route,
             SET_SLD_NODE_PROPERTIES: self.set_node_properties,
+            SET_SLD_ANNOTATION_BLOCKS: self.set_annotation_blocks,
             SET_SLD_NODE_PRESENTATION: self.set_node_presentation,
             ADD_SLD_NODE: self.add_node,
             REMOVE_SLD_NODE: self.remove_node,
@@ -73,6 +75,9 @@ class SLDCommandHandlers:
         return self._execute(command, context, transaction)
 
     def set_node_properties(self, command: Command, context: Any, transaction: Transaction) -> ApplicationResult:
+        return self._execute(command, context, transaction)
+
+    def set_annotation_blocks(self, command: Command, context: Any, transaction: Transaction) -> ApplicationResult:
         return self._execute(command, context, transaction)
 
     def set_connection_route(self, command: Command, context: Any, transaction: Transaction) -> ApplicationResult:

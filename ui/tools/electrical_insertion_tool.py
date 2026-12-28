@@ -11,6 +11,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from core.application.errors import ApplicationError
+from core.model import EndpointReference
 from core.application.commands.insertion_commands import (
     AttachVoltageInstrumentShuntCommand,
     InsertEquipmentIntoConnectionCommand,
@@ -52,6 +53,7 @@ class ElectricalInsertionTool(ToolBase):
         self._target: dict[str, Any] | None = None
         self._target_item: Any | None = None
         self._last_resolution_ambiguous = False
+        self._last_draft_connection_id: str | None = None
         self._preview_owner = f"electrical-insertion:{uuid4().hex}"
         self._shunt_mode = False
         self._shunt_position: tuple[float, float] | None = None
@@ -147,10 +149,18 @@ class ElectricalInsertionTool(ToolBase):
         # connection; stale hover state must never authorize topology mutation.
         target = self._resolve_target(event)
         if target is None:
+            draft_connection_id = self._last_draft_connection_id
             self._clear_target()
-            self._report_feedback(
-                "No eligible wire segment at the release point. Move to another segment to retry or press Esc to cancel."
-            )
+            if draft_connection_id is not None:
+                self._report_feedback(
+                    f"Draft Simple Wire {draft_connection_id} is not a committed Core connection. "
+                    "Commit the DraftNetwork connection before inserting series equipment."
+                )
+            else:
+                self._report_feedback(
+                    "No eligible committed Simple Wire segment at the release point. "
+                    "Move to another segment to retry or press Esc to cancel."
+                )
             return False
         anchors = self._terminal_anchors()
         required_roles = INSERTION_CONTRACTS[self._equipment_type].terminal_mapping
@@ -161,18 +171,28 @@ class ElectricalInsertionTool(ToolBase):
                 + ", ".join(missing_anchors)
             )
             return False
-        command = InsertEquipmentIntoConnectionCommand(
-            connection_id=str(target["connection_id"]),
-            equipment_type=self._equipment_type,
-            equipment_id=self._equipment_id,
-            insertion_position=tuple(target["closest_point"]),
-            orientation=self._orientation,
-            terminal_mapping=INSERTION_CONTRACTS[self._equipment_type].terminal_mapping,
-            creation_parameters=self._creation_parameters,
-            segment_index=int(target["segment_index"]),
-            terminal_anchors=anchors,
-            route_geometry=target["route_geometry"],
-        )
+        try:
+            command = InsertEquipmentIntoConnectionCommand(
+                connection_id=str(target["connection_id"]),
+                equipment_type=self._equipment_type,
+                equipment_id=self._equipment_id,
+                insertion_position=tuple(target["closest_point"]),
+                orientation=self._orientation,
+                terminal_mapping=INSERTION_CONTRACTS[self._equipment_type].terminal_mapping,
+                creation_parameters=self._creation_parameters,
+                segment_index=int(target["segment_index"]),
+                terminal_anchors=anchors,
+                route_geometry=target["route_geometry"],
+            )
+        except (TypeError, ValueError) as exc:
+            # Malformed or stale hit snapshots can fail immutable command
+            # construction before Application.execute is reached. Treat this
+            # as a rejected gesture, not an exception escaping Qt dispatch.
+            self._clear_target()
+            self._report_feedback(
+                f"Electrical insertion target is invalid; reselect a current wire segment: {exc}"
+            )
+            return False
         try:
             result = self.execute_command(command)
         except ApplicationError as exc:
@@ -180,8 +200,8 @@ class ElectricalInsertionTool(ToolBase):
             # Application error. Keep the insertion intent and preview.
             self._set_target(target)
             detail = str(getattr(exc, "message", "") or exc)
-            self._report_feedback(
-                f"Electrical insertion was not committed; preview retained: {detail}"
+            self._report_targeted_feedback(
+                f"Electrical insertion was not committed; preview retained: {detail}", target
             )
             return False
         except RuntimeError as exc:
@@ -195,15 +215,16 @@ class ElectricalInsertionTool(ToolBase):
             )):
                 raise
             self._set_target(target)
-            self._report_feedback(
-                f"Electrical insertion is temporarily blocked; preview retained: {detail}"
+            self._report_targeted_feedback(
+                f"Electrical insertion is temporarily blocked; preview retained: {detail}", target
             )
             return False
         if not getattr(result, "success", False):
             self._set_target(target)
             detail = getattr(result, "message", "Electrical insertion failed.")
-            self._report_feedback(
-                f"Electrical insertion was not committed; preview retained: {detail}"
+            self._report_targeted_feedback(
+                f"Electrical insertion was not committed; preview retained: {detail}",
+                target,
             )
             return False
         equipment_id = str(result.metadata.get("equipment_id"))
@@ -484,7 +505,10 @@ class ElectricalInsertionTool(ToolBase):
             )
             result = self.execute_command(command)
             if not getattr(result, "success", False):
-                self._report_feedback(getattr(result, "message", "PT/CVT shunt attachment failed."))
+                self._report_shunt_rejection(
+                    getattr(result, "message", "PT/CVT shunt attachment failed."),
+                    endpoint_b,
+                )
                 self._show_shunt_preview(endpoint_b_position)
                 return False
             equipment_id = str(result.metadata.get("equipment_id"))
@@ -492,9 +516,97 @@ class ElectricalInsertionTool(ToolBase):
             self._report_feedback(f"{self._equipment_type} attached in shunt across two explicit endpoints.")
             self._clear_shunt_state()
             return True
-        except (KeyError, TypeError, ValueError, RuntimeError) as exc:
-            self._report_feedback(f"PT/CVT shunt attachment rejected: {exc}")
+        except ApplicationError as exc:
+            # Expected Application/Core validation failures are normal
+            # engineering feedback, not unhandled Qt input-handler errors.
+            # Preserve the complete two-endpoint intent so the engineer can
+            # correct the selection/configuration and retry without restarting.
+            detail = str(getattr(exc, "message", "") or exc)
+            self._show_shunt_preview(endpoint_b_position)
+            self._report_shunt_rejection(
+                f"PT/CVT shunt attachment was not committed; preview retained: {detail}",
+                endpoint_b,
+                error=exc,
+            )
             return False
+        except RuntimeError as exc:
+            # Persistence/commit gates may temporarily block the command.
+            # Retain the exact endpoint selections for a deliberate retry.
+            detail = str(exc)
+            if not detail.startswith((
+                "Another DraftNetwork commit is in progress",
+                "Project persistence is in progress",
+            )):
+                raise
+            self._show_shunt_preview(endpoint_b_position)
+            self._report_shunt_rejection(
+                f"PT/CVT shunt attachment is temporarily blocked; preview retained: {detail}",
+                endpoint_b,
+            )
+            return False
+        except (KeyError, TypeError, ValueError) as exc:
+            self._report_shunt_rejection(
+                f"PT/CVT shunt attachment rejected: {exc}",
+                endpoint_b,
+                error=exc,
+            )
+            self._show_shunt_preview(endpoint_b_position)
+            return False
+
+    def _report_shunt_rejection(
+        self,
+        message: str,
+        endpoint_b: Any,
+        *,
+        error: Any = None,
+    ) -> None:
+        """Target a shunt rejection only when a canonical endpoint identity is known."""
+        details = getattr(error, "details", None)
+        if not isinstance(details, Mapping):
+            details = {}
+        bus_id = details.get("bus_id")
+        attachment_id = details.get("attachment_id")
+        equipment_id = details.get("equipment_id")
+        terminal_role = details.get("terminal_role")
+        if (
+            isinstance(bus_id, str) and bus_id.strip()
+            and isinstance(attachment_id, str) and attachment_id.strip()
+        ):
+            identity = EndpointReference.bus(bus_id.strip(), attachment_id.strip())
+            domain = "bus_attachment"
+        elif (
+            isinstance(equipment_id, str) and equipment_id.strip()
+            and isinstance(terminal_role, str) and terminal_role.strip()
+        ):
+            identity = (equipment_id.strip(), terminal_role.strip())
+            domain = "terminal"
+        else:
+            endpoint = endpoint_b if endpoint_b is not None else self._shunt_endpoint_a
+            if isinstance(endpoint, EndpointReference) and endpoint.is_bus:
+                identity = endpoint
+                domain = "bus_attachment"
+            elif (
+                isinstance(endpoint, EndpointReference)
+                and endpoint.is_terminal
+                and isinstance(endpoint.equipment_id, str)
+                and endpoint.equipment_id.strip()
+                and isinstance(endpoint.terminal_role, str)
+                and endpoint.terminal_role.strip()
+            ):
+                identity = (endpoint.equipment_id.strip(), endpoint.terminal_role.strip())
+                domain = "terminal"
+            else:
+                self._report_feedback(message)
+                return
+        reporter = getattr(self.controller, "show_targeted_diagnostic", None)
+        if callable(reporter):
+            reporter(
+                str(message).strip() or "PT/CVT shunt attachment was not committed.",
+                identity,
+                domain,
+            )
+            return
+        self._report_feedback(message)
 
     def _clear_shunt_state(self) -> None:
         self._shunt_position = None
@@ -510,6 +622,7 @@ class ElectricalInsertionTool(ToolBase):
 
     def _resolve_target(self, event: Any) -> dict[str, Any] | None:
         self._last_resolution_ambiguous = False
+        self._last_draft_connection_id = None
         position = self._position_tuple(self.event_position(event))
         explicit_item = event.get("connection_item") if isinstance(event, dict) else None
         if explicit_item is not None:
@@ -607,7 +720,16 @@ class ElectricalInsertionTool(ToolBase):
             target = resolver(position)
         except (TypeError, ValueError, RuntimeError):
             return None
-        if not isinstance(target, dict) or not target.get("connection_id"):
+        if not isinstance(target, dict):
+            return None
+        connection_id = target.get("connection_id")
+        if not isinstance(connection_id, str) or not connection_id.strip():
+            # DraftNetwork wires intentionally have no Core connection ID.
+            # The insertion command mutates a committed Core connection, so
+            # never substitute a presentation/draft ID as its authority.
+            draft_id = target.get("draft_connection_id")
+            if isinstance(draft_id, str) and draft_id.strip():
+                self._last_draft_connection_id = draft_id.strip()
             return None
         resolved = dict(target)
         resolved["_graphics_item"] = item
@@ -651,8 +773,11 @@ class ElectricalInsertionTool(ToolBase):
         polyline = [source, *route, destination]
         if segment >= len(polyline) - 1:
             return
-        first = [*polyline[:segment + 1], position, input_anchor]
-        second = [output_anchor, position, *polyline[segment + 1:]]
+        # Match the committed SLDService route split exactly: each
+        # replacement lead terminates at the real equipment terminal anchor.
+        # The symbol centre is a placement coordinate, never a conductor bend.
+        first = [*polyline[:segment + 1], input_anchor]
+        second = [output_anchor, *polyline[segment + 1:]]
         items = []
         for points in (first, second):
             for a, b in zip(points, points[1:]):
@@ -751,6 +876,14 @@ class ElectricalInsertionTool(ToolBase):
         self._clear_target_visual()
         self._target = None
         self._target_item = None
+
+    def _report_targeted_feedback(self, message: str, target: Any) -> None:
+        connection_id = target.get("connection_id") if isinstance(target, Mapping) else None
+        reporter = getattr(self.controller, "show_targeted_diagnostic", None)
+        if connection_id is not None and callable(reporter):
+            reporter(message, str(connection_id), "connection")
+            return
+        self._report_feedback(message)
 
     def _report_feedback(self, message: str) -> None:
         for name in ("show_status_message", "set_status_message", "notify_user"):

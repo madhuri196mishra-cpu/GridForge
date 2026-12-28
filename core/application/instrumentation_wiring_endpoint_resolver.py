@@ -423,7 +423,7 @@ def resolve_signal_endpoint_bindings(
                         residual = getattr(element_configuration, "residual_current_input", None)
                         mode = getattr(residual, "mode", None) if residual is not None else None
                         mode = getattr(mode, "value", mode)
-                        if element_configuration.function_code not in {"50N", "51N"} or residual is None:
+                        if element_configuration.function_code not in {"50N", "51N", "64"} or residual is None:
                             status = "UNRESOLVED"
                             diagnostics.append("Residual-current endpoint lacks its canonical 50N/51N source configuration.")
                         elif mode == "THREE_PHASE_SUM":

@@ -27,9 +27,11 @@ class Controller(QObject):
     state_changed = Signal()
     project_changed = Signal(object)
     reset_requested = Signal()
+    status_message_reported = Signal(str)
+    targeted_diagnostic_reported = Signal(str, object, str)
 
     _SIGNAL_NAMES = frozenset(
-        {"tool_changed", "state_changed", "project_changed", "reset_requested"}
+        {"tool_changed", "state_changed", "project_changed", "reset_requested", "status_message_reported", "targeted_diagnostic_reported"}
     )
 
     def __init__(
@@ -115,12 +117,29 @@ class Controller(QObject):
             raise RuntimeError("Controller is already bound to a different StatusPlugin.")
         self._status_plugin = status_plugin
 
+    def show_targeted_diagnostic(self, message: str, identity: Any, domain: str) -> None:
+        """Publish an actionable UI diagnostic with canonical selection identity."""
+        self._ensure_active()
+        if identity is None or not isinstance(domain, str) or not domain.strip():
+            raise ValueError("A targeted diagnostic requires an identity and selection domain.")
+        normalized = str(message).strip()
+        if not normalized:
+            return
+        plugin = self._status_plugin
+        if plugin is not None:
+            plugin.set_message(normalized)
+        self.targeted_diagnostic_reported.emit(normalized, identity, domain.strip())
+
     def show_status_message(self, message: str) -> None:
         """Route transient tool feedback to the canonical status presentation."""
         self._ensure_active()
+        if not isinstance(message, str) or not message.strip():
+            return
+        normalized = message.strip()
+        self.status_message_reported.emit(normalized)
         plugin = self._status_plugin
         if plugin is not None:
-            plugin.set_message(message)
+            plugin.set_message(normalized)
 
     def _on_tool_manager_changed(self, tool_id: str | None, previous_tool_id: str | None) -> None:
         """Receive authoritative tool lifecycle changes from ToolManager."""

@@ -81,6 +81,15 @@ class GeneratorModelService(ModelServiceSupport):
             generator.q_max = old["q_max"]
             generator.in_service = old["in_service"]
 
+        def restore() -> None:
+            restore_snapshot()
+            if service_state_changed:
+                self._network.invalidate_topology()
+
+        # Register compensation before mutation or topology invalidation.
+        # A failed invalidation must not leave changed Generator state outside
+        # the shared transaction's rollback journal.
+        transaction.record_undo(restore)
         try:
             if name is not None:
                 generator.name = name
@@ -102,13 +111,6 @@ class GeneratorModelService(ModelServiceSupport):
 
         if service_state_changed:
             self._network.invalidate_topology()
-
-        def restore() -> None:
-            restore_snapshot()
-            if service_state_changed:
-                self._network.invalidate_topology()
-
-        transaction.record_undo(restore)
         return self._success(generator, "generator", generator_id, f"Generator updated: {generator_id}")
 
     def delete_generator(self, *, generator_id: str, transaction: Transaction) -> ApplicationResult[Generator]:

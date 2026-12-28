@@ -51,6 +51,10 @@ from ui.styling.presentation_style import VisualState, visual_brush, visual_pen
 class BusItem(BaseItem):
     """Specialized presentation projection for one SLD bus node."""
 
+    # Consumed by the semantic canvas hit adapter; electrical identity remains
+    # the existing object_id and attachment_id pair.
+    sld_node_kind = "bus"
+
     DEFAULT_RADIUS = 8.0
     DEFAULT_LINE_WIDTH = 1.5
 

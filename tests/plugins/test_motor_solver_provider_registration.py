@@ -51,6 +51,9 @@ class FakeApplication:
         self.multi_plugin_solver_orchestrator = MultiPluginSolverOrchestrator(
             self.solver_provider_registry
         )
+        self.multi_plugin_solver_orchestrator.bind_project_scope_provider(
+            lambda: ("test-project", 1)
+        )
 
 
 def test_motor_provider_registers_independent_cpu_solver_instances():

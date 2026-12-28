@@ -26,6 +26,10 @@ class WorkspaceRealizationError(RuntimeError):
     """Raised when a canonical workspace cannot be realized."""
 
 
+class WorkspacePreferenceRealizationError(WorkspaceRealizationError):
+    """Raised when stored workspace preferences are incompatible with an editor."""
+
+
 @dataclass(frozen=True, slots=True)
 class DockBinding:
     """Legacy panel/dock binding isolated from canonical workspace state."""
@@ -103,7 +107,7 @@ class WorkspaceRealizer:
     # Canonical realization
     # ------------------------------------------------------------------
 
-    def realize(self, layout: WorkspaceLayout, *, workspace_id: str | None = None) -> None:
+    def realize(self, layout: WorkspaceLayout, *, workspace_id: str | None = None, preferences: Any | None = None, reset_preferences: bool = False) -> None:
         if not isinstance(layout, WorkspaceLayout):
             raise TypeError("layout must be a WorkspaceLayout.")
         if not layout.areas:
@@ -114,32 +118,60 @@ class WorkspaceRealizer:
         previous = self._realized_layout
         previous_workspace_id = self._realized_workspace_id
         previous_focused_area_id = self._focused_area_id
+        previous_maximized_area_id = getattr(self._editor_host, "maximized_area_id", None)
+        previous_preferences = self.capture_workspace_preferences()
         try:
-            self._realize_areas(layout, workspace_id=workspace_id)
+            self._realize_areas(layout, workspace_id=workspace_id, preferences=preferences, reset_preferences=reset_preferences)
         except BaseException:
             if previous is not None and previous_workspace_id is not None:
                 try:
-                    self._realize_areas(previous, workspace_id=previous_workspace_id)
+                    self._realize_areas(previous, workspace_id=previous_workspace_id, preferences=previous_preferences)
+                    self.restore_focus(previous_focused_area_id)
+                    self.restore_maximized_area(previous_maximized_area_id)
                 except BaseException as restore_exc:
-                    self._realized_layout = previous
-                    self._realized_workspace_id = previous_workspace_id
-                    self._focused_area_id = previous_focused_area_id
-                    raise WorkspaceRealizationError(
-                        "Workspace realization failed and previous editor state could not be restored."
-                    ) from restore_exc
+                    deactivate_error: BaseException | None = None
+                    deactivate = getattr(self._editor_host, "deactivate", None)
+                    if callable(deactivate):
+                        try:
+                            deactivate()
+                        except BaseException as exc:
+                            deactivate_error = exc
+                    self._realized_layout = None
+                    self._realized_workspace_id = None
+                    self._focused_area_id = None
+                    message = (
+                        "Workspace realization failed and previous editor state "
+                        "could not be restored; realization metadata was cleared."
+                    )
+                    if deactivate_error is not None:
+                        message += " Editor-host deactivation also failed."
+                    error = WorkspaceRealizationError(message)
+                    if deactivate_error is not None:
+                        error.add_note(f"Editor-host deactivation failed: {deactivate_error!r}")
+                    raise error from restore_exc
             else:
+                deactivate_error: BaseException | None = None
                 deactivate = getattr(self._editor_host, "deactivate", None)
                 if callable(deactivate):
-                    deactivate()
+                    try:
+                        deactivate()
+                    except BaseException as exc:
+                        deactivate_error = exc
                 self._realized_layout = None
                 self._realized_workspace_id = None
                 self._focused_area_id = None
+                if deactivate_error is not None:
+                    error = WorkspaceRealizationError(
+                        "Workspace realization failed and editor-host deactivation also failed; "
+                        "realization metadata was cleared."
+                    )
+                    raise error from deactivate_error
             raise
 
         self._realized_layout = layout
         self._realized_workspace_id = workspace_id
 
-    def _realize_areas(self, layout: WorkspaceLayout, *, workspace_id: str | None = None) -> None:
+    def _realize_areas(self, layout: WorkspaceLayout, *, workspace_id: str | None = None, preferences: Any | None = None, reset_preferences: bool = False) -> None:
         main_areas = [
             area for area in layout.areas
             if area.visible and area.metadata.get("role") == "main"
@@ -153,9 +185,12 @@ class WorkspaceRealizer:
             editor = area.editor
             editor_id = editor.editor_id
             if area.metadata.get("role") == "main":
-                region_id = next((region.region_id for region in editor.regions if region.visible and region.region_id == "canvas"), None)
-                if region_id is None:
-                    region_id = next((region.region_id for region in editor.regions if region.visible), None)
+                widget = self._editor_host.widget(editor_id)
+                if reset_preferences:
+                    reset = getattr(widget, 'reset_workspace_preferences', None)
+                    if callable(reset):
+                        reset(editor)
+                region_id = self._primary_visible_region_id(editor)
                 if region_id is None:
                     raise WorkspaceRealizationError(f"Editor {editor_id!r} has no visible Region.")
                 activate = getattr(self._editor_host, "activate", None)
@@ -167,7 +202,61 @@ class WorkspaceRealizer:
                     else EditorContext(workspace=workspace_id, area=area, editor=editor, region=next(region for region in editor.regions if region.region_id == region_id), engineering=EngineeringContext(discipline=editor.editor_type))
                 )
                 activate(editor_id, area=area, region_id=region_id, context=context)
+                if preferences is not None:
+                    widget = self._editor_host.widget(editor_id)
+                    apply_preferences = getattr(widget, 'apply_workspace_preferences', None)
+                    if callable(apply_preferences):
+                        if isinstance(preferences, dict):
+                            visibility = preferences.get('region_visibility', {})
+                            splitter_sizes = preferences.get('splitter_sizes', {})
+                        else:
+                            if getattr(preferences, 'workspace_id', None) != workspace_id:
+                                raise WorkspaceRealizationError('Workspace preferences do not match the target workspace.')
+                            visibility = dict(preferences.region_visibility)
+                            splitter_sizes = dict(preferences.splitter_sizes)
+                        try:
+                            apply_preferences(
+                                region_visibility=visibility,
+                                splitter_sizes=splitter_sizes,
+                            )
+                        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                            raise WorkspacePreferenceRealizationError(
+                                f"Stored preferences are incompatible with editor {editor_id!r}."
+                            ) from exc
+                    elif visibility or splitter_sizes:
+                        raise WorkspacePreferenceRealizationError(
+                            f"Editor {editor_id!r} does not support workspace preferences."
+                        )
                 self._focused_area_id = area.area_id
+
+    def capture_workspace_preferences(self) -> dict[str, object]:
+        """Capture current editor presentation state for transactional rollback."""
+        layout = self._realized_layout
+        if layout is None:
+            return {}
+        main = next((area for area in layout.areas if area.visible and area.metadata.get("role") == "main"), None)
+        if main is None:
+            return {}
+        widget = self._editor_host.widget(main.editor.editor_id)
+        if widget is None:
+            return {}
+        capture_visibility = getattr(widget, "workspace_region_visibility", None)
+        capture_splitters = getattr(widget, "workspace_splitter_sizes", None)
+        return {
+            "region_visibility": capture_visibility() if callable(capture_visibility) else {},
+            "splitter_sizes": capture_splitters() if callable(capture_splitters) else {},
+        }
+
+    @staticmethod
+    def _primary_visible_region_id(editor: Any) -> str | None:
+        """Prefer the canonical canvas Region, then the first visible Region."""
+        return next(
+            (region.region_id for region in editor.regions if region.visible and region.region_id == "canvas"),
+            None,
+        ) or next(
+            (region.region_id for region in editor.regions if region.visible),
+            None,
+        )
 
     def focus_area(self, area_id: str) -> None:
         if self._realized_layout is None:
@@ -180,7 +269,7 @@ class WorkspaceRealizer:
         activate = getattr(self._editor_host, "activate", None)
         if not callable(activate):
             raise WorkspaceRealizationError("Editor host does not expose activate().")
-        region_id = next((region.region_id for region in area.editor.regions if region.visible and region.region_id == "canvas"), None)
+        region_id = self._primary_visible_region_id(area.editor)
         if region_id is None:
             raise WorkspaceRealizationError(f"Editor {area.editor.editor_id!r} has no visible Region.")
         context = (
@@ -190,6 +279,33 @@ class WorkspaceRealizer:
         )
         activate(area.editor.editor_id, area=area, region_id=region_id, context=context)
         self._focused_area_id = area.area_id
+
+    def restore_focus(self, area_id: str | None) -> None:
+        """Restore the exact focus snapshot, including a previously unfocused host."""
+        if area_id is None:
+            deactivate = getattr(self._editor_host, "deactivate", None)
+            if not callable(deactivate):
+                raise WorkspaceRealizationError(
+                    "Editor host does not expose deactivate() for focus restoration."
+                )
+            try:
+                deactivate()
+            finally:
+                self._focused_area_id = None
+            return
+        self.focus_area(area_id)
+
+    def restore_maximized_area(self, area_id: str | None) -> None:
+        """Restore maximization exactly; None explicitly clears a transient maximize."""
+        maximize = getattr(self._editor_host, "set_area_maximized", None)
+        if not callable(maximize):
+            current = getattr(self._editor_host, "maximized_area_id", None)
+            if area_id is not None or current is not None:
+                raise WorkspaceRealizationError(
+                    "Editor host does not expose set_area_maximized() for state restoration."
+                )
+            return
+        maximize(area_id, area_id is not None)
 
     def focus_region(self, area_id: str, region_id: str) -> None:
         if self._realized_layout is None:
@@ -224,11 +340,14 @@ class WorkspaceRealizer:
 
     def clear_realization(self) -> None:
         deactivate = getattr(self._editor_host, "deactivate", None)
-        if callable(deactivate):
-            deactivate()
-        self._realized_layout = None
-        self._realized_workspace_id = None
-        self._focused_area_id = None
+        try:
+            if callable(deactivate):
+                deactivate()
+        finally:
+            # Host teardown may partially release an editor before failing.
+            self._realized_layout = None
+            self._realized_workspace_id = None
+            self._focused_area_id = None
 
 
-__all__ = ["DockBinding", "WorkspaceRealizationError", "WorkspaceRealizer"]
+__all__ = ["DockBinding", "WorkspaceRealizationError", "WorkspacePreferenceRealizationError", "WorkspaceRealizer"]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from types import MappingProxyType
 from typing import Any
 
 from core.model import Branch, Breaker, Cable, CurrentTransformer, Disconnector, Fuse, Line, Switch, Transformer
@@ -52,6 +53,32 @@ class EndpointCompatibility:
         # terminal-domain comparison.
         "line": {"FROM": "primary", "TO": "primary"},
         "cable": {"FROM": "primary", "TO": "primary"},
+        # Series power-path equipment uses the same primary conductor domain.
+        # This permits direct Line/Cable ↔ Transformer/Switchgear connections
+        # while retaining explicit rejection of measurement-secondary roles.
+        "transformer": {"FROM": "primary", "TO": "primary"},
+        "breaker": {"from": "primary", "to": "primary"},
+        "switch": {"from": "primary", "to": "primary"},
+        "disconnector": {"from": "primary", "to": "primary"},
+        "fuse": {"from": "primary", "to": "primary"},
+        # Single-terminal power equipment connects to a primary power path.
+        # Bus attachment remains a shared topology vertex; direct terminal
+        # wiring between these families must use the same primary domain.
+        "grid": {"terminal": "primary"},
+        "generator": {"terminal": "primary"},
+        "load": {"terminal": "primary"},
+        "shunt": {"terminal": "primary"},
+        "capacitor": {"terminal": "primary"},
+        "reactor": {"terminal": "primary"},
+        "solar": {"terminal": "primary"},
+        "battery": {"terminal": "primary"},
+        "motor": {"terminal": "primary"},
+        "synchronous_machine": {"terminal": "primary"},
+        # RTD and thermocouple terminals belong to instrumentation signal
+        # circuits, not the ordinary power Simple Wire topology. Their
+        # dedicated Signal/Measurement wiring contract is separate.
+        "rtd": {"A": "signal", "B": "signal", "B1": "signal", "B2": "signal", "A1": "signal", "A2": "signal"},
+        "thermocouple": {"POSITIVE": "signal", "NEGATIVE": "signal"},
         # Retain the descriptive legacy key for callers that still use it.
         "capacitive_voltage_transformer": {"H1": "primary", "H2": "primary", "X1": "secondary", "X2": "secondary"},
     }
@@ -70,10 +97,17 @@ class EndpointCompatibility:
         # endpoints. Enforce this before the Bus fast path so a CT/PT/CVT
         # secondary cannot be wired directly to a Bus either.
         for reference in (first, second):
-            if cls.domain(reference) == "secondary":
-                raise EndpointCompatibilityError(
-                    "Measurement-secondary terminals cannot be connected by an ordinary Simple Wire."
-                )
+            if reference.is_terminal:
+                domain = cls.domain(reference)
+                if domain == "secondary":
+                    raise EndpointCompatibilityError(
+                        "Measurement-secondary terminals cannot be connected by an ordinary Simple Wire."
+                    )
+                if domain != "primary":
+                    raise EndpointCompatibilityError(
+                        "Instrumentation signal terminals require the dedicated Signal/Measurement wiring contract; "
+                        "ordinary Simple Wire accepts only primary power terminals."
+                    )
 
         if first.is_bus or second.is_bus:
             return
@@ -81,6 +115,55 @@ class EndpointCompatibility:
             raise EndpointCompatibilityError("A Simple Wire cannot connect two terminals on the same equipment.")
         if cls.domain(first) != cls.domain(second):
             raise EndpointCompatibilityError("Terminal compatibility violation: endpoints belong to different electrical domains.")
+
+    @classmethod
+    def validate_topology_pair(cls, first: Any, second: Any, network: Any | None = None) -> None:
+        """Validate electrical domains for any supported topology endpoint pair.
+
+        Bus attachments and Junctions are shared topology vertices, but they
+        must not provide a bypass around the measurement-secondary isolation
+        rule. Terminal-to-terminal pairs retain the stricter domain matching
+        enforced by validate_pair.
+        """
+        from core.network.topology_endpoint_reference import TopologyEndpointReference
+
+        if not isinstance(first, TopologyEndpointReference) or not isinstance(second, TopologyEndpointReference):
+            raise EndpointCompatibilityError(
+                "Simple Wire endpoints must be canonical topology endpoint references."
+            )
+        if first == second:
+            raise EndpointCompatibilityError("A Simple Wire cannot connect a topology endpoint to itself.")
+
+        terminal_references: list[EndpointReference] = []
+        bus_references: list[EndpointReference] = []
+        for endpoint in (first, second):
+            if endpoint.is_terminal:
+                reference = endpoint.terminal_reference
+                terminal_references.append(reference)
+                if network is not None:
+                    cls.validate_reference(reference, network)
+                domain = cls.domain(reference)
+                if domain == "secondary":
+                    raise EndpointCompatibilityError(
+                        "Measurement-secondary terminals cannot be connected by an ordinary Simple Wire."
+                    )
+                if domain != "primary":
+                    raise EndpointCompatibilityError(
+                        "Instrumentation signal terminals require the dedicated Signal/Measurement wiring contract; "
+                        "ordinary Simple Wire accepts only primary power terminals."
+                    )
+            elif endpoint.is_bus:
+                reference = endpoint.bus_reference
+                bus_references.append(reference)
+                if network is not None:
+                    cls.validate_reference(reference, network)
+            elif not endpoint.is_junction:
+                raise EndpointCompatibilityError("Unsupported topology endpoint kind.")
+
+        if len(terminal_references) == 2:
+            cls.validate_pair(terminal_references[0], terminal_references[1], network)
+        elif len(terminal_references) == 1 and len(bus_references) == 1:
+            cls.validate_pair(terminal_references[0], bus_references[0], network)
 
     @classmethod
     def validate_reference(cls, reference: EndpointReference, network: Any) -> None:
@@ -116,6 +199,43 @@ class EndpointCompatibility:
         if reference.equipment_type is None:
             return "generic"
         return cls._DOMAIN_ROLES.get(reference.equipment_type.value, {}).get(reference.terminal_role or "", "generic")
+
+    @classmethod
+    def connection_matrix(cls):
+        """Return the immutable Core Simple Wire and grounding boundary matrix.
+
+        This is a read-only projection of the same terminal-role policy used by
+        validate_pair() and validate_topology_pair(); it is not a second
+        connectivity authority and does not include Application insertion UI.
+        """
+        terminal_domains = MappingProxyType({
+            equipment_type: MappingProxyType(dict(roles))
+            for equipment_type, roles in cls._DOMAIN_ROLES.items()
+        })
+        simple_wire = MappingProxyType({
+            "bus_attachment_to_bus_attachment": "ALLOW_DISTINCT_ENDPOINTS",
+            "bus_attachment_to_primary_terminal": "ALLOW",
+            "primary_terminal_to_primary_terminal": "ALLOW_DISTINCT_EQUIPMENT",
+            "measurement_secondary_terminal": "REJECT",
+            "instrumentation_signal_terminal": "DEDICATED_SIGNAL_MEASUREMENT_ONLY",
+            "same_equipment_terminal_pair": "REJECT",
+            "unknown_terminal_domain": "REJECT",
+        })
+        grounding = MappingProxyType({
+            "connection_kinds": (
+                "BOND", "EQUIPMENT_BOND", "SCREEN_BOND",
+                "GROUND_ELECTRODE", "EARTH_RETURN",
+            ),
+            "neutral_to_earth": "EXPLICIT_GROUND_ELECTRODE",
+            "earth_node_to_reference": "EXPLICIT_EARTH_RETURN",
+            "implicit_equipotential_earth": "REJECT",
+            "transformer_winding_cross_connection": "REJECT",
+        })
+        return MappingProxyType({
+            "terminal_domains": terminal_domains,
+            "simple_wire": simple_wire,
+            "grounding": grounding,
+        })
 
 
 class ElectricalBoundaryResolver:

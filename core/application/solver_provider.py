@@ -177,6 +177,51 @@ class SolverResolution:
     reason: str
 
 
+
+class SolverResolutionRecorder:
+    """Thread-safe, append-only provenance for one solver execution scope.
+
+    The recorder is deliberately not global. Its owner must create one recorder
+    per study execution and keep it with that execution's solver composition.
+    """
+
+    def __init__(self) -> None:
+        self._records: list[Mapping[str, Any]] = []
+        self._lock = RLock()
+
+    def record(self, *, instance_id: str, resolution: SolverResolution) -> None:
+        if not isinstance(instance_id, str) or not instance_id.strip():
+            raise ValueError("solver instance_id must be a non-empty string.")
+        if not isinstance(resolution, SolverResolution):
+            raise TypeError("resolution must be SolverResolution.")
+        descriptor = resolution.descriptor
+        record = MappingProxyType({
+            "instance_id": instance_id.strip(),
+            "provider_id": descriptor.provider_id,
+            "provider_version": descriptor.provider_version,
+            "contract_version": descriptor.contract_version,
+            "plugin_id": descriptor.plugin_id,
+            "requested_backend": str(getattr(resolution.requested_backend, "value", resolution.requested_backend)),
+            "selected_backend": resolution.selected_backend.value,
+            "fallback_used": resolution.fallback_used,
+            "fallback_reason": resolution.reason,
+            "numerical_contract_id": descriptor.numerical_contract_id,
+            "numerical_equivalence_tolerance": descriptor.numerical_equivalence_tolerance,
+            "coupling_modes": tuple(sorted(descriptor.coupling_modes)),
+            "workloads": tuple(sorted(descriptor.workloads)),
+            "precisions": tuple(sorted(descriptor.precisions)),
+        })
+        with self._lock:
+            if any(item["instance_id"] == instance_id for item in self._records):
+                raise ValueError(f"Solver resolution already recorded for instance {instance_id!r}.")
+            self._records.append(record)
+
+    @property
+    def records(self) -> tuple[Mapping[str, Any], ...]:
+        with self._lock:
+            return tuple(self._records)
+
+
 def _freeze_exchange_value(value: Any) -> Any:
     """Freeze common container payloads without interpreting plugin-owned values."""
     if isinstance(value, Mapping):
@@ -573,6 +618,8 @@ class _SolverInstance:
     backend: SolverBackend
     solver: SolverPlugin
     time: float
+    project_id: str
+    activation_generation: int
 
 
 class MultiPluginSolverOrchestrator:
@@ -584,12 +631,16 @@ class MultiPluginSolverOrchestrator:
     reaches the barrier successfully; otherwise all instances are restored.
     """
 
-    def __init__(self, registry: SolverProviderRegistry) -> None:
+    def __init__(self, registry: SolverProviderRegistry, *, resolution_recorder: SolverResolutionRecorder | None = None) -> None:
         if not isinstance(registry, SolverProviderRegistry):
             raise TypeError("registry must be a SolverProviderRegistry.")
         self._registry = registry
+        if resolution_recorder is not None and not isinstance(resolution_recorder, SolverResolutionRecorder):
+            raise TypeError("resolution_recorder must be a SolverResolutionRecorder or None.")
+        self._resolution_recorder = resolution_recorder
         self._instances: dict[str, _SolverInstance] = {}
         self._frame = ElectricalExchangeFrame(epoch=0, time=0.0)
+        self._project_scope_provider: Callable[[], tuple[str, int]] | None = None
         self._lock = RLock()
 
     @property
@@ -601,6 +652,43 @@ class MultiPluginSolverOrchestrator:
     def instance_ids(self) -> tuple[str, ...]:
         with self._lock:
             return tuple(sorted(self._instances))
+
+    def bind_project_scope_provider(self, provider: Callable[[], tuple[str, int]] | None) -> None:
+        """Bind Application authority for the project activation owning solver instances."""
+        if provider is not None and not callable(provider):
+            raise TypeError("project scope provider must be callable or None.")
+        with self._lock:
+            if self._instances:
+                raise SolverProviderError("Cannot change solver project scope while instances are active.")
+            self._project_scope_provider = provider
+
+    def authorizes_instance(
+        self, provider_id: str, instance_id: str, project_id: str, activation_generation: int
+    ) -> bool:
+        """Confirm provider, instance and project activation all match live authority."""
+        if not all(isinstance(value, str) and value.strip() for value in (provider_id, instance_id, project_id)):
+            return False
+        if isinstance(activation_generation, bool) or not isinstance(activation_generation, int) or activation_generation < 1:
+            return False
+        with self._lock:
+            instance = self._instances.get(instance_id)
+            if (
+                instance is None
+                or instance.descriptor.provider_id != provider_id
+                or instance.project_id != project_id
+                or instance.activation_generation != activation_generation
+            ):
+                return False
+            try:
+                registered = self._registry.descriptor(provider_id)
+                current_scope = self._project_scope_provider() if self._project_scope_provider is not None else None
+            except Exception:
+                return False
+            return (
+                registered is instance.descriptor
+                and registered.available
+                and current_scope == (project_id, activation_generation)
+            )
 
     def has_provider_instances(self, provider_id: str) -> bool:
         """Return whether an active solver instance still depends on a provider."""
@@ -658,8 +746,44 @@ class MultiPluginSolverOrchestrator:
                             f"Solver {instance_id!r} initialization failed and cleanup also failed."
                         ) from initialization_error
                 raise
+            if self._project_scope_provider is None:
+                close = getattr(solver, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
+                raise SolverProviderError("Application project scope authority is not configured.")
+            try:
+                scope = self._project_scope_provider()
+            except Exception as exc:
+                close = getattr(solver, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
+                raise SolverProviderError("Cannot create a solver outside an active project scope.") from exc
+            if (
+                not isinstance(scope, tuple)
+                or len(scope) != 2
+                or not isinstance(scope[0], str)
+                or not scope[0].strip()
+                or isinstance(scope[1], bool)
+                or not isinstance(scope[1], int)
+                or scope[1] < 1
+            ):
+                close = getattr(solver, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
+                raise SolverProviderError("Application returned an invalid solver project scope.")
+            project_id, activation_generation = scope
             self._instances[instance_id] = _SolverInstance(
-                instance_id, descriptor, selected_backend, solver, self._frame.time
+                instance_id, descriptor, selected_backend, solver, self._frame.time,
+                project_id, activation_generation
             )
 
     def bind_initial_exchange_frame(self, frame: ElectricalExchangeFrame) -> None:
@@ -775,6 +899,10 @@ class MultiPluginSolverOrchestrator:
             backend=resolution.selected_backend,
             configuration=configuration,
         )
+        # Record only after provider resolution and solver initialization have
+        # both succeeded; a capability match alone is not execution evidence.
+        if self._resolution_recorder is not None:
+            self._resolution_recorder.record(instance_id=instance_id, resolution=resolution)
         return resolution
 
     def advance_to(

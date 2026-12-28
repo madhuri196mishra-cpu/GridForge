@@ -29,6 +29,18 @@ class InterlockResult:
     allowed: bool
     diagnostic: str
     quality: SignalQuality = SignalQuality.VALID
+    input_names: tuple[str, ...] = ()
+    source_identities: tuple[tuple[str, str, str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        names = tuple(str(name).strip() for name in self.input_names)
+        if any(not name for name in names) or len(set(names)) != len(names):
+            raise ValueError("input_names must contain unique non-empty names.")
+        object.__setattr__(self, "input_names", names)
+        identities = tuple(tuple(str(part).strip() for part in item) for item in self.source_identities)
+        if any(len(item) != 4 or any(not part for part in item) for item in identities):
+            raise ValueError("source_identities must contain four-part non-empty source identities.")
+        object.__setattr__(self, "source_identities", identities)
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,9 +49,10 @@ class ControlInterlock:
 
     Only explicitly implemented condition and quality policies are accepted.
     The quality policy requires an explicit `valid` quality marker for each
-    required input. Freshness is established by an explicit finite `timestamp`
-    equal to the current simulation time; no implicit timeout or missing-time
-    fallback is permitted.
+    required input. Every input must carry a finite timestamp. Non-measurement
+    envelopes must match the cycle time exactly; measurement envelopes require
+    the exact trusted clock domain and an explicit bounded `stale_after`
+    policy. Missing quality, timestamp, domain or freshness policy fails closed.
     """
 
     interlock_id: str
@@ -52,8 +65,10 @@ class ControlInterlock:
         if not interlock_id:
             raise ValueError("interlock_id cannot be empty.")
         inputs = tuple(str(name).strip() for name in self.required_inputs)
-        if any(not name for name in inputs):
-            raise ValueError("required_inputs cannot contain empty names.")
+        if not inputs:
+            raise ValueError("Control interlocks require at least one configured input; empty interlocks fail closed.")
+        if any(not name for name in inputs) or len(set(inputs)) != len(inputs):
+            raise ValueError("required_inputs must contain unique non-empty names.")
         condition = str(self.condition).strip()
         quality_policy = str(self.quality_policy).strip()
         if condition not in SUPPORTED_INTERLOCK_CONDITIONS:
@@ -92,12 +107,22 @@ class ControlInterlock:
             )
 
         blocked: list[str] = []
+        def source_identities(names: tuple[str, ...]) -> tuple[tuple[str, str, str, str], ...]:
+            identities = []
+            for input_name in names:
+                signal = inputs.get(input_name)
+                identity = signal.get("source_identity") if isinstance(signal, Mapping) else None
+                if isinstance(identity, (tuple, list)) and len(identity) == 4:
+                    identities.append(tuple(str(part) for part in identity))
+            return tuple(identities)
         for name in self.required_inputs:
             if name not in inputs:
                 return InterlockResult(
                     False,
                     f"Interlock '{self.interlock_id}' blocked: required input '{name}' is missing.",
                     SignalQuality.MISSING,
+                    (name,),
+                    source_identities((name,)),
                 )
             signal = inputs[name]
             if not isinstance(signal, Mapping):
@@ -106,12 +131,14 @@ class ControlInterlock:
                     f"Interlock '{self.interlock_id}' input '{name}' is malformed; "
                     "expected a mapping with 'value' and 'quality'.",
                     SignalQuality.INVALID,
+                    (name,),
                 )
             if "quality" not in signal:
                 return InterlockResult(
                     False,
                     f"Interlock '{self.interlock_id}' input '{name}' has no quality marker.",
                     SignalQuality.MISSING,
+                    (name,),
                 )
             raw_quality = signal["quality"]
             try:
@@ -123,24 +150,29 @@ class ControlInterlock:
                     f"{raw_quality!r}; expected one of "
                     f"{', '.join(item.value for item in SignalQuality)}.",
                     SignalQuality.INVALID,
+                    (name,),
                 )
             if quality is not SignalQuality.VALID:
                 return InterlockResult(
                     False,
                     f"Interlock '{self.interlock_id}' input '{name}' quality is {quality.value}.",
                     quality,
+                    (name,),
+                    source_identities((name,)),
                 )
             if "value" not in signal:
                 return InterlockResult(
                     False,
                     f"Interlock '{self.interlock_id}' input '{name}' has no value.",
                     SignalQuality.MISSING,
+                    (name,),
                 )
             if "timestamp" not in signal:
                 return InterlockResult(
                     False,
                     f"Interlock '{self.interlock_id}' input '{name}' has no timestamp; freshness cannot be established.",
                     SignalQuality.MISSING,
+                    (name,),
                 )
             try:
                 timestamp = float(signal["timestamp"])
@@ -149,18 +181,21 @@ class ControlInterlock:
                     False,
                     f"Interlock '{self.interlock_id}' input '{name}' has an invalid timestamp.",
                     SignalQuality.INVALID,
+                    (name,),
                 )
             if not isfinite(timestamp):
                 return InterlockResult(
                     False,
                     f"Interlock '{self.interlock_id}' input '{name}' timestamp must be finite.",
                     SignalQuality.INVALID,
+                    (name,),
                 )
             if timestamp > current_time:
                 return InterlockResult(
                     False,
                     f"Interlock '{self.interlock_id}' input '{name}' timestamp is in the future.",
                     SignalQuality.INVALID,
+                    (name,),
                 )
 
             # Measurement-backed inputs carry an explicit bounded freshness
@@ -177,6 +212,7 @@ class ControlInterlock:
                         False,
                         f"Interlock '{self.interlock_id}' input '{name}' has an absent or mismatched timestamp domain.",
                         SignalQuality.STALE,
+                        (name,),
                     )
                 stale_after = signal.get("stale_after")
                 if (
@@ -189,12 +225,14 @@ class ControlInterlock:
                         False,
                         f"Interlock '{self.interlock_id}' input '{name}' has no valid freshness ceiling.",
                         SignalQuality.STALE,
+                        (name,),
                     )
                 if current_time - timestamp > stale_after:
                     return InterlockResult(
                         False,
                         f"Interlock '{self.interlock_id}' input '{name}' is stale.",
                         SignalQuality.STALE,
+                        (name,),
                     )
             elif timestamp != current_time:
                 # Preserve the legacy same-cycle contract for non-measurement
@@ -203,6 +241,7 @@ class ControlInterlock:
                     False,
                     f"Interlock '{self.interlock_id}' input '{name}' is not fresh for simulation time {current_time!r}.",
                     SignalQuality.STALE,
+                    (name,),
                 )
             if signal["value"] is not True:
                 blocked.append(name)
@@ -212,6 +251,8 @@ class ControlInterlock:
                 False,
                 f"Interlock '{self.interlock_id}' blocked by: {', '.join(blocked)}.",
                 SignalQuality.VALID,
+                tuple(blocked),
+                source_identities(tuple(blocked)),
             )
         return InterlockResult(True, f"Interlock '{self.interlock_id}' permissive.", SignalQuality.VALID)
 

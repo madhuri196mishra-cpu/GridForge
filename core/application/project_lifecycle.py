@@ -23,6 +23,28 @@ from .project_presentation import ProjectPresentationCollection
 
 ProjectLoader = Callable[[Path], LoadedProject]
 ProjectSaver = Callable[..., None]
+ProjectDuplicator = Callable[..., ProjectContext]
+
+
+def _snapshot_value(value: Any) -> Any:
+    """Return a stable value representation for detached persistence snapshots."""
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        return _snapshot_value(to_dict())
+    if isinstance(value, Mapping):
+        return tuple(
+            sorted(
+                ((str(key), _snapshot_value(item)) for key, item in value.items()),
+                key=lambda pair: pair[0],
+            )
+        )
+    if isinstance(value, (tuple, list)):
+        return tuple(_snapshot_value(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_snapshot_value(item) for item in value)
+    return value
+
+
 ProtectionSnapshotProvider = Callable[[str, int], ProtectionProjectConfigurationSnapshot]
 NetworkFactory = Callable[[], Any]
 NetworkActivator = Callable[[Any], Callable[[], None] | None]
@@ -39,6 +61,7 @@ PresentationCollectionSerializer = Callable[[ProjectPresentationCollection], Map
 PresentationCollectionDeserializer = Callable[[Mapping[str, Any]], ProjectPresentationCollection]
 PresentationCollectionActivator = Callable[[ProjectContext | None, ProjectPresentationCollection | None], Callable[[], None] | None]
 PresentationCollectionSnapshotProvider = Callable[[], ProjectPresentationCollection]
+ProtectionRuntimeSnapshotProvider = Callable[[str, int], tuple[Mapping[str, Any], ...]]
 
 POST_NETWORK_ACTIVATION_READ_ONLY_AUDIT = "READ_ONLY_ACTIVATION_AUDIT"
 PERSISTENT_RECONCILIATION_TRANSACTION = "PERSISTENT_RECONCILIATION_TRANSACTION"
@@ -68,6 +91,7 @@ class ProjectLifecycleService:
         context: ProjectContext | None = None,
         loader: ProjectLoader | None = None,
         saver: ProjectSaver | None = None,
+        project_duplicator: ProjectDuplicator | None = None,
         presentation: Any = None,
         presentation_factory: PresentationFactory | None = None,
         serialize_presentation: PresentationSerializer | None = None,
@@ -80,6 +104,7 @@ class ProjectLifecycleService:
         presentation_collection_activator: PresentationCollectionActivator | None = None,
         presentation_collection_snapshot_provider: PresentationCollectionSnapshotProvider | None = None,
         protection_snapshot_provider: ProtectionSnapshotProvider | None = None,
+        protection_runtime_snapshot_provider: ProtectionRuntimeSnapshotProvider | None = None,
     ) -> None:
         if network is None:
             raise ValueError("network is required.")
@@ -93,6 +118,7 @@ class ProjectLifecycleService:
             ("project_state_activator", project_state_activator),
             ("project_state_validator", project_state_validator),
             ("presentation_activator", presentation_activator),
+            ("project_duplicator", project_duplicator),
         ):
             if callback is not None and not callable(callback):
                 raise TypeError(f"{name} must be callable.")
@@ -103,6 +129,7 @@ class ProjectLifecycleService:
         self._context = context
         self._loader = loader
         self._saver = saver
+        self._project_duplicator = project_duplicator
         self._presentation = presentation
         self._presentation_factory = presentation_factory
         self._serialize_presentation = serialize_presentation
@@ -115,6 +142,8 @@ class ProjectLifecycleService:
         self._presentation_collection_activator = presentation_collection_activator
         self._presentation_collection_snapshot_provider = presentation_collection_snapshot_provider
         self._protection_snapshot_provider = protection_snapshot_provider
+        self._protection_runtime_snapshot_provider = protection_runtime_snapshot_provider
+        self._control_snapshot_provider: Callable[[str, int], Any] | None = None
         self._protection_saved_snapshot: ProtectionProjectConfigurationSnapshot | None = None
         self._post_network_activator: Callable[[ProjectContext | None, LoadedProject | None, Any, int], Callable[[], None] | None] | None = None
         self._post_network_activation_mode = POST_NETWORK_ACTIVATION_READ_ONLY_AUDIT
@@ -204,6 +233,18 @@ class ProjectLifecycleService:
         self._presentation_collection_activator = snapshot.collection_activator
         self._presentation_collection_snapshot_provider = snapshot.collection_snapshot_provider
 
+    def configure_control_snapshot_provider(self, provider: Callable[[str, int], Any]) -> None:
+        """Configure the detached Control aggregate snapshot captured at save entry."""
+        if not callable(provider):
+            raise TypeError("control snapshot provider must be callable.")
+        self._control_snapshot_provider = provider
+
+    def configure_protection_runtime_snapshot_provider(self, provider: ProtectionRuntimeSnapshotProvider) -> None:
+        """Configure the typed ANSI 24/32 runtime-state save boundary."""
+        if not callable(provider):
+            raise TypeError("protection runtime snapshot provider must be callable.")
+        self._protection_runtime_snapshot_provider = provider
+
     def configure_protection_snapshot_provider(self, provider: ProtectionSnapshotProvider) -> None:
         """Configure the Application-owned immutable Protection save boundary."""
         if not callable(provider):
@@ -228,6 +269,35 @@ class ProjectLifecycleService:
             raise TypeError("Protection snapshot provider must return ProtectionProjectConfigurationSnapshot.")
         if snapshot.project_id != project_id or snapshot.activation_generation != activation_generation:
             raise ValueError("Protection snapshot project/generation provenance does not match the active project.")
+
+    def configure_project_duplicator(self, duplicator: ProjectDuplicator) -> None:
+        """Configure the persistence-owned whole-project clone/fork boundary."""
+        if not callable(duplicator):
+            raise TypeError("project duplicator must be callable.")
+        self._project_duplicator = duplicator
+
+    def duplicate_project(
+        self,
+        source_path: str | Path,
+        target_path: str | Path,
+        *,
+        mode: str = "clone",
+        name: str | None = None,
+        project_id: str | None = None,
+    ) -> ProjectContext:
+        """Duplicate a saved project package without activating or mutating either project."""
+        if self._project_duplicator is None:
+            raise RuntimeError("Project duplication is not configured.")
+        if mode not in {"clone", "fork"}:
+            raise ValueError("mode must be 'clone' or 'fork'.")
+        result = self._project_duplicator(
+            source_path, target_path, mode=mode, name=name, project_id=project_id
+        )
+        if not isinstance(result, ProjectContext):
+            raise TypeError("Project duplicator must return a ProjectContext.")
+        if result.path is None:
+            raise ValueError("Project duplicator returned a context without a package path.")
+        return result
 
     def configure_persistence(self, *, loader: ProjectLoader, saver: ProjectSaver) -> None:
         if not callable(loader) or not callable(saver):
@@ -416,6 +486,21 @@ class ProjectLifecycleService:
             protection_snapshot = self._protection_snapshot_provider(context.project_id, starting_generation)
             self._validate_protection_snapshot(protection_snapshot, context.project_id, starting_generation)
 
+        protection_runtime_snapshot = ()
+        if self._protection_runtime_snapshot_provider is not None:
+            protection_runtime_snapshot = self._protection_runtime_snapshot_provider(
+                context.project_id, starting_generation
+            )
+            if not isinstance(protection_runtime_snapshot, tuple) or any(
+                not isinstance(item, Mapping) for item in protection_runtime_snapshot
+            ):
+                raise TypeError("Protection runtime snapshot provider must return a tuple of mappings.")
+            protection_runtime_snapshot = tuple(deepcopy(dict(item)) for item in protection_runtime_snapshot)
+
+        control_snapshot = None
+        if self._control_snapshot_provider is not None:
+            control_snapshot = self._control_snapshot_provider(context.project_id, starting_generation)
+
         # The saver receives detached payloads so it cannot mutate the captured
         # serialized baseline through a shared nested mapping. The network and
         # activation identity are separately guarded below.
@@ -426,10 +511,14 @@ class ProjectLifecycleService:
             target,
             deepcopy(collection_data),
         )
+        saver_snapshot_arguments = {}
         if self._protection_snapshot_provider is not None:
-            self._saver(*saver_arguments, protection_snapshot)
-        else:
-            self._saver(*saver_arguments)
+            saver_snapshot_arguments["protection_snapshot"] = protection_snapshot
+        if self._control_snapshot_provider is not None:
+            saver_snapshot_arguments["control_snapshot"] = control_snapshot
+        if self._protection_runtime_snapshot_provider is not None:
+            saver_snapshot_arguments["protection_runtime_snapshot"] = protection_runtime_snapshot
+        self._saver(*saver_arguments, **saver_snapshot_arguments)
         # A saver/serializer may call back into Application and activate another
         # project synchronously. Never let this save clean documents or rewrite
         # the path on that newly activated project.
@@ -443,6 +532,35 @@ class ProjectLifecycleService:
                 "Project activation changed during save; the saved snapshot was not "
                 "applied to the active project's baseline."
             )
+        if self._control_snapshot_provider is not None:
+            try:
+                current_control_snapshot = self._control_snapshot_provider(
+                    context.project_id, starting_generation
+                )
+            except Exception as error:
+                raise RuntimeError(
+                    "Control configuration or signal mapping could not be revalidated after save; "
+                    "the persisted project baseline was not advanced."
+                ) from error
+            if _snapshot_value(current_control_snapshot) != _snapshot_value(control_snapshot):
+                raise RuntimeError(
+                    "Control configuration or signal mapping changed during save; "
+                    "the persisted project baseline was not advanced."
+                )
+
+        if self._protection_runtime_snapshot_provider is not None:
+            try:
+                current_runtime_snapshot = self._protection_runtime_snapshot_provider(
+                    context.project_id, starting_generation
+                )
+                if _snapshot_value(current_runtime_snapshot) != _snapshot_value(protection_runtime_snapshot):
+                    raise RuntimeError("Protection runtime timing state changed during save.")
+            except Exception as error:
+                raise RuntimeError(
+                    "Protection runtime timing state could not be revalidated after save; "
+                    "the saved runtime snapshot is not accepted as the active baseline."
+                ) from error
+
         if self._protection_snapshot_provider is not None:
             comparison_succeeded = False
             try:

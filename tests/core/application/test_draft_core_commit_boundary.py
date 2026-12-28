@@ -201,7 +201,9 @@ def _connect_terminal(
     """Connect one required equipment terminal to a canonical Bus attachment."""
     connection_fields = {
         "connection_id": connection_id,
-        "source": DraftEndpointReference.bus(bus_id=bus_id, attachment_id=attachment_id),
+        "source": DraftEndpointReference.bus(
+            bus_id=bus_id, attachment_id=attachment_id, scope="draft"
+        ),
         "target": DraftEndpointReference.terminal(
             draft_id=equipment_id,
             equipment_type=equipment_type,
@@ -295,6 +297,70 @@ def test_commit_prepares_multiple_equipment_deterministically_and_clears_draft()
     assert "bus-b1" in ids
     assert "breaker-k1" in ids
     assert "transformer-t2" in ids
+
+
+def test_bus_breaker_bus_commit_projects_core_connections_and_supports_undo_redo():
+    draft = DraftNetwork("project-bus-breaker-bus", 1)
+    draft.add_equipment(_bus("a"))
+    draft.add_equipment(_bus("b"))
+    draft.add_equipment(_breaker("breaker-main"))
+    _connect_terminal(
+        draft,
+        connection_id="wire-bus-a-breaker",
+        bus_id="a",
+        attachment_id="attachment-0",
+        equipment_id="breaker-main",
+        equipment_type="breaker",
+        terminal_role="from",
+        route=_route(),
+    )
+    _connect_terminal(
+        draft,
+        connection_id="wire-breaker-bus-b",
+        bus_id="b",
+        attachment_id="attachment-1",
+        equipment_id="breaker-main",
+        equipment_type="breaker",
+        terminal_role="to",
+    )
+
+    app, result, document = _commit_with_sld(draft)
+
+    assert result.success
+    network = app.read_network()
+    assert {item.object_id for item in network.elements} >= {
+        "bus-a",
+        "bus-b",
+        "breaker-breaker-main",
+    }
+    wires = {item.connection_id: item for item in network.simple_wires}
+    assert set(wires) == {"wire-bus-a-breaker", "wire-breaker-bus-b"}
+    def endpoint_identity(endpoint):
+        # Core Simple Wire read models carry a discriminator-led topology
+        # reference; Bus/terminal identity is nested under "endpoint".
+        reference = endpoint.get("endpoint", endpoint)
+        return reference["object_id"]
+
+    assert endpoint_identity(wires["wire-bus-a-breaker"].endpoint_a) == "bus-a"
+    assert endpoint_identity(wires["wire-bus-a-breaker"].endpoint_b) == "breaker-breaker-main"
+    assert endpoint_identity(wires["wire-breaker-bus-b"].endpoint_a) == "bus-b"
+    assert endpoint_identity(wires["wire-breaker-bus-b"].endpoint_b) == "breaker-breaker-main"
+    assert document.model.get_connection("sld-wire-wire-bus-a-breaker") is not None
+    assert document.model.get_connection("sld-wire-wire-breaker-bus-b") is not None
+
+    assert app.undo(scope_kind="project").success
+    assert app.read_network().simple_wires == ()
+    assert document.model.get_connection_optional("sld-wire-wire-bus-a-breaker") is None
+    assert document.model.get_connection_optional("sld-wire-wire-breaker-bus-b") is None
+    assert len(app.draft_network.equipment) == 3
+
+    assert app.redo(scope_kind="project").success
+    assert {item.connection_id for item in app.read_network().simple_wires} == {
+        "wire-bus-a-breaker",
+        "wire-breaker-bus-b",
+    }
+    assert document.model.get_connection("sld-wire-wire-bus-a-breaker") is not None
+    assert document.model.get_connection("sld-wire-wire-breaker-bus-b") is not None
 
 
 def test_commit_rejects_missing_required_engineering_data_before_core_mutation():
@@ -446,6 +512,42 @@ def test_valid_draft_connection_commits_as_core_simple_wire():
     assert not app.draft_network.connections
 
 
+
+def test_commit_without_authored_route_points_projects_complete_default_sld_route():
+    draft = DraftNetwork("project-default-route", 1)
+    draft.add_equipment(_bus("route-source"))
+    draft.add_equipment(_bus("route-target"))
+    draft.add_equipment(_transformer("route-transformer"))
+    _connect_terminal(
+        draft,
+        connection_id="wire-default-route",
+        bus_id="route-source",
+        attachment_id="attachment-0",
+        equipment_id="route-transformer",
+        equipment_type="transformer",
+        terminal_role="FROM",
+    )
+    _connect_terminal(
+        draft,
+        connection_id="wire-default-route-to",
+        bus_id="route-target",
+        attachment_id="attachment-0",
+        equipment_id="route-transformer",
+        equipment_type="transformer",
+        terminal_role="TO",
+    )
+
+    app, result, document = _commit_with_sld(draft)
+
+    assert result.success
+    connection = document.model.get_connection("sld-wire-wire-default-route")
+    assert connection.route.to_dict() == {
+        "routing_mode": "orthogonal",
+        "ownership": "auto",
+        "points": [],
+    }
+
+
 def test_commit_persists_engineer_authored_draft_route_structurally():
     draft = DraftNetwork("project-route", 1)
     draft.add_equipment(_bus("b1"))
@@ -496,6 +598,166 @@ def test_commit_route_undo_redo_restores_the_same_persistent_sld_route():
 
     assert app.redo(scope_kind="project").success
     assert document.model.get_connection("sld-wire-wire-history").route.to_dict() == authored_route
+
+
+
+@pytest.mark.parametrize("equipment_type", ("line", "cable"))
+
+@pytest.mark.parametrize("equipment_type", ("line", "cable"))
+def test_draft_branch_commit_rolls_back_after_second_sld_lead_is_inserted(
+    equipment_type, monkeypatch
+):
+    project_id = f"project-branch-rollback-{equipment_type}"
+    draft = DraftNetwork(project_id, 1)
+    draft.add_equipment(_bus("branch-rollback-source"))
+    draft.add_equipment(_bus("branch-rollback-target"))
+    branch = _branch_equipment(
+        f"branch-rollback-{equipment_type}", equipment_type, {}
+    )
+    draft.add_equipment(branch)
+    _connect_terminal(
+        draft,
+        connection_id=f"wire-rollback-{equipment_type}-from",
+        bus_id="branch-rollback-source",
+        attachment_id="attachment-0",
+        equipment_id=branch.draft_id,
+        equipment_type=equipment_type,
+        terminal_role="FROM",
+        route={"points": [[31.0, 32.0]]},
+    )
+    _connect_terminal(
+        draft,
+        connection_id=f"wire-rollback-{equipment_type}-to",
+        bus_id="branch-rollback-target",
+        attachment_id="attachment-0",
+        equipment_id=branch.draft_id,
+        equipment_type=equipment_type,
+        terminal_role="TO",
+        route={"points": [[41.0, 42.0]]},
+    )
+    app, document = _application_for_project(project_id), None
+    document = app.presentation
+    app.set_draft_network(draft)
+    captured = app.capture_draft_network_snapshot(document.document_id)
+    captured_payload = captured.to_dict()
+    model = document.model
+    original_create_connection = model.create_connection
+    failed_connection_id = f"sld-wire-wire-rollback-{equipment_type}-to"
+    calls = []
+
+    def insert_then_fail_on_second_lead(*args, **kwargs):
+        connection_id = kwargs.get("connection_id")
+        created = original_create_connection(*args, **kwargs)
+        calls.append(connection_id)
+        if connection_id == failed_connection_id:
+            raise RuntimeError("simulated failure after second SLD lead insertion")
+        return created
+
+    monkeypatch.setattr(model, "create_connection", insert_then_fail_on_second_lead)
+
+    with pytest.raises(Exception):
+        app.execute(CommitNetworkCommand(
+            project_id=captured.project_id,
+            activation_generation=captured.activation_generation,
+            draft_network=captured_payload,
+            document_id=document.document_id,
+        ))
+
+    network = app.read_network()
+    branch_id = f"{equipment_type}-{branch.draft_id}"
+    assert calls == [
+        f"sld-wire-wire-rollback-{equipment_type}-from",
+        failed_connection_id,
+    ]
+    assert network.get_by_identity(branch_id) is None
+    assert network.elements == ()
+    assert network.simple_wires == ()
+    assert document.model.get_node_optional(f"sld-branch-{branch_id}") is None
+    assert document.model.get_connection_optional(
+        f"sld-wire-wire-rollback-{equipment_type}-from"
+    ) is None
+    assert document.model.get_connection_optional(failed_connection_id) is None
+    assert app.draft_network.to_dict() == captured_payload
+    assert app.undo_count() == 0
+    assert app.redo_count() == 0
+    assert app._command_manager.integrity_state == "CLEAN"
+
+
+
+def test_draft_branch_commit_save_reload_preserves_core_and_sld_identity(
+    equipment_type, tmp_path
+):
+    project_id = f"project-branch-roundtrip-{equipment_type}"
+    draft = DraftNetwork(project_id, 1)
+    draft.add_equipment(_bus("branch-roundtrip-source"))
+    draft.add_equipment(_bus("branch-roundtrip-target"))
+    branch = _branch_equipment(
+        f"branch-roundtrip-{equipment_type}", equipment_type, {}
+    )
+    draft.add_equipment(branch)
+    from_route = {
+        "routing_mode": "orthogonal",
+        "ownership": "engineer",
+        "points": [[111.0, 112.0], [113.0, 114.0]],
+    }
+    to_route = {
+        "routing_mode": "manual",
+        "ownership": "engineer",
+        "points": [[211.0, 212.0], [213.0, 214.0]],
+    }
+    _connect_terminal(
+        draft,
+        connection_id=f"wire-roundtrip-{equipment_type}-from",
+        bus_id="branch-roundtrip-source",
+        attachment_id="attachment-0",
+        equipment_id=branch.draft_id,
+        equipment_type=equipment_type,
+        terminal_role="FROM",
+        route=from_route,
+    )
+    _connect_terminal(
+        draft,
+        connection_id=f"wire-roundtrip-{equipment_type}-to",
+        bus_id="branch-roundtrip-target",
+        attachment_id="attachment-0",
+        equipment_id=branch.draft_id,
+        equipment_type=equipment_type,
+        terminal_role="TO",
+        route=to_route,
+    )
+
+    app, result, document = _commit_with_sld(draft)
+    assert result.success
+    branch_id = f"{equipment_type}-{branch.draft_id}"
+    branch_node_id = f"sld-branch-{branch_id}"
+    from_sld_id = f"sld-wire-wire-roundtrip-{equipment_type}-from"
+    to_sld_id = f"sld-wire-wire-roundtrip-{equipment_type}-to"
+    assert app.read_network().get_by_identity(branch_id) is not None
+    assert document.model.get_node_optional(branch_node_id) is not None
+    assert document.model.get_connection(from_sld_id).route.to_dict() == from_route
+    assert document.model.get_connection(to_sld_id).route.to_dict() == to_route
+
+    package_path = tmp_path / f"{equipment_type}-branch-roundtrip.gridforge"
+    context = ProjectContext(project_id, "Branch round-trip", None)
+    ProjectPersistenceService().save(
+        context,
+        app._command_manager.context.network,
+        document.to_dict(),
+        package_path,
+    )
+    loaded = ProjectPersistenceService().load(package_path)
+    restored = SLDDocument.from_dict(loaded.presentation)
+
+    assert loaded.network.get_by_identity(branch_id) is not None
+    assert restored.model.get_node_optional(branch_node_id) is not None
+    assert restored.model.get_connection(from_sld_id).route.to_dict() == from_route
+    assert restored.model.get_connection(to_sld_id).route.to_dict() == to_route
+    assert restored.model.get_connection(from_sld_id).properties["core_connection_id"] == (
+        f"wire-roundtrip-{equipment_type}-from"
+    )
+    assert restored.model.get_connection(to_sld_id).properties["core_connection_id"] == (
+        f"wire-roundtrip-{equipment_type}-to"
+    )
 
 
 def test_commit_route_save_reload_preserves_persistent_sld_route(tmp_path):
@@ -601,18 +863,17 @@ def test_draft_equipment_persists_presentation_layer_without_changing_core_contr
 
 
 def test_draft_connection_presentation_layer_round_trips_and_survives_route_update():
-    # This test is about presentation-layer persistence, not draft-equipment
-    # terminal resolution. Use committed Bus endpoints so the fixture does not
-    # invent terminal references to absent DraftEquipment objects.
+    # This test is about presentation-layer persistence. Use explicit draft
+    # Bus equipment so endpoint membership is self-contained and does not
+    # depend on a separately injected active Core Network.
+    draft = DraftNetwork("project-layer-wire", 1)
+    draft.add_equipment(_bus("layered-source"))
+    draft.add_equipment(_bus("layered-target"))
     source = DraftEndpointReference.bus(
-        bus_id="layered-source",
-        attachment_id="attachment-0",
-        scope="core",
+        bus_id="layered-source", attachment_id="attachment-0"
     )
     target = DraftEndpointReference.bus(
-        bus_id="layered-target",
-        attachment_id="attachment-0",
-        scope="core",
+        bus_id="layered-target", attachment_id="attachment-0"
     )
     connection = DraftConnection(
         connection_id="layered-wire",
@@ -629,7 +890,6 @@ def test_draft_connection_presentation_layer_round_trips_and_survives_route_upda
         key: value for key, value in legacy_payload.items() if key != "layer_id"
     }).layer_id == "default"
 
-    draft = DraftNetwork("project-layer-wire", 1)
     draft.add_connection(restored)
     updated = draft.update_connection_route(
         "layered-wire",
@@ -671,7 +931,10 @@ class _DraftUndoRecorder:
         self.callbacks.append(callback)
 
 
-def _branch_equipment(draft_id: str, equipment_type: str, route: dict) -> DraftEquipment:
+def _branch_equipment(
+    draft_id: str, equipment_type: str, route: dict,
+    *, connection_id: str = "wire-original", layer_id: str = "default",
+) -> DraftEquipment:
     contract = _CANONICAL_CREATION_CONTRACTS[equipment_type]
     values = (
         {
@@ -704,9 +967,9 @@ def _branch_equipment(draft_id: str, equipment_type: str, route: dict) -> DraftE
     data = item.to_dict()
     data["presentation"] = {
         "branch_replacement": {
-            "connection_id": "wire-original",
+            "connection_id": connection_id,
             "route": route,
-            "layer_id": "default",
+            "layer_id": layer_id,
         }
     }
     return DraftEquipment.from_dict(data)
@@ -1047,3 +1310,390 @@ def test_application_connection_preflight_rejects_stale_document_and_draft_token
     assert not stale_snapshot.accepted
     assert stale_snapshot.findings[0].code == "stale_draft_snapshot"
     assert app.capture_draft_network_snapshot(document_id).revision == snapshot.revision
+
+
+@pytest.mark.parametrize("equipment_type", ("line", "cable"))
+def test_branch_replacement_commits_as_core_branch_with_both_leads_and_sld_projection(
+    equipment_type,
+):
+    project_id = f"project-branch-core-{equipment_type}"
+    draft = DraftNetwork(project_id, 1)
+    draft.add_equipment(_bus("branch-source"))
+    draft.add_equipment(_bus("branch-target"))
+    original = DraftConnection(
+        connection_id="wire-before-branch",
+        source=DraftEndpointReference.bus(
+            bus_id="branch-source", attachment_id="attachment-0", scope="draft"
+        ),
+        target=DraftEndpointReference.bus(
+            bus_id="branch-target", attachment_id="attachment-1", scope="draft"
+        ),
+        route={"points": ((10.0, 20.0), (30.0, 20.0))},
+        layer_id="default",
+    )
+    draft.add_connection(original)
+    equipment = _branch_equipment(
+        f"branch-{equipment_type}", equipment_type, dict(original.route),
+        connection_id=original.connection_id, layer_id=original.layer_id,
+    )
+    from_ref = DraftEndpointReference.terminal(
+        draft_id=equipment.draft_id,
+        equipment_type=equipment_type,
+        terminal_role="FROM",
+    )
+    to_ref = DraftEndpointReference.terminal(
+        draft_id=equipment.draft_id,
+        equipment_type=equipment_type,
+        terminal_role="TO",
+    )
+    leads = (
+        DraftConnection(
+            connection_id=f"wire-{equipment_type}-from",
+            source=original.source,
+            target=from_ref,
+            route={"points": ((15.0, 20.0),)},
+            layer_id=original.layer_id,
+        ),
+        DraftConnection(
+            connection_id=f"wire-{equipment_type}-to",
+            source=to_ref,
+            target=original.target,
+            route={"points": ((25.0, 20.0),)},
+            layer_id=original.layer_id,
+        ),
+    )
+    replacement = ReplaceDraftConnectionWithBranchCommand(
+        connection_id=original.connection_id,
+        equipment=equipment.to_dict(),
+        connections=tuple(item.to_dict() for item in leads),
+        expected_snapshot_id=draft.snapshot_id,
+        expected_revision=draft.revision,
+        expected_draft_snapshot=draft.to_dict(),
+        document_id="sld-document",
+    )
+    replacement_transaction = _DraftUndoRecorder()
+    replacement_result = DraftCommandHandlers(
+        lambda document_id: draft
+    ).replace_connection_with_branch(
+        replacement,
+        type("Context", (), {"network": None})(),
+        replacement_transaction,
+    )
+    assert replacement_result.success
+    assert {item.connection_id for item in draft.connections} == {
+        f"wire-{equipment_type}-from",
+        f"wire-{equipment_type}-to",
+    }
+
+    app, commit_result, document = _commit_with_sld(draft)
+
+    assert commit_result.success
+    network = app.read_network()
+    elements = {item.object_id: item for item in network.elements}
+    branch_id = f"{equipment_type}-{equipment.draft_id}"
+    assert branch_id in elements
+    assert {"bus-branch-source", "bus-branch-target"}.issubset(elements)
+    assert {item.connection_id for item in network.simple_wires} == {
+        f"wire-{equipment_type}-from",
+        f"wire-{equipment_type}-to",
+    }
+    wires = {item.connection_id: item for item in network.simple_wires}
+    def endpoint_identity(endpoint):
+        reference = endpoint.get("endpoint", endpoint)
+        return reference["object_id"]
+
+    assert {
+        endpoint_identity(wires[f"wire-{equipment_type}-from"].endpoint_a),
+        endpoint_identity(wires[f"wire-{equipment_type}-from"].endpoint_b),
+    } == {"bus-branch-source", branch_id}
+    assert {
+        endpoint_identity(wires[f"wire-{equipment_type}-to"].endpoint_a),
+        endpoint_identity(wires[f"wire-{equipment_type}-to"].endpoint_b),
+    } == {"bus-branch-target", branch_id}
+    assert document.model.get_node_optional(f"sld-branch-{branch_id}") is not None
+    created_branch = next(
+        item for item in commit_result.metadata["created_elements"]
+        if item["core_id"] == branch_id
+    )
+    assert created_branch["sld_node_id"] == f"sld-branch-{branch_id}"
+    assert document.model.get_connection_optional(
+        f"sld-wire-wire-{equipment_type}-from"
+    ) is not None
+    assert document.model.get_connection_optional(
+        f"sld-wire-wire-{equipment_type}-to"
+    ) is not None
+    for connection_id, expected_point in (
+        (f"sld-wire-wire-{equipment_type}-from", [15.0, 20.0]),
+        (f"sld-wire-wire-{equipment_type}-to", [25.0, 20.0]),
+    ):
+        committed_route = document.model.get_connection_optional(connection_id).route.to_dict()
+        assert committed_route == {
+            "routing_mode": "orthogonal",
+            "ownership": "auto",
+            "points": [expected_point],
+        }
+    assert document.model.get_connection_optional(
+        "sld-wire-wire-before-branch"
+    ) is None
+
+    assert app.undo(scope_kind="project").success
+    undone_network = app.read_network()
+    assert {item.connection_id for item in undone_network.simple_wires} == set()
+    assert undone_network.get_by_identity(branch_id) is None
+    assert document.model.get_node_optional(f"sld-branch-{branch_id}") is None
+    assert document.model.get_connection_optional(
+        f"sld-wire-wire-{equipment_type}-from"
+    ) is None
+    assert document.model.get_connection_optional(
+        f"sld-wire-wire-{equipment_type}-to"
+    ) is None
+
+    assert app.redo(scope_kind="project").success
+    redone_network = app.read_network()
+    assert redone_network.get_by_identity(branch_id) is not None
+    assert {item.connection_id for item in redone_network.simple_wires} == {
+        f"wire-{equipment_type}-from",
+        f"wire-{equipment_type}-to",
+    }
+    assert document.model.get_node_optional(f"sld-branch-{branch_id}") is not None
+    assert document.model.get_connection(
+        f"sld-wire-wire-{equipment_type}-from"
+    ).route.to_dict() == {
+        "routing_mode": "orthogonal",
+        "ownership": "auto",
+        "points": [[15.0, 20.0]],
+    }
+    assert document.model.get_connection(
+        f"sld-wire-wire-{equipment_type}-to"
+    ).route.to_dict() == {
+        "routing_mode": "orthogonal",
+        "ownership": "auto",
+        "points": [[25.0, 20.0]],
+    }
+
+
+@pytest.mark.parametrize("branch_type", ("line", "cable"))
+def test_line_cable_series_terminals_connect_to_transformer_and_switchgear_primary_domain(
+    branch_type,
+):
+    draft = DraftNetwork(f"project-series-domain-{branch_type}", 1)
+    branch = _branch_equipment(f"{branch_type}-series", branch_type, {})
+    other_branch_type = "cable" if branch_type == "line" else "line"
+    other_branch = _branch_equipment(f"{other_branch_type}-series", other_branch_type, {})
+    transformer = _transformer("transformer-series")
+    breaker = _breaker("breaker-series")
+    for equipment in (branch, other_branch, transformer, breaker):
+        draft.add_equipment(equipment)
+
+    branch_from = DraftEndpointReference.terminal(
+        draft_id=branch.draft_id,
+        equipment_type=branch_type,
+        terminal_role="FROM",
+    )
+    transformer_from = DraftEndpointReference.terminal(
+        draft_id=transformer.draft_id,
+        equipment_type="transformer",
+        terminal_role="FROM",
+    )
+    branch_to = DraftEndpointReference.terminal(
+        draft_id=branch.draft_id,
+        equipment_type=branch_type,
+        terminal_role="TO",
+    )
+    breaker_from = DraftEndpointReference.terminal(
+        draft_id=breaker.draft_id,
+        equipment_type="breaker",
+        terminal_role="from",
+    )
+    draft.add_connection(
+        DraftConnection("wire-branch-transformer", branch_from, transformer_from)
+    )
+    draft.add_connection(
+        DraftConnection("wire-branch-breaker", branch_to, breaker_from)
+    )
+
+    # A terminal is a single-connection endpoint; a second lead must be
+    # rejected without changing the already accepted authoring graph.
+    duplicate = DraftConnection(
+        "wire-duplicate-branch-terminal",
+        branch_from,
+        DraftEndpointReference.terminal(
+            draft_id=other_branch.draft_id,
+            equipment_type=other_branch_type,
+            terminal_role="FROM",
+        ),
+    )
+    with pytest.raises(ValueError, match="already participates"):
+        draft.add_connection(duplicate)
+
+    assert {item.connection_id for item in draft.connections} == {
+        "wire-branch-transformer",
+        "wire-branch-breaker",
+    }
+
+
+@pytest.mark.parametrize(
+    ("first_type", "second_type"),
+    (
+        ("generator", "line"),
+        ("grid", "transformer"),
+        ("motor", "breaker"),
+        ("load", "cable"),
+        ("shunt", "capacitor"),
+        ("reactor", "solar"),
+        ("battery", "synchronous_machine"),
+    ),
+)
+def test_single_terminal_power_equipment_connects_directly_on_primary_domain(
+    first_type, second_type
+):
+    from core.model import EndpointReference, EquipmentType
+    from core.network.electrical_boundary import EndpointCompatibility
+
+    first = EndpointReference.terminal(
+        equipment_type=EquipmentType(first_type),
+        equipment_id=f"{first_type.upper()}-PRIMARY-DOMAIN-A",
+        terminal_role="terminal",
+    )
+    second_role = "FROM" if second_type in {"line", "cable", "transformer"} else (
+        "from" if second_type in {"breaker", "switch", "disconnector", "fuse"} else "terminal"
+    )
+    second = EndpointReference.terminal(
+        equipment_type=EquipmentType(second_type),
+        equipment_id=f"{second_type.upper()}-PRIMARY-DOMAIN-B",
+        terminal_role=second_role,
+    )
+
+    EndpointCompatibility.validate_pair(first, second)
+
+
+
+@pytest.mark.parametrize(
+    ("equipment_type", "terminal_role"),
+    (
+        ("rtd", "A"),
+        ("rtd", "B"),
+        ("thermocouple", "POSITIVE"),
+        ("thermocouple", "NEGATIVE"),
+    ),
+)
+@pytest.mark.parametrize("topology_kind", ("bus", "junction", "signal_terminal"))
+def test_instrumentation_signal_terminals_are_not_ordinary_power_simple_wire_endpoints(
+    equipment_type, terminal_role, topology_kind
+):
+    from core.model import EndpointReference, EquipmentType
+    from core.network import TopologyEndpointReference
+    from core.network.electrical_boundary import (
+        EndpointCompatibility,
+        EndpointCompatibilityError,
+    )
+
+    signal = EndpointReference.terminal(
+        equipment_type=EquipmentType(equipment_type),
+        equipment_id=f"{equipment_type.upper()}-SIGNAL-ENDPOINT",
+        terminal_role=terminal_role,
+    )
+    if topology_kind == "bus":
+        other = TopologyEndpointReference.from_bus(
+            EndpointReference.bus(
+                bus_id="BUS-SIGNAL-ISOLATION",
+                attachment_id="attachment-0",
+            )
+        )
+    elif topology_kind == "junction":
+        other = TopologyEndpointReference.from_junction("JUNCTION-SIGNAL-ISOLATION")
+    else:
+        other_role = "B" if equipment_type == "rtd" and terminal_role == "A" else (
+            "A" if equipment_type == "rtd" else (
+                "NEGATIVE" if terminal_role == "POSITIVE" else "POSITIVE"
+            )
+        )
+        other_type = equipment_type
+        other = TopologyEndpointReference.from_terminal(
+            EndpointReference.terminal(
+                equipment_type=EquipmentType(other_type),
+                equipment_id=f"{equipment_type.upper()}-OTHER-SIGNAL-ENDPOINT",
+                terminal_role=other_role,
+            )
+        )
+
+    with pytest.raises(EndpointCompatibilityError, match="dedicated Signal/Measurement"):
+        EndpointCompatibility.validate_topology_pair(
+            TopologyEndpointReference.from_terminal(signal),
+            other,
+        )
+
+
+
+@pytest.mark.parametrize(
+    ("secondary_type", "secondary_role", "power_type"),
+    (
+        ("ct", "S1", "generator"),
+        ("pt", "secondary_a", "load"),
+        ("cvt", "X1", "motor"),
+    ),
+)
+
+def test_measurement_secondary_stays_incompatible_with_single_terminal_power_equipment(
+    secondary_type, secondary_role, power_type
+):
+    from core.model import EndpointReference, EquipmentType
+    from core.network.electrical_boundary import (
+        EndpointCompatibility,
+        EndpointCompatibilityError,
+    )
+
+    secondary = EndpointReference.terminal(
+        equipment_type=EquipmentType(secondary_type),
+        equipment_id=f"{secondary_type.upper()}-SECONDARY-PAIR",
+        terminal_role=secondary_role,
+    )
+    power_terminal = EndpointReference.terminal(
+        equipment_type=EquipmentType(power_type),
+        equipment_id=f"{power_type.upper()}-PRIMARY-PAIR",
+        terminal_role="terminal",
+    )
+
+    with pytest.raises(EndpointCompatibilityError, match="Measurement-secondary"):
+        EndpointCompatibility.validate_pair(secondary, power_terminal)
+
+
+def test_distinct_line_and_cable_branch_terminals_share_primary_topology_domain():
+    from core.model import EndpointReference, EquipmentType
+    from core.network.electrical_boundary import EndpointCompatibility
+
+    line_to = EndpointReference.terminal(
+        equipment_type=EquipmentType("line"),
+        equipment_id="LINE-BRANCH-TOPOLOGY-A",
+        terminal_role="TO",
+    )
+    cable_from = EndpointReference.terminal(
+        equipment_type=EquipmentType("cable"),
+        equipment_id="CABLE-BRANCH-TOPOLOGY-B",
+        terminal_role="FROM",
+    )
+
+    # Two distinct branch assets may be joined in series by a Simple Wire.
+    EndpointCompatibility.validate_pair(line_to, cable_from)
+
+
+def test_one_branch_cannot_be_short_circuited_between_its_own_terminals():
+    from core.model import EndpointReference, EquipmentType
+    from core.network.electrical_boundary import (
+        EndpointCompatibility,
+        EndpointCompatibilityError,
+    )
+
+    branch_from = EndpointReference.terminal(
+        equipment_type=EquipmentType("line"),
+        equipment_id="LINE-SAME-BRANCH-TOPOLOGY",
+        terminal_role="FROM",
+    )
+    branch_to = EndpointReference.terminal(
+        equipment_type=EquipmentType("line"),
+        equipment_id="LINE-SAME-BRANCH-TOPOLOGY",
+        terminal_role="TO",
+    )
+
+    with pytest.raises(EndpointCompatibilityError, match="same equipment"):
+        EndpointCompatibility.validate_pair(branch_from, branch_to)

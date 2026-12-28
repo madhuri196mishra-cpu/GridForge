@@ -26,7 +26,10 @@ from core.analysis.short_circuit_configuration import ShortCircuitStudyConfigura
 from core.analysis.short_circuit_preparation import ShortCircuitPreparation
 from core.solver.short_circuit.result import ContributionStatus, ShortCircuitResult, ShortCircuitStatus
 from core.application.services.ct_measurement_association_service import CTMeasurementAssociationService
-from core.measurement.protection_scenario_measurement import ProtectionScenarioMeasurementAdapter
+from core.measurement.protection_scenario_measurement import (
+    ProtectionScenarioMeasurementAdapter,
+    ProtectionScenarioMeasurementSample,
+)
 
 from core.application.protection_execution import ProtectionExecutionResult
 from core.application.revision import ProjectRevision
@@ -72,7 +75,14 @@ def _freeze_mapping(value: Any, field_name: str) -> Any:
 
 @dataclass(frozen=True, slots=True)
 class ProtectionCoordinationTimingEnvelopeConfiguration:
-    """Manufacturer/test timing bounds tied to one function and exact scenario current."""
+    """Manufacturer/test timing bounds at one function exact scenario current.
+
+    current_a must use the configured function pickup basis and exactly match
+    its resolved scenario current: CT-secondary amperes for ANSI 51, and primary
+    amperes for ANSI 51N after explicit NEUTRAL_CT/CBCT conversion. This
+    Application adapter preserves the supplied evidence current; Core performs
+    no implicit CT scaling, tolerance matching, or interpolation.
+    """
 
     function_id: str
     current_a: float
@@ -245,6 +255,7 @@ class ProtectionFaultScenarioResult:
     coordination_diagnostics: tuple[str, ...] = ()
     transient_coordination_report: TransientCoordinationReport | None = None
     transient_coordination_diagnostics: tuple[str, ...] = ()
+    measurement_samples: tuple[ProtectionScenarioMeasurementSample, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.scenario_id, str) or not self.scenario_id.strip():
@@ -266,6 +277,15 @@ class ProtectionFaultScenarioResult:
             raise TypeError("transient_coordination_report must be TransientCoordinationReport or None.")
         transient_diagnostics = tuple(str(item) for item in self.transient_coordination_diagnostics)
         object.__setattr__(self, "transient_coordination_diagnostics", transient_diagnostics)
+        samples = tuple(self.measurement_samples)
+        if any(not isinstance(item, ProtectionScenarioMeasurementSample) for item in samples):
+            raise TypeError("measurement_samples must contain ProtectionScenarioMeasurementSample values.")
+        if any(item.scenario_id != self.scenario_id for item in samples):
+            raise ValueError("Measurement samples must belong to the same Protection Study scenario.")
+        binding_ids = tuple(item.binding_id for item in samples)
+        if len(binding_ids) != len(set(binding_ids)):
+            raise ValueError("A Protection Study scenario cannot retain duplicate measurement binding samples.")
+        object.__setattr__(self, "measurement_samples", samples)
         if self.short_circuit_result.fault_type is not self.configuration.fault_type:
             raise ValueError("Short-circuit result fault type does not match its scenario configuration.")
         if str(self.short_circuit_result.fault_bus_id) != self.configuration.fault_bus_id:
@@ -458,6 +478,11 @@ class ProtectionStudyResult:
     execution: ProtectionExecutionResult
     fault_scenarios: tuple[ProtectionFaultScenarioResult, ...] = ()
     measurement_snapshot_evaluated: bool = True
+    dependency_fingerprints: Mapping[str, str] = field(default_factory=dict)
+    dependency_snapshot_status: str = "unavailable"
+    evaluation_scope: str = "NON_OPERATING_STUDY"
+    dependency_diagnostics: tuple[str, ...] = ()
+    evaluation_status: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.study_id, UUID):
@@ -476,6 +501,24 @@ class ProtectionStudyResult:
             raise ValueError("evaluation_time must be finite and non-negative.")
         if not isinstance(self.measurement_snapshot_evaluated, bool):
             raise TypeError("measurement_snapshot_evaluated must be a boolean.")
+        if not isinstance(self.dependency_fingerprints, Mapping):
+            raise TypeError("dependency_fingerprints must be a mapping.")
+        fingerprints = dict(self.dependency_fingerprints)
+        if any(
+            not isinstance(key, str) or not key.strip()
+            or not isinstance(value, str) or not value.strip()
+            for key, value in fingerprints.items()
+        ):
+            raise ValueError("dependency_fingerprints must map non-empty element IDs to fingerprints.")
+        object.__setattr__(self, "dependency_fingerprints", MappingProxyType(fingerprints))
+        if self.dependency_snapshot_status not in {"complete", "incomplete", "unavailable"}:
+            raise ValueError("dependency_snapshot_status must be complete, incomplete or unavailable.")
+        dependency_diagnostics = tuple(str(item).strip() for item in self.dependency_diagnostics)
+        if any(not item for item in dependency_diagnostics):
+            raise ValueError("dependency_diagnostics entries must be non-empty strings.")
+        object.__setattr__(self, "dependency_diagnostics", dependency_diagnostics)
+        if self.evaluation_scope != "NON_OPERATING_STUDY":
+            raise ValueError("Protection Study dependency evidence must remain explicitly non-operating.")
         scenarios = tuple(self.fault_scenarios)
         if any(not isinstance(item, ProtectionFaultScenarioResult) for item in scenarios):
             raise TypeError("fault_scenarios must contain ProtectionFaultScenarioResult values.")
@@ -500,6 +543,9 @@ class ProtectionStudyResult:
                         f"Fault scenario {scenario.scenario_id!r} result has mismatched {key} provenance."
                     )
         object.__setattr__(self, "fault_scenarios", scenarios)
+        # Persist the computed engineering status because generic archive
+        # decoding retains dataclass fields, not computed properties.
+        object.__setattr__(self, "evaluation_status", self.status)
 
     @property
     def decisions(self) -> tuple[ProtectionDecision, ...]:
@@ -512,17 +558,35 @@ class ProtectionStudyResult:
 
     @property
     def diagnostics(self) -> tuple[str, ...]:
+        element_diagnostics = tuple(
+            f"element={outcome.element_id!r}: {message}"
+            for outcome in self.execution.element_cycle_outcomes
+            for message in outcome.diagnostics
+        )
         scenario_diagnostics = tuple(
             f"scenario={scenario.scenario_id!r}: {message}"
             for scenario in self.fault_scenarios
             for message in (*scenario.diagnostics, *scenario.execution.diagnostics)
         )
-        return self.execution.diagnostics + scenario_diagnostics
+        return (
+            self.execution.diagnostics
+            + element_diagnostics
+            + scenario_diagnostics
+            + tuple(f"dependency: {item}" for item in self.dependency_diagnostics)
+        )
 
     @property
     def status(self) -> str:
         if self.measurement_snapshot_evaluated and self.execution.diagnostics:
             return "blocked"
+        if (
+            self.dependency_snapshot_status != "complete"
+            or any(
+                outcome.failure_category != "none"
+                for outcome in self.execution.element_cycle_outcomes
+            )
+        ):
+            return "partial"
         if any(
             not item.success
             or item.status is not ShortCircuitStatus.COMPLETE
@@ -544,17 +608,50 @@ class ProtectionStudyResult:
         return "evaluated" if self.measurement_snapshot_evaluated else "not_evaluated"
 
 
+def _build_transient_relay_current_trace(
+    trace_configuration: ProtectionTransientCurrentTraceConfiguration,
+    *,
+    function_code: str,
+    bound_sample: ProtectionScenarioMeasurementSample,
+) -> RelayCurrentTrace:
+    """Build a trace without re-scaling values already in relay pickup basis."""
+    code = str(function_code).strip().upper()
+    if code not in {"51", "51N"}:
+        raise ValueError("Transient coordination supports only ANSI 51/51N functions.")
+    if code == "51N":
+        if bound_sample.provenance.get("residual_source_mode") not in {"NEUTRAL_CT", "CBCT"}:
+            raise ValueError("ANSI 51N transient trace requires explicit NEUTRAL_CT or CBCT source.")
+        ratio = bound_sample.provenance.get("instrument_ratio")
+        if (
+            isinstance(ratio, bool)
+            or not isinstance(ratio, (int, float))
+            or not isfinite(float(ratio))
+            or float(ratio) <= 0.0
+        ):
+            raise ValueError("ANSI 51N transient trace requires an authoritative positive CT ratio.")
+    # Trace configuration values are already in the relay function's pickup
+    # basis. CT conversion belongs upstream; applying the ratio here would
+    # double-scale 51N primary-amperes evidence.
+    return RelayCurrentTrace(
+        function_id=trace_configuration.function_id,
+        samples=tuple(
+            CoreRelayCurrentSample(sample.time_s, sample.current_a)
+            for sample in trace_configuration.samples
+        ),
+    )
+
+
 class ProtectionStudyHandler:
     """Run a non-operating protection evaluation through the existing StudyService."""
 
     def __init__(self, application: Any) -> None:
         if (
             application is None
-            or not callable(getattr(application, "evaluate_protection_cycle", None))
+            or not callable(getattr(application, "evaluate_protection_study_snapshot", None))
             or not callable(getattr(application, "_evaluate_protection_scenario", None))
         ):
             raise TypeError(
-                "application must expose the live and detached-scenario protection evaluation boundaries."
+                "application must expose non-operating measurement-snapshot and detached-scenario Protection Study boundaries."
             )
         self._application = application
 
@@ -595,6 +692,21 @@ class ProtectionStudyHandler:
         active_fingerprint = canonical_configuration_value(active_configuration.to_dict())
         if active_fingerprint != configuration.configuration_fingerprint:
             raise RuntimeError("Protection configuration changed after the Protection Study Case was defined; recreate the Study Case.")
+
+        dependency_registry = application.read_protection_dependency_registry()
+        dependency_fingerprints = {
+            element_id: descriptor.fingerprint
+            for element_id, descriptor in dependency_registry.descriptors.items()
+        }
+        dependency_snapshot_status = "complete" if dependency_registry.complete else "incomplete"
+        dependency_diagnostics = tuple(
+            [f"registry: {item}" for item in dependency_registry.diagnostics]
+            + [
+                f"element={element_id!r}: {message}"
+                for element_id, descriptor in sorted(dependency_registry.descriptors.items())
+                for message in descriptor.diagnostics
+            ]
+        )
 
         fault_scenario_results: list[ProtectionFaultScenarioResult] = []
         detached_network = execution_context.project_snapshot.network
@@ -889,18 +1001,13 @@ class ProtectionStudyHandler:
                             curve=str(settings["curve"]),
                             time_dial=float(settings["TMS"]),
                         )
-                        scale = 1.0
-                        if element.function_code == "51N":
-                            if bound.provenance.get("residual_source_mode") not in {"NEUTRAL_CT", "CBCT"}:
-                                raise ValueError("ANSI 51N transient trace requires explicit NEUTRAL_CT or CBCT source.")
-                            ratio = bound.provenance.get("instrument_ratio")
-                            if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not isfinite(float(ratio)) or float(ratio) <= 0.0:
-                                raise ValueError("ANSI 51N transient trace requires an authoritative positive CT ratio.")
-                            scale = float(ratio)
-                        transient_traces.append(RelayCurrentTrace(
-                            function_id=trace_config.function_id,
-                            samples=tuple(CoreRelayCurrentSample(x.time_s, x.current_a * scale) for x in trace_config.samples),
-                        ))
+                        transient_traces.append(
+                            _build_transient_relay_current_trace(
+                                trace_config,
+                                function_code=element.function_code,
+                                bound_sample=bound,
+                            )
+                        )
                     transient_pairs = tuple(ProtectionCoordinationPair(
                         downstream_function_id=x.downstream_element_id,
                         upstream_function_id=x.upstream_element_id,
@@ -932,6 +1039,7 @@ class ProtectionStudyHandler:
                 coordination_diagnostics=tuple(coordination_diagnostics),
                 transient_coordination_report=transient_report,
                 transient_coordination_diagnostics=tuple(transient_diagnostics),
+                measurement_samples=tuple(scenario_samples),
             ))
             if cancellation.cancelled:
                 return None
@@ -953,9 +1061,9 @@ class ProtectionStudyHandler:
                 raise RuntimeError("Measurement channel authority is stale for the Protection Study project snapshot.")
             if cancellation.cancelled:
                 return None
-            execution = application.evaluate_protection_cycle(
+            execution = application.evaluate_protection_study_snapshot(
                 configuration.evaluation_time,
-                action_resolver=lambda _decision: None,
+                evaluation_time_domain=measurement_service.clock_domain,
                 evaluation_metadata={
                     **dict(configuration.metadata),
                     "study_id": str(request.study_id),
@@ -984,6 +1092,22 @@ class ProtectionStudyHandler:
         ):
             raise RuntimeError("Project or protection-study source revision changed during evaluation.")
 
+        current_dependency_registry = application.read_protection_dependency_registry()
+        current_dependency_fingerprints = {
+            element_id: descriptor.fingerprint
+            for element_id, descriptor in current_dependency_registry.descriptors.items()
+        }
+        if (
+            current_dependency_fingerprints != dependency_fingerprints
+            or current_dependency_registry.complete != dependency_registry.complete
+            or current_dependency_registry.project_id != dependency_registry.project_id
+            or current_dependency_registry.activation_generation != dependency_registry.activation_generation
+        ):
+            raise RuntimeError(
+                "Protection dependencies changed during Study evaluation; result cannot be "
+                "accepted as current dependency evidence."
+            )
+
         return ProtectionStudyResult(
             study_id=request.study_id,
             project_id=request.project_id,
@@ -996,6 +1120,10 @@ class ProtectionStudyHandler:
             execution=execution,
             fault_scenarios=tuple(fault_scenario_results),
             measurement_snapshot_evaluated=measurement_snapshot_evaluated,
+            dependency_fingerprints=dependency_fingerprints,
+            dependency_snapshot_status=dependency_snapshot_status,
+            evaluation_scope="NON_OPERATING_STUDY",
+            dependency_diagnostics=dependency_diagnostics,
         )
 
 

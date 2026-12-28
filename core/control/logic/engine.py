@@ -83,7 +83,9 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 import math
+from threading import Event
 from typing import Any
+from uuid import UUID, uuid4
 
 from .base import (
     LogicControlComponent,
@@ -150,6 +152,10 @@ class LogicEvaluationError(
     """Logic component evaluation failed."""
 
 
+class LogicEvaluationCancelled(LogicEngineError):
+    """Raised at a safe boundary when an in-flight evaluation is cancelled."""
+
+
 class LogicSignalError(
     LogicEngineError,
 ):
@@ -202,6 +208,8 @@ class LogicDependency:
 
     source_component: str
     target_component: str
+    source_component_instance_id: str | None = None
+    target_component_instance_id: str | None = None
 
     def __post_init__(self) -> None:
         source = str(
@@ -233,11 +241,15 @@ class LogicDependency:
             source,
         )
 
-        object.__setattr__(
-            self,
-            "target_component",
-            target,
-        )
+        object.__setattr__(self, "target_component", target)
+        for name in ("source_component_instance_id", "target_component_instance_id"):
+            value = getattr(self, name)
+            if value is not None:
+                try:
+                    value = str(UUID(str(value)))
+                except (TypeError, ValueError, AttributeError) as exc:
+                    raise LogicDependencyError(f"{name} must be a valid UUID.") from exc
+                object.__setattr__(self, name, value)
 
 
 @dataclass(frozen=True)
@@ -263,6 +275,8 @@ class LogicConnection:
     source_output: str
     target_component: str
     target_input: str
+    source_component_instance_id: str | None = None
+    target_component_instance_id: str | None = None
 
     def __post_init__(self) -> None:
         values = {
@@ -295,11 +309,15 @@ class LogicConnection:
             )
 
         for key, value in normalized.items():
-            object.__setattr__(
-                self,
-                key,
-                value,
-            )
+            object.__setattr__(self, key, value)
+        for name in ("source_component_instance_id", "target_component_instance_id"):
+            value = getattr(self, name)
+            if value is not None:
+                try:
+                    value = str(UUID(str(value)))
+                except (TypeError, ValueError, AttributeError) as exc:
+                    raise LogicConnectionError(f"{name} must be a valid UUID.") from exc
+                object.__setattr__(self, name, value)
 
 
 @dataclass(frozen=True)
@@ -308,6 +326,7 @@ class LogicComponentRecord:
 
     component: LogicControlComponent
     order: int
+    component_instance_id: str
 
     def __post_init__(self) -> None:
         if not isinstance(
@@ -322,6 +341,11 @@ class LogicComponentRecord:
             raise LogicEngineConfigurationError(
                 "component order cannot be negative."
             )
+        try:
+            instance_id = str(UUID(str(self.component_instance_id)))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise LogicEngineConfigurationError("component_instance_id must be a valid UUID.") from exc
+        object.__setattr__(self, "component_instance_id", instance_id)
 
     @property
     def component_id(self) -> str:
@@ -662,6 +686,7 @@ class LogicEngine:
             str,
             Any,
         ] | None = None,
+        component_instance_id: str | UUID | None = None,
     ) -> None:
         """Register one Logic Control component."""
 
@@ -729,11 +754,13 @@ class LogicEngine:
                 f"'{component_id}'."
             ) from exc
 
+        instance_id = str(UUID(str(component_instance_id))) if component_instance_id is not None else str(uuid4())
         self._records[
             component_id
         ] = LogicComponentRecord(
             component=component,
             order=order,
+            component_instance_id=instance_id,
         )
 
         self._states[
@@ -847,6 +874,14 @@ class LogicEngine:
             in self._records
         )
 
+    def component_instance_id(self, component_id: str) -> str:
+        """Return the immutable incarnation identity of the active component."""
+        component_id = str(component_id).strip()
+        try:
+            return self._records[component_id].component_instance_id
+        except KeyError as exc:
+            raise UnknownLogicComponentError(f"Unknown logic component '{component_id}'.") from exc
+
     def get(
         self,
         component_id: str,
@@ -926,6 +961,8 @@ class LogicEngine:
         source_output: str,
         target_component: str,
         target_input: str,
+        source_component_instance_id: str | None = None,
+        target_component_instance_id: str | None = None,
     ) -> LogicConnection:
         """
         Create an explicit source-output -> target-input connection.
@@ -940,6 +977,8 @@ class LogicEngine:
             source_output=source_output,
             target_component=target_component,
             target_input=target_input,
+            source_component_instance_id=self.component_instance_id(source_component) if source_component_instance_id is None else source_component_instance_id,
+            target_component_instance_id=self.component_instance_id(target_component) if target_component_instance_id is None else target_component_instance_id,
         )
 
         self._validate_connection_endpoints(
@@ -964,12 +1003,10 @@ class LogicEngine:
                 )
 
         dependency = LogicDependency(
-            source_component=(
-                connection.source_component
-            ),
-            target_component=(
-                connection.target_component
-            ),
+            source_component=connection.source_component,
+            target_component=connection.target_component,
+            source_component_instance_id=connection.source_component_instance_id,
+            target_component_instance_id=connection.target_component_instance_id,
         )
 
         self._connections.append(
@@ -1007,6 +1044,8 @@ class LogicEngine:
         source_output: str,
         target_component: str,
         target_input: str,
+        source_component_instance_id: str | None = None,
+        target_component_instance_id: str | None = None,
     ) -> bool:
         """
         Remove one logical connection.
@@ -1021,7 +1060,16 @@ class LogicEngine:
             source_output=source_output,
             target_component=target_component,
             target_input=target_input,
+            source_component_instance_id=source_component_instance_id,
+            target_component_instance_id=target_component_instance_id,
         )
+
+        existing = next((item for item in self._connections if item.source_component == connection.source_component and item.source_output == connection.source_output and item.target_component == connection.target_component and item.target_input == connection.target_input), None)
+        if existing is None:
+            return False
+        if (connection.source_component_instance_id is not None and connection.source_component_instance_id != existing.source_component_instance_id) or (connection.target_component_instance_id is not None and connection.target_component_instance_id != existing.target_component_instance_id):
+            raise LogicConnectionError("Stale Control connection: component incarnation identity has changed.")
+        connection = existing
 
         if connection not in self._connections:
             return False
@@ -1082,6 +1130,8 @@ class LogicEngine:
         self,
         source_component: str,
         target_component: str,
+        source_component_instance_id: str | None = None,
+        target_component_instance_id: str | None = None,
     ) -> LogicDependency:
         """
         Add an explicit execution-order dependency.
@@ -1092,15 +1142,17 @@ class LogicEngine:
         dependency = LogicDependency(
             source_component=source_component,
             target_component=target_component,
+            source_component_instance_id=self.component_instance_id(source_component) if source_component_instance_id is None else source_component_instance_id,
+            target_component_instance_id=self.component_instance_id(target_component) if target_component_instance_id is None else target_component_instance_id,
         )
 
         self._validate_component_exists(
             dependency.source_component
         )
 
-        self._validate_component_exists(
-            dependency.target_component
-        )
+        self._validate_component_exists(dependency.target_component)
+        if dependency.source_component_instance_id != self.component_instance_id(dependency.source_component) or dependency.target_component_instance_id != self.component_instance_id(dependency.target_component):
+            raise LogicDependencyError("Stale Control dependency: component incarnation identity has changed.")
 
         if dependency not in (
             self._explicit_dependencies
@@ -1126,6 +1178,8 @@ class LogicEngine:
         self,
         source_component: str,
         target_component: str,
+        source_component_instance_id: str | None = None,
+        target_component_instance_id: str | None = None,
     ) -> bool:
         """
         Remove an explicit dependency.
@@ -1134,19 +1188,12 @@ class LogicEngine:
         method. They are owned by their LogicConnection.
         """
 
-        dependency = LogicDependency(
-            source_component=source_component,
-            target_component=target_component,
-        )
-
-        if dependency not in (
-            self._explicit_dependencies
-        ):
+        existing = next((item for item in self._explicit_dependencies if item.source_component == source_component and item.target_component == target_component), None)
+        if existing is None:
             return False
-
-        self._explicit_dependencies.remove(
-            dependency
-        )
+        if any((expected is not None and expected != actual) for expected, actual in ((source_component_instance_id, existing.source_component_instance_id), (target_component_instance_id, existing.target_component_instance_id))):
+            raise LogicDependencyError("Stale Control dependency: component incarnation identity has changed.")
+        self._explicit_dependencies.remove(existing)
 
         return True
 
@@ -1266,34 +1313,34 @@ class LogicEngine:
     def reset(
         self,
     ) -> None:
-        """Reset every registered component to its initial logic state."""
+        """Atomically restore initial component state and restart the logic clock.
 
+        Prepare and validate every component's initial state before replacing
+        any live state. A failed component reset therefore leaves the current
+        state, signals, and evaluation-time boundary unchanged.
+        """
+
+        candidate_states: dict[str, dict[str, Any]] = {}
         for record in self.records():
             component = record.component
             component_id = record.component_id
 
             try:
                 state = component.reset()
-                normalized = (
-                    component.validate_state(
-                        state
-                    )
-                )
+                normalized = component.validate_state(state)
             except Exception as exc:
                 raise LogicStateUpdateError(
-                    f"Failed to reset "
-                    f"'{component_id}'."
+                    f"Failed to reset '{component_id}'."
                 ) from exc
 
-            self._states[
-                component_id
-            ] = dict(
-                normalized
-            )
+            candidate_states[component_id] = dict(normalized)
 
-            self._signals[
-                component_id
-            ] = {}
+        self._states = candidate_states
+        self._signals = {component_id: {} for component_id in candidate_states}
+        # Reset is a new simulation epoch. The next evaluation may begin at
+        # time zero (or any other finite time) rather than inheriting the
+        # previous run's monotonic-time constraint.
+        self._last_evaluation_time = None
 
     # ========================================================================
     # EVALUATION
@@ -1306,6 +1353,7 @@ class LogicEngine:
             str,
             Mapping[str, Any],
         ] | None = None,
+        cancellation_event: Event | None = None,
     ) -> LogicEngineResult:
         """
         Evaluate the complete Logic network.
@@ -1314,9 +1362,12 @@ class LogicEngine:
         time = _finite_float(time, "time")
         if self._last_evaluation_time is not None and time < self._last_evaluation_time: raise LogicEvaluationError(f"Logic evaluation time cannot move backwards from {self._last_evaluation_time} to {time}.")
         external = self._normalize_external_inputs(external_inputs)
+        self._raise_if_cancelled(cancellation_event)
         self._validate_all_graph_contracts()
         previous_states, previous_signals, previous_time = self.states(), self._signal_snapshot(), self._last_evaluation_time
-        try: result = self._evaluate_pass(time=time, external_inputs=external, iteration=1) if self._mode is LogicEvaluationMode.SINGLE_PASS else self._evaluate_propagated(time=time, external_inputs=external)
+        try:
+            result = self._evaluate_pass(time=time, external_inputs=external, iteration=1, cancellation_event=cancellation_event) if self._mode is LogicEvaluationMode.SINGLE_PASS else self._evaluate_propagated(time=time, external_inputs=external, cancellation_event=cancellation_event)
+            self._raise_if_cancelled(cancellation_event)
         except Exception:
             self._states = {k: dict(v) for k,v in previous_states.items()}; self._signals = {k: dict(v) for k,v in previous_signals.items()}; self._last_evaluation_time = previous_time
             raise
@@ -1330,18 +1381,27 @@ class LogicEngine:
             str,
             Mapping[str, Any],
         ] | None = None,
+        cancellation_event: Event | None = None,
     ) -> LogicEngineResult:
         """Force exactly one deterministic evaluation pass."""
 
         time = _finite_float(time, "time")
         if self._last_evaluation_time is not None and time < self._last_evaluation_time: raise LogicEvaluationError(f"Logic evaluation time cannot move backwards from {self._last_evaluation_time} to {time}.")
-        external = self._normalize_external_inputs(external_inputs); self._validate_all_graph_contracts()
+        external = self._normalize_external_inputs(external_inputs); self._raise_if_cancelled(cancellation_event); self._validate_all_graph_contracts()
         previous_states, previous_signals, previous_time = self.states(), self._signal_snapshot(), self._last_evaluation_time
-        try: result = self._evaluate_pass(time=time, external_inputs=external, iteration=1)
+        try:
+            result = self._evaluate_pass(time=time, external_inputs=external, iteration=1, cancellation_event=cancellation_event)
+            self._raise_if_cancelled(cancellation_event)
         except Exception:
             self._states = {k: dict(v) for k,v in previous_states.items()}; self._signals = {k: dict(v) for k,v in previous_signals.items()}; self._last_evaluation_time = previous_time; raise
         self._last_evaluation_time = time
         return result
+
+    @staticmethod
+    def _raise_if_cancelled(cancellation_event: Event | None) -> None:
+        """Abort only between component evaluations so outer rollback stays atomic."""
+        if cancellation_event is not None and cancellation_event.is_set():
+            raise LogicEvaluationCancelled("Logic evaluation cancelled at a component boundary.")
 
     # ========================================================================
     # SINGLE PASS
@@ -1356,6 +1416,7 @@ class LogicEngine:
             Mapping[str, Any],
         ],
         iteration: int,
+        cancellation_event: Event | None = None,
     ) -> LogicEngineResult:
         previous_states = self.states()
         previous_signals = self._signal_snapshot()
@@ -1370,6 +1431,7 @@ class LogicEngine:
         ] = []
 
         for component in self._evaluation_order():
+            self._raise_if_cancelled(cancellation_event)
             component_id = str(
                 component.component_id
             )
@@ -1457,6 +1519,7 @@ class LogicEngine:
             str,
             Mapping[str, Any],
         ],
+        cancellation_event: Event | None = None,
     ) -> LogicEngineResult:
         last_result: LogicEngineResult | None = None
 
@@ -1464,10 +1527,12 @@ class LogicEngine:
             1,
             self._max_iterations + 1,
         ):
+            self._raise_if_cancelled(cancellation_event)
             result = self._evaluate_pass(
                 time=time,
                 external_inputs=external_inputs,
                 iteration=iteration,
+                cancellation_event=cancellation_event,
             )
 
             last_result = result
@@ -1840,13 +1905,12 @@ class LogicEngine:
         self,
         connection: LogicConnection,
     ) -> None:
-        source = self.get(
-            connection.source_component
-        )
-
-        target = self.get(
-            connection.target_component
-        )
+        source = self.get(connection.source_component)
+        target = self.get(connection.target_component)
+        if connection.source_component_instance_id != self.component_instance_id(connection.source_component):
+            raise LogicConnectionError("Stale Control connection source component incarnation.")
+        if connection.target_component_instance_id != self.component_instance_id(connection.target_component):
+            raise LogicConnectionError("Stale Control connection target component incarnation.")
 
         if (
             connection.source_output
@@ -1935,12 +1999,10 @@ class LogicEngine:
 
         for connection in self._connections:
             dependency = LogicDependency(
-                source_component=(
-                    connection.source_component
-                ),
-                target_component=(
-                    connection.target_component
-                ),
+                source_component=connection.source_component,
+                target_component=connection.target_component,
+                source_component_instance_id=connection.source_component_instance_id,
+                target_component_instance_id=connection.target_component_instance_id,
             )
 
             if dependency in seen:

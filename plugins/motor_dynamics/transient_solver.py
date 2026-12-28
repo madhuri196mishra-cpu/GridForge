@@ -139,6 +139,8 @@ class MotorSimulationResult:
         *,
         study_id: str | None = None,
         study_order: int | None = None,
+        project_id: str | None = None,
+        activation_generation: int | None = None,
     ) -> bool:
         """Publish a computed snapshot; caller owns StudyCompleted event timing.
 
@@ -169,6 +171,8 @@ class MotorSimulationResult:
             study_id=study_id,
             study_order=study_order,
             diagnostics=self.diagnostics,
+            project_id=project_id,
+            activation_generation=activation_generation,
         )
 
     def channels(self, parameters: MotorParameters, electrical_rad_s: float,

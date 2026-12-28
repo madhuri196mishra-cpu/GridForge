@@ -778,6 +778,8 @@ class SnapSystem:
             if not self._is_attached_to_active_scene(item):
                 self.unregister_item(item)
                 continue
+            if not self._is_effectively_visible(item):
+                continue
             for candidate in self._get_item_snap_points(item):
                 position, object_id, _terminal_id, _terminal_role, candidate_bus_id, candidate_attachment_id, *_ = self._normalize_candidate(candidate, item)
                 if str(object_id) != bus_id or str(candidate_bus_id) != bus_id:
@@ -788,6 +790,11 @@ class SnapSystem:
                 if distance <= tolerance:
                     matches.append((distance, item, position, str(candidate_attachment_id)))
         if not matches:
+            return None
+        # An explicitly hit attachment must resolve to one visible canonical
+        # candidate. Registration order is not a valid tie-breaker when stale
+        # or duplicate Bus presentations expose the same attachment identity.
+        if attachment_id is not None and len(matches) != 1:
             return None
         matches.sort(key=lambda item: item[0])
         if attachment_id is None and len(matches) > 1 and abs(matches[0][0] - matches[1][0]) <= 1e-6:
@@ -1434,7 +1441,8 @@ class SnapSystem:
             elif abs(distance - best[0]) <= 1e-9:
                 previous = best[2]
                 same_endpoint = (
-                    str(previous.object_id) == str(result.object_id)
+                    previous.source is result.source
+                    and str(previous.object_id) == str(result.object_id)
                     and str(previous.terminal_id) == str(result.terminal_id)
                     and str(previous.terminal_name) == str(result.terminal_name)
                     and str(previous.bus_id) == str(result.bus_id)
@@ -1571,6 +1579,25 @@ class SnapSystem:
             ):
                 raise ValueError(
                     "Optional presentation terminal_id must be a non-empty string when supplied."
+                )
+            equipment = getattr(item, "equipment", None)
+            terminals = tuple(getattr(equipment, "terminals", ()) or ())
+            terminal_matches = [
+                terminal
+                for terminal in terminals
+                if str(getattr(terminal, "equipment_id", "")) == str(object_id)
+                and getattr(terminal, "terminal_name", None) == terminal_name
+                and (
+                    terminal_id is None
+                    or getattr(terminal, "terminal_id", None) == terminal_id
+                )
+            ]
+            if len(terminal_matches) != 1:
+                raise ValueError(
+                    "Equipment snap candidate must resolve to exactly one terminal "
+                    "owned by its EquipmentItem: "
+                    f"equipment_id={object_id!r}, terminal_name={terminal_name!r}, "
+                    f"terminal_id={terminal_id!r}, matches={len(terminal_matches)}."
                 )
         elif bool(getattr(item, "is_draft_presentation", False)):
             source_draft_id = getattr(item, "object_id", None)

@@ -127,9 +127,15 @@ def _resolve_equipment_by_id(
 
     try:
         equipment = network.get_by_identity(object_id)
-        if str(getattr(equipment, "element_type", "")).strip().lower() != value.strip().lower():
+        actual = str(getattr(equipment, "element_type", "")).strip().lower()
+        # Branch inherits ElectricalObject.TYPE; resolve its concrete Core
+        # class exactly as EndpointCompatibility does, without a second
+        # equipment-type registry or a relaxed identity match.
+        if actual == "electrical_object":
+            actual = type(equipment).__name__.strip().lower()
+        if actual != value.strip().lower():
             raise KeyError(
-                f"Canonical identity '{object_id}' belongs to '{getattr(equipment, 'element_type', type(equipment).__name__)}', not '{value}'."
+                f"Canonical identity '{object_id}' belongs to '{actual}', not '{value}'."
             )
         return equipment
     except KeyError as exc:

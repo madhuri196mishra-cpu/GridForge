@@ -141,6 +141,7 @@ def test_default_generator_provider_runs_through_application_orchestrator():
 
     registry = SolverProviderRegistry()
     orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator.bind_project_scope_provider(lambda: ("test-project", 1))
 
     class Application:
         solver_provider_registry = registry

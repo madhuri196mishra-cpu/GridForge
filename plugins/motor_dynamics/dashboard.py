@@ -19,7 +19,14 @@ class _StudyCompletionBridge(QObject):
 
 
 class MotorTelemetryDashboardWidget(QWidget):
-    def __init__(self, read_models: Any, event_bus: Any = None, parent: QWidget | None = None):
+    def __init__(
+        self,
+        read_models: Any,
+        event_bus: Any = None,
+        parent: QWidget | None = None,
+        *,
+        auto_subscribe: bool = True,
+    ):
         super().__init__(parent)
         self.read_models = read_models
         self.event_bus = event_bus
@@ -48,14 +55,41 @@ class MotorTelemetryDashboardWidget(QWidget):
             self.splitter.addWidget(QChartView(chart))
             self._charts[key] = (series, xaxis, yaxis)
 
+        if not isinstance(auto_subscribe, bool):
+            raise TypeError("auto_subscribe must be bool.")
         self._subscribed = False
-        self._subscribe(event_bus)
+        self._disposed = False
+        if auto_subscribe:
+            self.subscribe()
+
+    def subscribe(self) -> None:
+        """Acquire the Application subscription after the composition root owns this widget."""
+        if self._disposed:
+            raise RuntimeError("A disposed MotorTelemetryDashboardWidget cannot subscribe.")
+        if self._subscribed:
+            return
+        self._subscribe(self.event_bus)
 
     def _subscribe(self, bus: Any) -> None:
         subscribe = getattr(bus, "subscribe", None) if bus is not None else None
         if callable(subscribe):
-            subscribe(StudyCompleted, self._handle_study_completed_event)
+            unsubscribe = getattr(bus, "unsubscribe", None)
+            if not callable(unsubscribe):
+                raise TypeError("Motor telemetry event bus must provide unsubscribe().")
             self._subscribed = True
+            try:
+                subscribe(StudyCompleted, self._handle_study_completed_event)
+            except BaseException as subscribe_error:
+                try:
+                    unsubscribe(StudyCompleted, self._handle_study_completed_event)
+                except BaseException as cleanup_error:
+                    # Keep the exact bus/callback ownership for dispose() retry.
+                    raise BaseExceptionGroup(
+                        "Motor telemetry subscription failed and rollback remains pending.",
+                        [subscribe_error, cleanup_error],
+                    ) from subscribe_error
+                self._subscribed = False
+                raise
 
     def _handle_study_completed_event(self, event: StudyCompleted) -> None:
         # ApplicationEventBus publishes synchronously; emitting a Qt signal
@@ -63,6 +97,8 @@ class MotorTelemetryDashboardWidget(QWidget):
         self._bridge.completed.emit(event)
 
     def _on_study_completed(self, event: StudyCompleted) -> None:
+        if self._disposed:
+            return
         payload = event.payload
         motor_id = payload.get("motor_id")
         if not isinstance(motor_id, str) or not motor_id:
@@ -76,6 +112,20 @@ class MotorTelemetryDashboardWidget(QWidget):
 
         summary = self.read_models.get_simulation_summary(motor_id)
         if summary is None:
+            return
+        # A queued completion can outlive the project activation that produced
+        # its result. Render only when event and stored result carry identical
+        # project provenance; legacy unscoped plugin snapshots are not accepted.
+        project_id = payload.get("project_id")
+        generation = payload.get("activation_generation")
+        if (
+            not isinstance(project_id, str)
+            or not project_id
+            or isinstance(generation, bool)
+            or not isinstance(generation, int)
+            or summary.project_id != project_id
+            or summary.activation_generation != generation
+        ):
             return
 
         for key, channel in (
@@ -97,8 +147,22 @@ class MotorTelemetryDashboardWidget(QWidget):
             pad = max((hi - lo) * 0.05, 1e-3)
             yaxis.setRange(lo - pad, hi + pad)
 
-    def closeEvent(self, event: Any) -> None:
-        if self._subscribed and self.event_bus is not None:
+    def dispose(self) -> None:
+        """Release the dashboard's exact Application event subscription."""
+        if self._disposed and not self._subscribed:
+            return
+        if self._subscribed:
+            if self.event_bus is None:
+                raise RuntimeError("Motor telemetry subscription has no owning event bus.")
             self.event_bus.unsubscribe(StudyCompleted, self._handle_study_completed_event)
             self._subscribed = False
+        self._disposed = True
+
+    def closeEvent(self, event: Any) -> None:
+        try:
+            self.dispose()
+        except Exception:
+            # Keep the widget alive so the composition-root owner can retry.
+            event.ignore()
+            return
         super().closeEvent(event)

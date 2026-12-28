@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from ui.core.action_router import UIActionRouter
+from ui.styling import resolve_style_tokens
 from ui.core.qt import (
     QDialog,
     QHBoxLayout,
@@ -53,28 +55,46 @@ class CommandPaletteDialog(QDialog):
         action_router: UIActionRouter,
         *,
         parent: QWidget | None = None,
+        equipment_search: Callable[[str], Iterable[Mapping[str, object]]] | None = None,
+        on_equipment_selected: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(parent)
         if not isinstance(action_router, UIActionRouter):
             raise TypeError("action_router must be a UIActionRouter.")
+        if equipment_search is not None and not callable(equipment_search):
+            raise TypeError("equipment_search must be callable or None.")
+        if on_equipment_selected is not None and not callable(on_equipment_selected):
+            raise TypeError("on_equipment_selected must be callable or None.")
         self._router = action_router
+        self._equipment_search = equipment_search
+        self._on_equipment_selected = on_equipment_selected
         self.setObjectName("GridForgeCommandPalette")
         self.setWindowTitle("Command Palette")
-        self.setMinimumWidth(620)
+        self.setMinimumWidth(resolve_style_tokens().command_palette_min_width_px)
         self.resize(760, 500)
         self.setModal(True)
+        self.setAccessibleName("GridForge command palette")
+        self.setAccessibleDescription("Search and dispatch canonical application commands, tools and workspaces.")
+        self.setFocusPolicy(Qt.StrongFocus)
 
         title = QLabel("Search commands, tools and workspaces", self)
         self._search = _CommandSearchLineEdit(self)
         self._search.setObjectName("GridForgeCommandSearch")
         self._search.setAccessibleName("Search commands")
+        self._search.setAccessibleDescription("Filter available commands by action, tool, workspace, category or shortcut.")
+        self._search.setFocusPolicy(Qt.StrongFocus)
         self._search.setPlaceholderText("Type an action, tool, category or shortcut…")
         self._results = QListWidget(self)
         self._results.setObjectName("GridForgeCommandResults")
         self._results.setAccessibleName("Available commands")
+        self._results.setAccessibleDescription("Matching canonical actions. Use Up and Down to move and Enter to dispatch the selected action.")
+        self._results.setFocusPolicy(Qt.StrongFocus)
         self._empty = QLabel("No matching actions.", self)
+        self._empty.setAccessibleName("Command search status")
         self._empty.setVisible(False)
         hint = QLabel("Enter: run selected action    ↑/↓: navigate    Esc: close", self)
+        hint.setAccessibleName("Command palette keyboard instructions")
+        hint.setAccessibleDescription("Keyboard instructions for selecting, dispatching and closing commands.")
         self._search.navigate.connect(self._move_selection)
         self._search.dismiss.connect(self.reject)
 
@@ -84,6 +104,7 @@ class CommandPaletteDialog(QDialog):
         layout.addWidget(self._results, 1)
         layout.addWidget(self._empty)
         layout.addWidget(hint)
+        QWidget.setTabOrder(self._search, self._results)
 
         self._search.textChanged.connect(self._refresh_results)
         self._search.returnPressed.connect(self._dispatch_current)
@@ -152,6 +173,28 @@ class CommandPaletteDialog(QDialog):
             item.setFlags(flags)
             self._results.addItem(item)
 
+        if terms and self._equipment_search is not None:
+            try:
+                equipment_rows = tuple(self._equipment_search(" ".join(terms)))
+            except (RuntimeError, ValueError, TypeError):
+                equipment_rows = ()
+            for row in equipment_rows:
+                if not isinstance(row, Mapping):
+                    continue
+                equipment_id = row.get("id")
+                name = row.get("name")
+                element_type = row.get("type")
+                if not all(isinstance(value, str) and value.strip() for value in (equipment_id, name, element_type)):
+                    continue
+                item = QListWidgetItem(
+                    f"{name}    ·    Equipment    ·    {element_type}    ·    {equipment_id}"
+                )
+                item.setData(Qt.ItemDataRole.UserRole, "equipment")
+                item.setData(Qt.ItemDataRole.UserRole + 1, equipment_id)
+                item.setToolTip(f"Find {name} in the SLD workspace.\nEquipment ID: {equipment_id}")
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                self._results.addItem(item)
+
         has_results = self._results.count() > 0
         self._results.setVisible(has_results)
         self._empty.setVisible(not has_results)
@@ -179,7 +222,17 @@ class CommandPaletteDialog(QDialog):
     def _dispatch_item(self, item: QListWidgetItem | None) -> None:
         if item is None or not (item.flags() & Qt.ItemFlag.ItemIsEnabled):
             return
-        action_id = item.data(Qt.ItemDataRole.UserRole)
+        result_kind = item.data(Qt.ItemDataRole.UserRole)
+        if result_kind == "equipment":
+            equipment_id = item.data(Qt.ItemDataRole.UserRole + 1)
+            if not isinstance(equipment_id, str) or not equipment_id.strip():
+                return
+            if self._on_equipment_selected is None:
+                return
+            self._on_equipment_selected(equipment_id)
+            self.accept()
+            return
+        action_id = result_kind
         if not isinstance(action_id, str) or not action_id.strip():
             return
         if not self._router.is_enabled(action_id):
@@ -203,9 +256,12 @@ class GettingStartedDialog(QDialog):
         self._router = action_router
         self.setObjectName("GridForgeGettingStarted")
         self.setWindowTitle("Getting Started with GridForge")
-        self.setMinimumWidth(680)
+        self.setMinimumWidth(resolve_style_tokens().getting_started_min_width_px)
         self.resize(760, 520)
         self.setModal(True)
+        self.setAccessibleName("GridForge getting started guide")
+        self.setAccessibleDescription("First-run guide to creating a project, building an SLD, configuring engineering workspaces and reviewing study results.")
+        self.setFocusPolicy(Qt.StrongFocus)
 
         heading = QLabel("Start an electrical engineering project", self)
         heading.setObjectName("GridForgeGettingStartedHeading")
@@ -229,8 +285,11 @@ class GettingStartedDialog(QDialog):
         guide.setWordWrap(True)
         guide.setAlignment(Qt.AlignmentFlag.AlignTop)
         guide.setObjectName("GridForgeGettingStartedGuide")
+        guide.setAccessibleName("GridForge engineering workflow guide")
+        guide.setAccessibleDescription("Six-step guide to project creation, SLD equipment and wiring, instrumentation, Protection, Control, Study Cases, diagnostics and saving.")
 
         actions = QHBoxLayout()
+        action_buttons: list[QPushButton] = []
         for label, action_id in (
             ("New Project", "project.new"),
             ("Equipment Browser", "view.equipment_browser"),
@@ -238,14 +297,24 @@ class GettingStartedDialog(QDialog):
         ):
             button = QPushButton(label, self)
             button.setEnabled(self._router.is_enabled(action_id))
+            button.setAccessibleName(label)
+            button.setAccessibleDescription(f"Dispatch the {label} action through the canonical application action router.")
+            button.setFocusPolicy(Qt.StrongFocus)
             button.clicked.connect(
                 lambda _checked=False, selected=action_id: self._dispatch_and_close(selected)
             )
             actions.addWidget(button)
+            action_buttons.append(button)
         actions.addStretch(1)
         close_button = QPushButton("Close", self)
+        close_button.setAccessibleName("Close getting started guide")
+        close_button.setAccessibleDescription("Close this guide without dispatching an application action.")
+        close_button.setFocusPolicy(Qt.StrongFocus)
         close_button.clicked.connect(self.reject)
         actions.addWidget(close_button)
+        focus_sequence = (*action_buttons, close_button)
+        for previous, current in zip(focus_sequence, focus_sequence[1:]):
+            QWidget.setTabOrder(previous, current)
 
         layout = QVBoxLayout(self)
         layout.addWidget(heading)

@@ -50,8 +50,9 @@ from .junction_commands import (
     CreateJunctionCommand, RemoveJunctionCommand,
 )
 from .simple_wire_commands import (
-    CREATE_SIMPLE_WIRE, REMOVE_SIMPLE_WIRE,
+    CREATE_SIMPLE_WIRE, REMOVE_SIMPLE_WIRE, RECONNECT_SIMPLE_WIRE,
     CreateSimpleWireConnectionCommand, RemoveSimpleWireConnectionCommand,
+    ReconnectSimpleWireConnectionCommand,
 )
 from .phase_domain_conductor_commands import (
     CREATE_PHASE_DOMAIN_NODE, UPDATE_PHASE_DOMAIN_NODE, REMOVE_PHASE_DOMAIN_NODE,
@@ -91,6 +92,7 @@ from .protection_configuration_commands import (
     CREATE_PROTECTION_CONFIGURATION, UPDATE_PROTECTION_CONFIGURATION, DELETE_PROTECTION_CONFIGURATION,
     BIND_PROTECTION_MEASUREMENT, UNBIND_PROTECTION_MEASUREMENT,
     CREATE_PROTECTION_MEASUREMENT_BINDING, REBIND_PROTECTION_MEASUREMENT_BINDING,
+    COMMISSION_PROTECTION_MEASUREMENT_BINDING, CommissionProtectionMeasurementBindingCommand,
     SET_SYNCHRONISM_CHECK_CONFIGURATION,
     CreateProtectionConfigurationCommand, UpdateProtectionConfigurationCommand,
     CREATE_DIFFERENTIAL_SCHEME, UPDATE_DIFFERENTIAL_SCHEME, DELETE_DIFFERENTIAL_SCHEME,

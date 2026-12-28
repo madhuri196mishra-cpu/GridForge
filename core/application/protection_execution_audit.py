@@ -479,6 +479,12 @@ class ProtectionExecutionAuditStore:
                 "timestamp_domain": getattr(element_outcome, "timestamp_domain", None),
                 "failure_category": getattr(element_outcome, "failure_category", "none"),
                 "physical_acknowledgement": "unknown/unavailable",
+                "dependency_fingerprint": (
+                    metadata.get("protection_dependency_fingerprints", {}).get(element_id)
+                    if isinstance(metadata.get("protection_dependency_fingerprints", {}), Mapping)
+                    else None
+                ),
+                "dependency_snapshot_status": metadata.get("protection_dependency_snapshot_status", "unavailable"),
             }
             rows.append(self._row(
                 project_id=project_id, activation_generation=activation_generation,

@@ -171,7 +171,12 @@ def visual_font(
     tokens: StyleTokens | None = None,
 ) -> QFont:
     resolved = resolve_style_tokens(tokens)
-    size = {"title": 12, "section": 10, "engineering": 9, "annotation": 8}.get(role, 9)
+    size = {
+        "title": resolved.font_size_title_pt,
+        "section": resolved.font_size_section_pt,
+        "engineering": resolved.font_size_caption_pt,
+        "annotation": resolved.font_size_micro_pt,
+    }.get(role, resolved.font_size_caption_pt)
     font = QFont(resolved.font_family, size)
     if role in {"title", "section"}:
         font.setWeight(QFont.Weight.DemiBold)

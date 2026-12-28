@@ -30,6 +30,12 @@ from core.protection.overcurrent import (
 from core.protection.relay_functions import IEC_CURVES
 from core.protection.thermal import ThermalOverloadRelay
 from core.protection.frequency import FrequencyProtectionRelay, FrequencyProtectionSettings
+from core.protection.earth_fault_64 import ANSI64Relay, ANSI64REFRelay
+from core.protection.generator_protection import (
+    ReversePowerRelay, ReversePowerSettings, VoltsPerHertzRelay, VoltsPerHertzSettings,
+)
+from core.protection.generator_advanced import LossOfExcitationRelay, OutOfStepRelay
+from core.protection.differential import DifferentialProtectionSchemeEvaluator
 from core.protection.voltage import (
     OverVoltageRelay,
     OverVoltageSettings,
@@ -39,7 +45,7 @@ from core.protection.voltage import (
 from core.protection.input_contracts import (
     ProtectionFunctionInputContract,
     CONTRACT_50, CONTRACT_51, CONTRACT_50N, CONTRACT_51N,
-    CONTRACT_27, CONTRACT_59, CONTRACT_81, CONTRACT_46, CONTRACT_49, CONTRACT_67, CONTRACT_21,
+    CONTRACT_27, CONTRACT_59, CONTRACT_24, CONTRACT_32, CONTRACT_64, CONTRACT_64REF, CONTRACT_81, CONTRACT_46, CONTRACT_49, CONTRACT_67, CONTRACT_21,
 )
 
 
@@ -70,8 +76,8 @@ class ProtectionSettingDefinition:
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Protection setting {name} must be a non-empty string.")
             object.__setattr__(self, name, value.strip())
-        if self.datatype not in {"number", "string"}:
-            raise ValueError("Protection setting datatype must be number or string.")
+        if self.datatype not in {"number", "integer", "string"}:
+            raise ValueError("Protection setting datatype must be number, integer, or string.")
         if not isinstance(self.required, bool):
             raise TypeError("Protection setting required must be boolean.")
         if not isinstance(self.choices, tuple) or any(
@@ -143,7 +149,7 @@ class ProtectionFunctionSettingsContract:
                     f"{self.settings_type.__name__} dataclass defaults."
                 )
             annotation = annotations.get(definition.key, model_field.type)
-            expected_type = float if definition.datatype == "number" else str
+            expected_type = float if definition.datatype == "number" else (int if definition.datatype == "integer" else str)
             if annotation is not expected_type:
                 raise TypeError(
                     f"Setting metadata datatype for {definition.key} does not match "
@@ -240,6 +246,37 @@ def _settings_contract(settings_type: type[Any], *definitions: ProtectionSetting
 
 _PICKUP_A = ProtectionSettingDefinition("pickup", "Pickup", "number", "A")
 _PICKUP_V = ProtectionSettingDefinition("pickup", "Pickup", "number", "V")
+_ANSI32_SETTINGS = _settings_contract(
+    ReversePowerSettings,
+    ProtectionSettingDefinition("generator_id", "Generator identity", "string", "—"),
+    ProtectionSettingDefinition("terminal_id", "Source terminal identity", "string", "—"),
+    ProtectionSettingDefinition("terminal_role", "Generator terminal role", "string", "—"),
+    ProtectionSettingDefinition("instrument_id", "Power instrument identity", "string", "—"),
+    ProtectionSettingDefinition("rated_active_power_w", "Rated active power", "number", "W"),
+    ProtectionSettingDefinition("pickup_pu", "Reverse-power pickup", "number", "pu"),
+    ProtectionSettingDefinition("dropout_pu", "Reverse-power dropout", "number", "pu"),
+    ProtectionSettingDefinition("operating_delay_seconds", "Operating delay", "number", "s"),
+    ProtectionSettingDefinition("max_sample_gap_seconds", "Maximum sample gap", "number", "s"),
+    ProtectionSettingDefinition("positive_power_direction", "Positive power direction", "string", "—", choices=("GENERATOR_TO_GRID",)),
+    ProtectionSettingDefinition("expected_channel_polarity", "Expected channel polarity", "integer", "±1"),
+)
+_ANSI24_SETTINGS = _settings_contract(
+    VoltsPerHertzSettings,
+    ProtectionSettingDefinition("generator_id", "Generator identity", "string", "—"),
+    ProtectionSettingDefinition("terminal_id", "Source terminal identity", "string", "—"),
+    ProtectionSettingDefinition("terminal_role", "Generator terminal role", "string", "—"),
+    ProtectionSettingDefinition("voltage_instrument_id", "Voltage instrument identity", "string", "—"),
+    ProtectionSettingDefinition("frequency_source_id", "Frequency source identity", "string", "—"),
+    ProtectionSettingDefinition("voltage_phase", "Voltage phase/basis", "string", "—", choices=("A", "B", "C", "AB", "BC", "CA", "POSITIVE_SEQUENCE")),
+    ProtectionSettingDefinition("voltage_channel_polarity", "Voltage channel polarity", "integer", "±1"),
+    ProtectionSettingDefinition("rated_voltage_v", "Rated voltage", "number", "V"),
+    ProtectionSettingDefinition("rated_frequency_hz", "Rated frequency", "number", "Hz"),
+    ProtectionSettingDefinition("pickup_pu", "V/Hz pickup", "number", "pu"),
+    ProtectionSettingDefinition("dropout_pu", "V/Hz dropout", "number", "pu"),
+    ProtectionSettingDefinition("operating_delay_seconds", "Operating delay", "number", "s"),
+    ProtectionSettingDefinition("max_sample_gap_seconds", "Maximum sample gap", "number", "s"),
+    ProtectionSettingDefinition("max_sample_skew_seconds", "Maximum sample skew", "number", "s", required=False),
+)
 _ANSI81_SETTINGS = _settings_contract(
     FrequencyProtectionSettings,
     ProtectionSettingDefinition("under_frequency_pickup_hz", "Under-frequency pickup", "number", "Hz"),
@@ -311,9 +348,11 @@ _SPECS = (
         "60", "Voltage-balance / loss-of-potential supervision",
         ProtectionFunctionStatus.NOT_IMPLEMENTED,
     ),
-    ProtectionFunctionSpecification("32", "Reverse power", ProtectionFunctionStatus.NOT_IMPLEMENTED),
-    ProtectionFunctionSpecification("40", "Loss of excitation", ProtectionFunctionStatus.NOT_IMPLEMENTED),
-    ProtectionFunctionSpecification("24", "Volts-per-hertz overexcitation", ProtectionFunctionStatus.NOT_IMPLEMENTED),
+    ProtectionFunctionSpecification("32", "Reverse power", ProtectionFunctionStatus.IMPLEMENTED, ReversePowerRelay, CONTRACT_32, _ANSI32_SETTINGS),
+    ProtectionFunctionSpecification("40", "Loss of excitation", ProtectionFunctionStatus.PARTIAL, LossOfExcitationRelay),
+    ProtectionFunctionSpecification("24", "Volts-per-hertz overexcitation", ProtectionFunctionStatus.IMPLEMENTED, VoltsPerHertzRelay, CONTRACT_24, _ANSI24_SETTINGS),
+    ProtectionFunctionSpecification("64", "Earth-fault protection", ProtectionFunctionStatus.PARTIAL, ANSI64Relay, CONTRACT_64),
+    ProtectionFunctionSpecification("64REF", "Restricted earth-fault protection", ProtectionFunctionStatus.PARTIAL, ANSI64REFRelay, CONTRACT_64REF),
     ProtectionFunctionSpecification("46", "Negative-sequence / phase-balance overcurrent", ProtectionFunctionStatus.PARTIAL, NegativeSequenceOvercurrentRelay, CONTRACT_46),
     ProtectionFunctionSpecification("47", "Negative-sequence voltage", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("49", "Thermal overload", ProtectionFunctionStatus.PARTIAL, ThermalOverloadRelay, CONTRACT_49),
@@ -321,13 +360,13 @@ _SPECS = (
     ProtectionFunctionSpecification("67N", "Directional earth-fault overcurrent (zero sequence)", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("67G", "Directional ground-fault overcurrent (zero sequence)", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("68", "Power-swing blocking", ProtectionFunctionStatus.NOT_IMPLEMENTED),
-    ProtectionFunctionSpecification("78", "Out-of-step / pole-slip protection", ProtectionFunctionStatus.NOT_IMPLEMENTED),
+    ProtectionFunctionSpecification("78", "Out-of-step / pole-slip protection", ProtectionFunctionStatus.PARTIAL, OutOfStepRelay),
     ProtectionFunctionSpecification(
         "81", "Frequency (underfrequency/overfrequency with RoCoF confirmation)",
         ProtectionFunctionStatus.IMPLEMENTED, FrequencyProtectionRelay, CONTRACT_81,
         _ANSI81_SETTINGS,
     ),
-    ProtectionFunctionSpecification("87", "Differential protection", ProtectionFunctionStatus.NOT_IMPLEMENTED),
+    ProtectionFunctionSpecification("87", "Differential protection scheme", ProtectionFunctionStatus.PARTIAL, DifferentialProtectionSchemeEvaluator),
     ProtectionFunctionSpecification("50BF", "Breaker failure", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("74", "Trip-circuit supervision", ProtectionFunctionStatus.NOT_IMPLEMENTED),
     ProtectionFunctionSpecification("86", "Lockout / master trip", ProtectionFunctionStatus.NOT_IMPLEMENTED),

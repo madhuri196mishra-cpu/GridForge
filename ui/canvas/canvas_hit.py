@@ -51,6 +51,7 @@ class CanvasHitTarget:
     attachment_id: str | None = None
     draft_equipment_type: str | None = None
     terminal_candidates: tuple["CanvasHitTarget", ...] = ()
+    node_kind: str | None = None
 
     @classmethod
     def none(cls) -> "CanvasHitTarget":
@@ -58,11 +59,23 @@ class CanvasHitTarget:
         return cls()
 
     @classmethod
-    def node(cls, object_id: Any) -> "CanvasHitTarget":
-        """Create a node/object hit without inventing a Core identity."""
+    def node(cls, object_id: Any, *, node_kind: str | None = None) -> "CanvasHitTarget":
+        """Create a node/object hit without inventing a Core identity.
+
+        ``node_kind`` is presentation metadata used only to select the correct
+        endpoint resolver; it never supplies or changes Core identity.
+        """
         if object_id is None:
             return cls.none()
-        return cls(kind=CanvasHitKind.NODE, object_id=object_id, presentation_id=str(object_id) if isinstance(object_id, str) else None)
+        normalized_kind = str(node_kind).strip().lower() if node_kind is not None else None
+        if normalized_kind not in {None, "bus"}:
+            normalized_kind = None
+        return cls(
+            kind=CanvasHitKind.NODE,
+            object_id=object_id,
+            presentation_id=str(object_id) if isinstance(object_id, str) else None,
+            node_kind=normalized_kind,
+        )
 
     @classmethod
     def terminal(
@@ -145,7 +158,9 @@ class CanvasHitTarget:
                 candidate.terminal_kind,
                 candidate.equipment_id,
                 candidate.terminal_role,
+                candidate.terminal_id,
                 candidate.attachment_id,
+                candidate.draft_equipment_type,
             )
             for candidate in normalized
         }

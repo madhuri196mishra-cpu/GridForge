@@ -33,9 +33,10 @@ CommandManager owns execution.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Callable
+from types import MappingProxyType
+from typing import Any, Callable, Mapping
 
 from .command import Command
 
@@ -67,6 +68,7 @@ class CommandRecord:
     project_id: str | None = None
     activation_generation: int = 0
     document_id: str | None = None
+    history_metadata: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
     @property
     def command_type(self) -> str:
@@ -146,6 +148,7 @@ class CommandHistory:
         project_id: str | None = None,
         activation_generation: int = 0,
         document_id: str | None = None,
+        history_metadata: Mapping[str, Any] | None = None,
     ) -> CommandRecord:
         """
         Record a successfully committed command.
@@ -196,6 +199,7 @@ class CommandHistory:
             project_id=project_id,
             activation_generation=int(activation_generation),
             document_id=document_id,
+            history_metadata=MappingProxyType(dict(history_metadata or {})),
         )
 
         self._append_undo_record(record)

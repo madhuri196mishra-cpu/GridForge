@@ -27,6 +27,7 @@ def _renderer_for_removal(item, selection_manager, scene=None):
     renderer._route_edit_bound_items = {}
     renderer._route_edit_controller = None
     renderer._selection_manager = selection_manager
+    renderer._selection_outline_overlays = {}
     renderer._snap_system = None
     renderer._scene = scene if scene is not None else object()
     renderer._render_signatures = {"equipment-1": "signature"}

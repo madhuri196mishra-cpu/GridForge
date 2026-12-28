@@ -15,6 +15,15 @@ from .context import ControlExecutionContext
 from .engine import ControlEngine, ControlEvaluationResult
 from .interlock import ControlInterlock, InterlockResult
 from .measurement_input import ControlInput
+from .component_capabilities import (
+    ControlPortCapability,
+    ControlComponentCapability,
+    CONTROL_COMPONENT_CAPABILITIES,
+    control_component_capability,
+    create_control_component,
+    supported_control_component_types,
+    control_component_capability_matrix,
+)
 
 __all__ = [
     "ControlState",
@@ -31,6 +40,13 @@ __all__ = [
     "ControlInterlock",
     "InterlockResult",
     "ControlInput",
+    "ControlPortCapability",
+    "ControlComponentCapability",
+    "CONTROL_COMPONENT_CAPABILITIES",
+    "control_component_capability",
+    "create_control_component",
+    "supported_control_component_types",
+    "control_component_capability_matrix",
 ]
 
 from .configuration import ControlConfiguration, InterlockConfiguration, DynamicControlAssociation

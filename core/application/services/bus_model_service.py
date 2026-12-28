@@ -111,6 +111,15 @@ class BusModelService(ModelServiceSupport):
             bus.set_in_service(state["in_service"])
             bus.validate_parameters()
 
+        def restore() -> None:
+            apply(old)
+            if service_state_changed:
+                self._network.invalidate_topology()
+
+        # Register compensation before mutation or topology invalidation.
+        # If invalidation fails after the Bus fields change, the outer batch
+        # transaction must still be able to restore the exact prior state.
+        transaction.record_undo(restore)
         try:
             apply(candidate)
         except BaseException:
@@ -119,13 +128,6 @@ class BusModelService(ModelServiceSupport):
 
         if service_state_changed:
             self._network.invalidate_topology()
-
-        def restore() -> None:
-            apply(old)
-            if service_state_changed:
-                self._network.invalidate_topology()
-
-        transaction.record_undo(restore)
         return self._success(bus, "bus", bus_id, f"Bus updated: {bus_id}")
 
     def delete_bus(self, *, bus_id: str, transaction: Transaction) -> ApplicationResult[Bus]:

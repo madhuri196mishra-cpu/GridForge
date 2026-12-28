@@ -14,7 +14,7 @@ from time import perf_counter
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from ui.core.qt import QGraphicsScene, QPointF, QGraphicsItem, QGraphicsRectItem, QGraphicsTextItem, QGraphicsLineItem, QGraphicsEllipseItem, QPen, QBrush, QColor, Qt
+from ui.core.qt import QGraphicsScene, QPointF, QGraphicsItem, QGraphicsRectItem, QGraphicsTextItem, QGraphicsLineItem, QGraphicsEllipseItem, QGraphicsPathItem, QPainterPath, QPen, QBrush, QColor, Qt
 from ui.connections.connection_router import ConnectionRouter
 from ui.sld.sld_endpoint_resolver import SLDEndpointResolver
 from ui.sld.sld_model import SLDEndpoint, SLDEndpointKind
@@ -26,7 +26,7 @@ from .sld_canvas_projection import SLDCanvasSnapshot, SLDCanvasAnnotation, Compo
 from .sld_graphics_item_factory import SLDGraphicsItemFactory
 from .draft_sld_projection import DraftSLDCanvasSnapshot, DraftSLDCanvasNode, DraftSLDCanvasConnection
 from .draft_presentation_factory import DraftPresentationFactory
-from ui.styling.presentation_style import VisualState
+from ui.styling.presentation_style import VisualState, visual_pen
 from core.application.transient_playback import TransientPlaybackFrame
 
 
@@ -48,6 +48,8 @@ class RenderDiagnostic:
     connection_id: str | None = None
     code: str | None = None
     realization_stage: str = "node_realization"
+    target_identity: str | None = None
+    target_domain: str = "node"
 
 
 class _TerminalBlockAnnotationItem(QGraphicsTextItem):
@@ -181,8 +183,6 @@ class SLDCanvasRenderSystem:
         self._semantic_realization = semantic_realization
         self._snap_system = snap_system
         self._selection_manager = None
-        if selection_manager is not None:
-            self.bind_selection_manager(selection_manager)
         if snap_system is not None:
             if getattr(snap_system, "get_scene", lambda: None)() is not scene:
                 raise ValueError("SLDCanvasRenderSystem snap_system must target the same active SLD scene.")
@@ -205,6 +205,8 @@ class SLDCanvasRenderSystem:
         self._instrumentation_connection_metadata: dict[str, tuple[str, frozenset[str], frozenset[str]]] = {}
         self._connection_label_signal_ids: dict[str, tuple[str, ...]] = {}
         self._highlighted_instrumentation_ids: set[str] = set()
+        self._instrumentation_highlight_overlays: dict[int, Any] = {}
+        self._selection_outline_overlays: dict[int, Any] = {}
         self._signal_provenance_provider: Callable[[], dict[str, tuple[dict[str, Any], ...]]] | None = None
         self._provenance_navigation_callback: Callable[[dict[str, Any]], Any] | None = None
         self._provenance_items: dict[str, tuple[Any, ...]] = {}
@@ -226,6 +228,8 @@ class SLDCanvasRenderSystem:
         # RuntimeWarning (rather than raising) when disconnecting an absent slot.
         self._route_edit_bound_items: dict[int, Any] = {}
         self._last_sync_metrics: dict[str, object] = {}
+        if selection_manager is not None:
+            self.bind_selection_manager(selection_manager)
 
     @property
     def last_sync_metrics(self) -> dict[str, object]:
@@ -338,17 +342,32 @@ class SLDCanvasRenderSystem:
             raise TypeError("selection_manager must expose is_selected().")
         previous = self._selection_manager
         if previous is not None and previous is not selection_manager:
+            previous_signal = getattr(previous, "selection_changed", None)
+            disconnect = getattr(previous_signal, "disconnect", None)
+            if callable(disconnect):
+                try:
+                    disconnect(self._sync_selection_outline_overlays)
+                except (RuntimeError, TypeError):
+                    pass
             unregister = getattr(previous, "unregister_item", None)
             if callable(unregister):
                 for items in tuple(getattr(self, "_items", {}).values()):
                     for item in items:
                         unregister(item)
         self._selection_manager = selection_manager
+        changed_signal = getattr(selection_manager, "selection_changed", None)
+        connect = getattr(changed_signal, "connect", None)
+        if callable(connect):
+            try:
+                connect(self._sync_selection_outline_overlays)
+            except (RuntimeError, TypeError):
+                _LOGGER.exception("Unable to bind SLD selection-outline updates.")
         register = getattr(selection_manager, "register_item", None)
         if callable(register):
             for items in tuple(getattr(self, "_items", {}).values()):
                 for item in items:
                     register(item)
+        self._sync_selection_outline_overlays()
 
     @property
     def selection_manager(self) -> Any:
@@ -545,8 +564,36 @@ class SLDCanvasRenderSystem:
             if labels:
                 self._provenance_items[connection_id] = tuple(labels)
 
+    @staticmethod
+    def _create_opacity_independent_highlight_overlay(item: Any) -> QGraphicsPathItem:
+        """Create a non-interactive route highlight that is not dimmed by its layer."""
+        path_getter = getattr(item, "path", None)
+        pen_getter = getattr(item, "pen", None)
+        if not callable(path_getter) or not callable(pen_getter):
+            raise TypeError("Instrumentation highlight requires a path-based graphics item.")
+        overlay = QGraphicsPathItem(path_getter(), item)
+        overlay.setPen(QPen(pen_getter()))
+        overlay.setBrush(Qt.BrushStyle.NoBrush)
+        overlay.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        overlay.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+        overlay.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+        overlay.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresParentOpacity, True)
+        overlay.setZValue(1.0)
+        return overlay
+
     def clear_instrumentation_highlight(self) -> None:
         """Remove only the transient highlight applied to projected physical routes."""
+        for overlay in tuple(self._instrumentation_highlight_overlays.values()):
+            try:
+                parent = overlay.parentItem()
+                if parent is not None:
+                    overlay.setParentItem(None)
+                scene = overlay.scene()
+                if scene is not None:
+                    scene.removeItem(overlay)
+            except (RuntimeError, ReferenceError):
+                _LOGGER.debug("A stale SLD instrumentation highlight overlay was already destroyed.")
+        self._instrumentation_highlight_overlays.clear()
         for item_id in tuple(self._highlighted_instrumentation_ids):
             for item in self._items.get(item_id, ()):
                 setter = getattr(item, "set_visual_state", None)
@@ -627,8 +674,10 @@ class SLDCanvasRenderSystem:
                 try:
                     setter(VisualState.SELECTED)
                     rect = item.sceneBoundingRect()
+                    overlay = self._create_opacity_independent_highlight_overlay(item)
                 except (AttributeError, RuntimeError, TypeError, ValueError):
                     continue
+                self._instrumentation_highlight_overlays[id(item)] = overlay
                 self._highlighted_instrumentation_ids.add(connection_id)
                 bounds = rect if bounds is None else bounds.united(rect)
                 visible_match = True
@@ -636,23 +685,100 @@ class SLDCanvasRenderSystem:
                 matched.append(connection_id)
         return tuple(matched), bounds
 
+    def _set_opacity_independent_selection_outline(self, item: Any, selected: bool) -> None:
+        """Project selection with a crisp, non-interactive outline above faded layer content."""
+        key = id(item)
+        previous = self._selection_outline_overlays.pop(key, None)
+        if previous is not None:
+            try:
+                previous.setParentItem(None)
+                scene = previous.scene()
+                if scene is not None:
+                    scene.removeItem(previous)
+            except (RuntimeError, ReferenceError):
+                pass
+        if not selected:
+            return
+
+        path = QPainterPath()
+        shape_getter = getattr(item, "shape", None)
+        if callable(shape_getter) and not (
+            hasattr(item, "_start") and hasattr(item, "_end")
+        ):
+            try:
+                path = QPainterPath(shape_getter())
+            except (RuntimeError, TypeError, ValueError):
+                path = QPainterPath()
+        if hasattr(item, "_start") and hasattr(item, "_end"):
+            start = item._start
+            end = item._end
+            radius = float(getattr(item, "_radius", 0.0))
+            path.moveTo(start)
+            path.lineTo(end)
+            if radius > 0.0:
+                path.addEllipse(start, radius, radius)
+                path.addEllipse(end, radius, radius)
+        if path.isEmpty():
+            return
+
+        role = "bus" if hasattr(item, "_start") and hasattr(item, "_end") else (
+            "protection" if str(getattr(item, "_element_type", "")).lower() == "relay"
+            else "symbol"
+        )
+        overlay = QGraphicsPathItem(path, item)
+        overlay.setPen(visual_pen(role, VisualState.SELECTED, width=3.0))
+        overlay.setBrush(Qt.BrushStyle.NoBrush)
+        overlay.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        overlay.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+        overlay.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+        overlay.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresParentOpacity, True)
+        overlay.setZValue(1001.0)
+        self._selection_outline_overlays[key] = overlay
+
+    def _sync_selection_outline_overlays(self, *_args: Any) -> None:
+        """Keep opacity-independent equipment/bus outlines synchronized with live selection."""
+        manager = self._selection_manager
+        if manager is None:
+            return
+        for items in tuple(self._items.values()):
+            for item in items:
+                if not (hasattr(item, "_element_type") or (
+                    hasattr(item, "_start") and hasattr(item, "_end")
+                )):
+                    continue
+                object_id = getattr(item, "object_id", None)
+                if object_id is None:
+                    continue
+                try:
+                    selected = bool(manager.is_selected(str(object_id)))
+                except (RuntimeError, TypeError, ValueError):
+                    selected = False
+                self._set_opacity_independent_selection_outline(item, selected)
+
     def _restore_node_selection(self, node: Any, item: Any) -> None:
         """Project canonical Core selection onto the current permanent item."""
         equipment_id = getattr(node, "equipment_id", None)
         if equipment_id is None or self._selection_manager is None:
             return
-        selected = bool(self._selection_manager.is_selected(str(equipment_id)))
+        if not bool(getattr(node, "layer_visible", True)):
+            deselect = getattr(self._selection_manager, "deselect", None)
+            if callable(deselect):
+                deselect(str(equipment_id))
+            selected = False
+        else:
+            selected = bool(self._selection_manager.is_selected(str(equipment_id)))
         setter = getattr(item, "set_visual_selected", None)
         if callable(setter):
             setter(selected)
-            return
-        setter = getattr(item, "set_graphical_selected", None)
-        if callable(setter):
-            setter(selected)
-            return
-        setter = getattr(item, "setSelected", None)
-        if callable(setter):
-            setter(selected)
+        else:
+            setter = getattr(item, "set_graphical_selected", None)
+            if callable(setter):
+                setter(selected)
+            else:
+                setter = getattr(item, "setSelected", None)
+                if callable(setter):
+                    setter(selected)
+        self._set_opacity_independent_selection_outline(item, selected)
 
     def _restore_connection_selection(self, connection: Any, item: Any) -> None:
         """Project canonical Core connection selection onto a recreated item.
@@ -666,7 +792,13 @@ class SLDCanvasRenderSystem:
         core_connection_id = getattr(connection, "properties", {}).get("core_connection_id")
         if core_connection_id is None:
             return
-        selected = bool(self._selection_manager.is_selected(str(core_connection_id)))
+        if not bool(getattr(connection, "layer_visible", True)):
+            deselect = getattr(self._selection_manager, "deselect", None)
+            if callable(deselect):
+                deselect(str(core_connection_id))
+            selected = False
+        else:
+            selected = bool(self._selection_manager.is_selected(str(core_connection_id)))
         setter = getattr(item, "setSelected", None)
         if callable(setter):
             setter(selected)
@@ -679,7 +811,7 @@ class SLDCanvasRenderSystem:
             setter(selected)
             return
         setter = getattr(item, "set_graphical_selected", None)
-        if callable(setter):
+        if (callable(setter)):
             setter(selected)
 
     def _restore_draft_connection_selection(self, connection: Any, item: Any) -> None:
@@ -687,12 +819,18 @@ class SLDCanvasRenderSystem:
         if self._selection_manager is None:
             return
         domain = getattr(self._selection_manager, "CONNECTION", "connection")
-        selected = bool(
-            self._selection_manager.is_selected(
-                str(connection.connection_id),
-                domain=domain,
+        if not bool(getattr(connection, "layer_visible", True)):
+            deselect = getattr(self._selection_manager, "deselect", None)
+            if callable(deselect):
+                deselect(str(connection.connection_id), domain=domain)
+            selected = False
+        else:
+            selected = bool(
+                self._selection_manager.is_selected(
+                    str(connection.connection_id),
+                    domain=domain,
+                )
             )
-        )
         setter = getattr(item, "setSelected", None)
         if callable(setter):
             setter(selected)
@@ -876,9 +1014,12 @@ class SLDCanvasRenderSystem:
                 and node.node_id in self._items
                 and node.node_id not in self._degraded_node_ids
             ):
-                realized[node.node_id] = self._items[node.node_id][0]
+                retained_item = self._items[node.node_id][0]
+                self._restore_retained_realization(retained_item, register_snap=True)
+                retained_item.setVisible(bool(node.layer_visible))
+                realized[node.node_id] = retained_item
                 sync_metrics["committed_node_reuses"] = int(sync_metrics["committed_node_reuses"]) + 1
-                self._restore_node_selection(node, realized[node.node_id])
+                self._restore_node_selection(node, retained_item)
                 continue
 
             # A degraded placeholder is not a successful realization. Retry it
@@ -1017,7 +1158,10 @@ class SLDCanvasRenderSystem:
                 and render_id in self._items
                 and render_id not in self._degraded_node_ids
             ):
-                realized[render_id] = self._items[render_id][0]
+                retained_item = self._items[render_id][0]
+                self._restore_retained_realization(retained_item, register_snap=True)
+                retained_item.setVisible(bool(layer.visible))
+                realized[render_id] = retained_item
                 sync_metrics["draft_node_reuses"] = int(sync_metrics["draft_node_reuses"]) + 1
                 continue
             # A fallback is visible but is not a successful symbol realization.
@@ -1697,6 +1841,12 @@ class SLDCanvasRenderSystem:
     def _record_draft_connection_failure(self, connection: Any, code: str, message: str) -> None:
         render_id = self._draft_render_id(connection.connection_id)
         self._unsupported_connections[render_id] = message
+        source_identity = getattr(connection.source, "object_id", None)
+        target_identity = (
+            str(source_identity).strip()
+            if isinstance(source_identity, str) and source_identity.strip()
+            else None
+        )
         diagnostic = RenderDiagnostic(
             node_id=render_id,
             equipment_id=None,
@@ -1705,14 +1855,25 @@ class SLDCanvasRenderSystem:
             requested_presentation=None,
             category="draft_connection_realization",
             message=message,
-            connection_id=render_id,
+            connection_id=connection.connection_id,
             code=code,
+            target_identity=target_identity,
         )
         self._record_diagnostic(render_id, diagnostic)
 
     def _record_connection_failure(self, connection: Any, code: str, message: str) -> None:
         """Keep failed connection realization observable through RenderDiagnostic."""
         self._unsupported_connections[connection.connection_id] = message
+        source_endpoint = getattr(connection, "source_endpoint", None)
+        endpoint_identity = (
+            getattr(source_endpoint, "equipment_id", None)
+            or getattr(source_endpoint, "bus_id", None)
+        )
+        target_identity = (
+            str(endpoint_identity).strip()
+            if isinstance(endpoint_identity, str) and endpoint_identity.strip()
+            else None
+        )
         diagnostic = RenderDiagnostic(
             node_id=connection.source_node_id,
             equipment_id=None,
@@ -1723,6 +1884,7 @@ class SLDCanvasRenderSystem:
             message=message,
             connection_id=connection.connection_id,
             code=code,
+            target_identity=target_identity,
         )
         self._record_diagnostic(connection.connection_id, diagnostic)
 
@@ -1870,6 +2032,11 @@ class SLDCanvasRenderSystem:
                 badge.setAcceptedMouseButtons(Qt.NoButton)
                 badge.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
                 badge.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+                # Keep the lock state legible at low layer opacity. Visibility still
+                # inherits from the parent, so a hidden layer hides its badge.
+                badge.setFlag(
+                    QGraphicsItem.GraphicsItemFlag.ItemIgnoresParentOpacity, True
+                )
                 badge.setZValue(1000.0)
                 badge.setToolTip(prefix)
                 item._gridforge_lock_badge = badge
@@ -1904,11 +2071,11 @@ class SLDCanvasRenderSystem:
         resources before propagating the failure to the caller.
         """
         self._scene.addItem(item)
-        if self._selection_manager is not None:
-            register_selection_item = getattr(self._selection_manager, "register_item", None)
-            if callable(register_selection_item):
-                register_selection_item(item)
         try:
+            if self._selection_manager is not None:
+                register_selection_item = getattr(self._selection_manager, "register_item", None)
+                if callable(register_selection_item):
+                    register_selection_item(item)
             if (
                 register_snap
                 and self._snap_system is not None
@@ -1933,12 +2100,54 @@ class SLDCanvasRenderSystem:
                     self._scene.removeItem(item)
             raise
 
+    def _restore_retained_realization(self, item: Any, *, register_snap: bool) -> None:
+        """Restore scene and interaction indexes before reusing a retained item."""
+        if item is None:
+            raise ValueError("A retained SLD realization must not be None.")
+        scene_getter = getattr(item, "scene", None)
+        if not callable(scene_getter) or scene_getter() is not self._scene:
+            self._attach_realized_item(item, register_snap=register_snap)
+            return
+
+        if self._selection_manager is not None:
+            register_selection_item = getattr(
+                self._selection_manager, "register_item", None
+            )
+            if callable(register_selection_item):
+                register_selection_item(item)
+
+        if (
+            register_snap
+            and self._snap_system is not None
+            and callable(getattr(item, "snap_points", None))
+        ):
+            registered_items = getattr(self._snap_system, "registered_items", ())
+            if not any(candidate is item for candidate in registered_items):
+                self._snap_system.register_item(item)
+
     def _remove_realized(self, item_id: str) -> None:
         """Remove one realization without dropping ownership before cleanup succeeds."""
         items = self._items.get(item_id, ())
         retained: list[Any] = []
         for item in items:
             cleanup_failed = False
+            # Retire the presentation from interaction before unregistering
+            # external indexes. If snap cleanup fails, generic candidate
+            # discovery still filters this detached item by visibility.
+            try:
+                if item is not None:
+                    set_visible = getattr(item, "setVisible", None)
+                    if callable(set_visible):
+                        set_visible(False)
+            except (RuntimeError, ReferenceError):
+                pass
+            except Exception:
+                cleanup_failed = True
+                _LOGGER.exception(
+                    "Failed to deactivate SLD snap presentation for item %s",
+                    item_id,
+                )
+
             try:
                 self._unbind_route_edit_item(item)
             except (RuntimeError, ReferenceError):
@@ -1998,6 +2207,9 @@ class SLDCanvasRenderSystem:
                         self._scene.removeItem(item)
                     elif scene is not None:
                         cleanup_failed = True
+                selection_overlays = getattr(self, "_selection_outline_overlays", None)
+                if isinstance(selection_overlays, dict):
+                    selection_overlays.pop(id(item), None)
             except (RuntimeError, ReferenceError):
                 # The C++ graphics object is already gone; there is no scene item to retry.
                 pass

@@ -10,10 +10,12 @@ import logging
 import sys
 from collections.abc import Callable
 from uuid import uuid4
+from pathlib import Path
 
 from core.application.bootstrap import create_application, recover_application
 from core.application.recovery import ApplicationRecoveryComposition
 from core.application import Application
+from core.application.study_result_export import StudyResultExportService
 from core.application.errors import ExecutionError
 from core.application.events import ProjectLoaded
 from core.application.services.sld_service import SLDService
@@ -35,6 +37,7 @@ from ui.canvas.sld_canvas_render_system import SLDCanvasRenderSystem
 from ui.canvas.transient_playback_overlay import TransientSLDPlaybackOverlay
 from ui.canvas.symbol_preview_item import SymbolPreviewItem
 from ui.controllers.study_case_controller import StudyCaseController
+from ui.panels.study_inspector import StudyInspectorWidget
 from ui.core.controller import Controller
 from ui.core.action_router import UIActionRouter
 from ui.core.action_definition import ActionDefinition
@@ -42,13 +45,15 @@ from ui.core.action_catalog import build_action_definitions, surface_action_defi
 from ui.dialogs.command_palette import CommandPaletteDialog, GettingStartedDialog
 from ui.core.tool_manager import ToolManager
 from ui.bootstrap.presentation_bootstrap import PresentationBootstrap
-from ui.core.qt import QApplication, QFileDialog, QMessageBox, QWidget, QGraphicsView, QVBoxLayout, QTabWidget, QTimer
+from ui.core.qt import QApplication, QFileDialog, QMessageBox, QWidget, QGraphicsView, QVBoxLayout, QTabWidget, QTimer, Qt
 from ui.events.sld_update_coordinator import SLDUpdateCoordinator
 from ui.events.update_boundary import UIUpdateBoundary
 from ui.lifecycle import UILifecycle
+from ui.lifecycle.owned_timer_registry import OwnedTimerRegistry
 from ui.lifecycle.project_close_controller import ProjectCloseController
 from ui.main_window import MainWindow
 from ui.panels.panel_presentation_bridge import PanelPresentationBridge
+from ui.panels.messages_panel import MessagesPanelWidget
 from ui.plugins.plugin_context import PluginContext
 from ui.styling.style_manager import StyleManager
 from ui.plugins.plugin_manager import PluginManager
@@ -58,6 +63,7 @@ from ui.projection.project_hierarchy_projection import ProjectHierarchyProjectio
 from ui.projection.study_projection import StudyProjection
 from ui.projection.ui_projection_coordinator import UIProjectionCoordinator
 from ui.projection.validation_projection import ValidationProjection
+from ui.projection.diagnostic_navigation import DiagnosticNavigationRouter, focus_sld_diagnostic_target
 from ui.sld.sld_controller import SLDController
 from ui.sld.sld_layer_manager_widget import SLDLayerManagerWidget
 from ui.sld.sld_document import SLDDocument
@@ -68,7 +74,7 @@ from ui.sld.sld_read_synchronizer import SLDReadSynchronizer
 from ui.workspace.project_workspace import ProjectWorkspaceLifecycle
 from ui.workspace.project_workspace_adapter import ProjectWorkspaceApplicationAdapter, ProjectWorkspaceChanged
 from ui.workspace.workspace_controller import WorkspaceController
-from ui.workspace.workspace_defaults import CONTROL_WORKSPACE_ID, PROTECTION_WORKSPACE_ID, SLD_WORKSPACE_ID, STUDY_WORKSPACE_ID, default_workspaces
+from ui.workspace.workspace_defaults import CONTROL_WORKSPACE_ID, LIBRARY_WORKSPACE_ID, PROTECTION_WORKSPACE_ID, SLD_WORKSPACE_ID, STUDY_WORKSPACE_ID, default_workspaces
 from ui.workspace.workspace_manager import WorkspaceManager
 from ui.workspace.workspace_realizer import WorkspaceRealizer
 from ui.workspace.engineering_context import EngineeringContextStore
@@ -96,92 +102,147 @@ from ui.splash_screen import StartupSplash
 Cleanup = Callable[[], None]
 
 
-def _invoke_cleanup(
-    cleanup: Cleanup,
-    errors: list[tuple[str, BaseException]],
-    *,
-    context: str,
+def _append_owned_subscription_cleanup(
+    operations: list[tuple[str, Cleanup]],
+    resources: dict[str, object],
 ) -> None:
-    """Attempt one cleanup action and retain its resource/operation context."""
-    try:
-        cleanup()
-    except BaseException as exc:
-        try:
-            exc.add_note(f"Cleanup operation: {context}")
-        except BaseException:
-            pass
-        errors.append((context, exc))
+    """Detach composition-root observers before their owners are torn down."""
+    engineering_context = resources.get("engineering_context")
+    toolbar_observer = resources.get("engineering_context_toolbar_observer")
+    action_observer = resources.get("engineering_context_action_observer")
+    if engineering_context is not None:
+        unsubscribe = getattr(engineering_context, "unsubscribe", None)
+        if callable(unsubscribe):
+            if callable(toolbar_observer):
+                operations.append(("EngineeringContextStore.unsubscribe(toolbar)", lambda observer=toolbar_observer, release=unsubscribe: release(observer)))
+            if callable(action_observer):
+                operations.append(("EngineeringContextStore.unsubscribe(actions)", lambda observer=action_observer, release=unsubscribe: release(observer)))
+
+    project_workspace_adapter = resources.get("project_workspace_adapter")
+    workspace_observer = resources.get("project_workspace_observer")
+    if project_workspace_adapter is not None:
+        unsubscribe = getattr(project_workspace_adapter, "unsubscribe", None)
+        if callable(unsubscribe) and callable(workspace_observer):
+            operations.append(("ProjectWorkspaceApplicationAdapter.unsubscribe", lambda observer=workspace_observer, release=unsubscribe: release(observer)))
+
+    layer_manager = resources.get("sld_layer_manager_panel")
+    dispose_layer_manager = getattr(layer_manager, "dispose", None)
+    if callable(dispose_layer_manager):
+        operations.append(("SLDLayerManagerWidget.dispose", dispose_layer_manager))
 
 
-def _cleanup_startup_failure(resources: dict[str, object]) -> None:
+def _run_cleanup_queue(
+    owner: dict[str, object],
+    *,
+    key: str,
+    operations: list[tuple[str, Cleanup]],
+    stop_on_error: bool = False,
+) -> list[tuple[str, BaseException]]:
+    """Attempt pending cleanup once, retaining failures for retry only."""
+    completed_key = f"{key}_completed"
+    if owner.get(completed_key) is True:
+        return []
+    pending = owner.get(key)
+    if pending is None:
+        pending = list(operations)
+        owner[key] = pending
+    if not isinstance(pending, list):
+        raise TypeError(f"Cleanup queue {key!r} is not a list.")
+
     errors: list[tuple[str, BaseException]] = []
-    # Stop event ingress first, then release workspace-owned subscribers before
-    # closing publishers or destroying the shell widgets.
+    remaining: list[tuple[str, Cleanup]] = []
+    for index, (context, cleanup) in enumerate(pending):
+        try:
+            cleanup()
+        except BaseException as exc:
+            try:
+                exc.add_note(f"Cleanup operation: {context}")
+            except BaseException:
+                pass
+            errors.append((context, exc))
+            remaining.append((context, cleanup))
+            if stop_on_error:
+                remaining.extend(pending[index + 1 :])
+                break
+
+    if remaining:
+        owner[key] = remaining
+        owner.pop(completed_key, None)
+    else:
+        owner.pop(key, None)
+        owner[completed_key] = True
+    return errors
+
+
+def _cleanup_startup_failure(resources: dict[str, object]) -> list[tuple[str, BaseException]]:
+    operations: list[tuple[str, Cleanup]] = []
+    for registry_key in ("ui_timer_registry", "workspace_sync_retry_registry"):
+        registry = resources.get(registry_key)
+        stop_all = getattr(registry, "stop_all", None)
+        if callable(stop_all):
+            operations.append((f"{registry_key}.stop_all", stop_all))
+
+    ui_lifecycle = resources.get("ui_lifecycle")
+    workspace_controller = resources.get("workspace_controller")
+    if isinstance(ui_lifecycle, UILifecycle):
+        # UILifecycle is the sole owner of WorkspaceController.close through
+        # its workspace_teardown callback; stop here on failure and retain the
+        # remaining cleanup operations for a later retry.
+        operations.append(("UILifecycle.close", ui_lifecycle.close))
+    else:
+        adapter = resources.get("project_workspace_adapter")
+        if isinstance(adapter, ProjectWorkspaceApplicationAdapter):
+            operations.append(("ProjectWorkspaceApplicationAdapter.close_project", adapter.close_project))
+        if isinstance(workspace_controller, WorkspaceController):
+            operations.append(("WorkspaceController.close", workspace_controller.close))
+
     ui_update_boundary = resources.get("ui_update_boundary")
     if isinstance(ui_update_boundary, UIUpdateBoundary):
-        _invoke_cleanup(ui_update_boundary.dispose, errors, context="UIUpdateBoundary.dispose")
+        operations.append(("UIUpdateBoundary.dispose", ui_update_boundary.dispose))
+    _append_owned_subscription_cleanup(operations, resources)
     for key, workspace_type in (
         ("control_workspace", ControlWorkspace),
         ("protection_workspace", ProtectionWorkspace),
     ):
         workspace = resources.get(key)
         if isinstance(workspace, workspace_type):
-            _invoke_cleanup(workspace.dispose, errors, context=f"{key}.dispose")
-    ui_lifecycle = resources.get("ui_lifecycle")
-    workspace_controller = resources.get("workspace_controller")
-    if isinstance(ui_lifecycle, UILifecycle):
-        _invoke_cleanup(ui_lifecycle.close, errors, context="UILifecycle.close")
-        if not ui_lifecycle.closed and isinstance(workspace_controller, WorkspaceController):
-            _invoke_cleanup(workspace_controller.close, errors, context="WorkspaceController.close")
-    else:
-        adapter = resources.get("project_workspace_adapter")
-        if isinstance(adapter, ProjectWorkspaceApplicationAdapter):
-            _invoke_cleanup(adapter.close_project, errors, context="ProjectWorkspaceApplicationAdapter.close_project")
-        if isinstance(workspace_controller, WorkspaceController):
-            _invoke_cleanup(workspace_controller.close, errors, context="WorkspaceController.close")
+            operations.append((f"{key}.dispose", workspace.dispose))
 
-    # The workspace lifecycle normally unregisters the SLD editor and
-    # disposes its CanvasComposition. Startup can fail after canvas composition
-    # succeeds but before that lifecycle/editor ownership is fully installed;
-    # in that case the registered composition still needs an explicit release.
-    # CanvasComposition.dispose() is idempotent, so this is also a safe fallback
-    # after a successful editor-host teardown.
     canvas_composition = resources.get("canvas_composition")
     if isinstance(canvas_composition, CanvasComposition):
-        _invoke_cleanup(
-            canvas_composition.dispose,
-            errors,
-            context="CanvasComposition.dispose",
-        )
-
-    # Dispose the SLD controller only after the canvas/editor consumers have
-    # released their document and interaction bindings.
+        operations.append(("CanvasComposition.dispose", canvas_composition.dispose))
     sld_controller = resources.get("sld_controller")
     if isinstance(sld_controller, SLDController):
-        _invoke_cleanup(sld_controller.dispose, errors, context="SLDController.dispose")
+        operations.append(("SLDController.dispose", sld_controller.dispose))
 
-    # Keep the shell alive until all editor/workspace teardown has completed.
     window = resources.get("window")
     if isinstance(window, MainWindow):
-        _invoke_cleanup(window.hide, errors, context="MainWindow.hide")
-        _invoke_cleanup(window.deleteLater, errors, context="MainWindow.deleteLater")
+        operations.append(("MainWindow.hide", window.hide))
     startup_splash = resources.get("startup_splash")
     if isinstance(startup_splash, StartupSplash):
-        _invoke_cleanup(startup_splash.close, errors, context="StartupSplash.close")
+        operations.append(("StartupSplash.close", startup_splash.close))
     motor_dynamics_dashboard = resources.get("motor_dynamics_dashboard")
     if isinstance(motor_dynamics_dashboard, MotorTelemetryDashboardWidget):
-        _invoke_cleanup(motor_dynamics_dashboard.close, errors, context="MotorTelemetryDashboardWidget.close")
+        # Release the exact event subscription before widget close. A failed
+        # unsubscribe stops the queue here and leaves dispose() retryable.
+        operations.append(("MotorTelemetryDashboardWidget.dispose", motor_dynamics_dashboard.dispose))
+        operations.append(("MotorTelemetryDashboardWidget.close", motor_dynamics_dashboard.close))
     plugin_manager = resources.get("plugin_manager")
     if isinstance(plugin_manager, PluginManager):
-        _invoke_cleanup(plugin_manager.shutdown_all, errors, context="PluginManager.shutdown_all")
+        operations.append(("PluginManager.shutdown_all", plugin_manager.shutdown_all))
     engineering_plugin_host = resources.get("engineering_plugin_host")
     if isinstance(engineering_plugin_host, EngineeringPluginHost):
-        _invoke_cleanup(engineering_plugin_host.shutdown_all, errors, context="EngineeringPluginHost.shutdown_all")
-    # Plugin teardown unregisters study handlers and event-bus callbacks from
-    # Application-owned services. Keep those services alive until plugins release.
+        operations.append(("EngineeringPluginHost.shutdown_all", engineering_plugin_host.shutdown_all))
     application = resources.get("application")
     if isinstance(application, Application):
-        _invoke_cleanup(application.shutdown, errors, context="Application.shutdown")
+        operations.append(("Application.shutdown", application.shutdown))
+
+    errors = _run_cleanup_queue(
+        resources,
+        key="_gridforge_startup_cleanup_pending",
+        operations=operations,
+        stop_on_error=True,
+    )
     logger = logging.getLogger(__name__)
     for context, error in errors:
         try:
@@ -192,37 +253,65 @@ def _cleanup_startup_failure(resources: dict[str, object]) -> None:
                 exc_info=(type(error), error, error.__traceback__),
             )
         except BaseException:
-            # Reporting must never replace the original startup exception.
             pass
+    return errors
 
 
-def _shutdown_components(*, ui_lifecycle: UILifecycle, workspace_controller: WorkspaceController, ui_update_boundary: UIUpdateBoundary, plugin_manager: PluginManager, engineering_plugin_host: EngineeringPluginHost | None = None, motor_dynamics_dashboard: MotorTelemetryDashboardWidget | None = None, application: Application | None = None, control_workspace: ControlWorkspace | None = None, protection_workspace: ProtectionWorkspace | None = None) -> None:
-    errors: list[tuple[str, BaseException]] = []
-    # Stop the central event ingress before disposing workspace subscribers.
-    _invoke_cleanup(ui_update_boundary.dispose, errors, context="UIUpdateBoundary.dispose")
-    for workspace, label in (
-        (control_workspace, "ControlWorkspace.dispose"),
-        (protection_workspace, "ProtectionWorkspace.dispose"),
-    ):
-        if workspace is not None:
-            _invoke_cleanup(workspace.dispose, errors, context=label)
-    _invoke_cleanup(ui_lifecycle.close, errors, context="UILifecycle.close")
-    if not ui_lifecycle.closed:
-        _invoke_cleanup(workspace_controller.close, errors, context="WorkspaceController.close")
-    # UI subscribers are closed before their headless engineering publishers.
+def _shutdown_components(
+    *,
+    ui_lifecycle: UILifecycle,
+    workspace_controller: WorkspaceController,
+    ui_update_boundary: UIUpdateBoundary,
+    plugin_manager: PluginManager,
+    engineering_plugin_host: EngineeringPluginHost | None = None,
+    motor_dynamics_dashboard: MotorTelemetryDashboardWidget | None = None,
+    application: Application | None = None,
+    control_workspace: ControlWorkspace | None = None,
+    protection_workspace: ProtectionWorkspace | None = None,
+    sld_controller: SLDController | None = None,
+    cleanup_state: dict[str, object] | None = None,
+) -> None:
+    owner = cleanup_state if cleanup_state is not None else {}
+    operations: list[tuple[str, Cleanup]] = []
+    for registry_key in ("ui_timer_registry", "workspace_sync_retry_registry"):
+        registry = owner.get(registry_key)
+        stop_all = getattr(registry, "stop_all", None)
+        if callable(stop_all):
+            operations.append((f"{registry_key}.stop_all", stop_all))
+
+    # UILifecycle owns document close, workspace teardown and editor cleanup.
+    # It must succeed before dependent workspace services are disposed.
+    # WorkspaceController.close is not queued separately because it is already
+    # the UILifecycle workspace_teardown callback.
+    operations.append(("UILifecycle.close", ui_lifecycle.close))
+    operations.append(("UIUpdateBoundary.dispose", ui_update_boundary.dispose))
+    _append_owned_subscription_cleanup(operations, owner)
+    if control_workspace is not None:
+        operations.append(("ControlWorkspace.dispose", control_workspace.dispose))
+    if protection_workspace is not None:
+        operations.append(("ProtectionWorkspace.dispose", protection_workspace.dispose))
+    if sld_controller is not None:
+        operations.append(("SLDController.dispose", sld_controller.dispose))
     if motor_dynamics_dashboard is not None:
-        _invoke_cleanup(motor_dynamics_dashboard.close, errors, context="MotorTelemetryDashboardWidget.close")
-    _invoke_cleanup(plugin_manager.shutdown_all, errors, context="PluginManager.shutdown_all")
+        dispose_dashboard = getattr(motor_dynamics_dashboard, "dispose", None)
+        if callable(dispose_dashboard):
+            operations.append(("MotorTelemetryDashboardWidget.dispose", dispose_dashboard))
+        operations.append(("MotorTelemetryDashboardWidget.close", motor_dynamics_dashboard.close))
+    operations.append(("PluginManager.shutdown_all", plugin_manager.shutdown_all))
     if engineering_plugin_host is not None:
-        _invoke_cleanup(engineering_plugin_host.shutdown_all, errors, context="EngineeringPluginHost.shutdown_all")
-    # Engineering plugin shutdown unregisters callbacks and study handlers
-    # from Application-owned services; stop executors only after those owners
-    # have released their registrations.
+        operations.append(("EngineeringPluginHost.shutdown_all", engineering_plugin_host.shutdown_all))
     if application is not None:
-        _invoke_cleanup(application.shutdown, errors, context="Application.shutdown")
+        operations.append(("Application.shutdown", application.shutdown))
+
+    errors = _run_cleanup_queue(
+        owner,
+        key="_gridforge_shutdown_cleanup_pending",
+        operations=operations,
+        stop_on_error=True,
+    )
     if errors:
         raise BaseExceptionGroup(
-            "One or more application shell resources failed to dispose.",
+            "One or more application shell resources failed to dispose; failed operations remain retryable.",
             [error for _context, error in errors],
         )
 
@@ -240,6 +329,10 @@ def _build_application_impl(
         not isinstance(staging_project_id, str) or not staging_project_id.strip()
     ):
         raise ValueError("staging_project_id must be a non-empty string or None.")
+    ui_timer_registry = resources.setdefault("ui_timer_registry", OwnedTimerRegistry())
+    workspace_sync_retry_registry = resources.setdefault(
+        "workspace_sync_retry_registry", OwnedTimerRegistry()
+    )
     app = QApplication.instance()
     if app is None: app = QApplication(sys.argv)
     branding = BrandingService()
@@ -323,6 +416,8 @@ def _build_application_impl(
 
     startup_splash.status("Preparing workspaces and engineering tools…")
     workspace_manager = WorkspaceManager(definitions={definition.workspace_id: definition for definition in default_workspaces()}, default_workspace_id=SLD_WORKSPACE_ID)
+    from ui.workspace.workspace_preference_store import WorkspacePreferenceStore
+    workspace_preference_store = WorkspacePreferenceStore()
     presentation_bootstrap = PresentationBootstrap.create(workspace_manager=workspace_manager, application=gridforge_application, sld_read_synchronizer=sld_read_synchronizer)
     equipment_registry = presentation_bootstrap.equipment_registry
     controller = Controller(application=gridforge_application); canvas_composer = CanvasComposer(); canvas_preparation = canvas_composer.prepare(controller=controller)
@@ -355,8 +450,10 @@ def _build_application_impl(
         state=sld_state,
         projection_manager=sld_projection_manager,
         application=gridforge_application,
+        auto_subscribe=False,
     )
     resources["sld_controller"] = sld_controller
+    sld_controller.subscribe()
     sld_canvas_projection = SLDCanvasProjection(
         read_model_provider=sld_projection_manager.read_model,
     )
@@ -404,10 +501,23 @@ def _build_application_impl(
         comparison_viewport=comparison_viewport,
     )
     resources["canvas_composition"] = canvas_composition
-    control_workspace = ControlWorkspace(application=gridforge_application, controller=controller, selection_manager=canvas_preparation.selection_manager, parent=None)
+    control_workspace = ControlWorkspace(
+        application=gridforge_application,
+        controller=controller,
+        selection_manager=canvas_preparation.selection_manager,
+        parent=None,
+        auto_bind_selection=False,
+    )
     resources["control_workspace"] = control_workspace
-    protection_workspace = ProtectionWorkspace(application=gridforge_application, selection_manager=canvas_preparation.selection_manager, parent=None)
+    control_workspace.bind_selection_manager()
+    protection_workspace = ProtectionWorkspace(
+        application=gridforge_application,
+        selection_manager=canvas_preparation.selection_manager,
+        parent=None,
+        auto_subscribe=False,
+    )
     resources["protection_workspace"] = protection_workspace
+    protection_workspace.subscribe()
     sld_tool_definitions = contextual_tool_definitions(
         tool_manager.get_tool_ids(),
         editor_type="sld",
@@ -430,6 +540,32 @@ def _build_application_impl(
 
     def _tool_icon(definition):
         return _tool_icon_adapter.icon_for(definition)
+
+    def _selected_sld_ids() -> tuple[object, ...]:
+        """Return only identities owned by the shared SLD selection domains."""
+        manager = canvas_composition.selection_manager
+        return tuple(dict.fromkeys(
+            identity
+            for domain in (manager.NODE, manager.CONNECTION, manager.TERMINAL)
+            for identity in manager.get_selected_ids(domain=domain)
+        ))
+
+    def _select_library_project_object(object_id: str) -> None:
+        """Resolve Library project identity into the canonical SLD Properties selection."""
+        _activate_workspace(SLD_WORKSPACE_ID, "sld")
+        canvas_composition.selection_manager.select_single(
+            object_id,
+            domain=canvas_composition.selection_manager.NODE,
+        )
+        engineering_context.update(selected_ids=(object_id,))
+
+    def _activate_library_tool(tool_id: str, cancel_active_creation: bool) -> object:
+        """Switch to the SLD editor before activating a catalogue placement tool."""
+        _activate_workspace(SLD_WORKSPACE_ID, "sld")
+        return tool_manager.activate(
+            tool_id,
+            cancel_active_creation=cancel_active_creation,
+        )
 
     workspace_surface_host = ControlSurfaceHost(
         surfaces={
@@ -457,6 +593,11 @@ def _build_application_impl(
         ),
         icon_provider=_tool_icon,
         study_runtime=study_tool_runtime,
+        equipment_registry=equipment_registry,
+        tool_manager=tool_manager,
+        control_explorer=control_workspace.editor_explorer,
+        project_selection_handler=_select_library_project_object,
+        tool_activation_handler=_activate_library_tool,
         parent=None,
     )
     resources["workspace_surface_host"] = workspace_surface_host
@@ -483,8 +624,12 @@ def _build_application_impl(
     motor_dynamics_dashboard = MotorTelemetryDashboardWidget(
         motor_dynamics_plugin.read_models,
         event_bus=gridforge_application.event_bus,
+        auto_subscribe=False,
     )
+    # Retain the partially constructed dashboard before acquiring its external
+    # Application subscription, so startup rollback can retry a failed release.
     resources["motor_dynamics_dashboard"] = motor_dynamics_dashboard
+    motor_dynamics_dashboard.subscribe()
     icon = branding.icon()
     if icon is not None:
         window.setWindowIcon(icon)
@@ -494,6 +639,11 @@ def _build_application_impl(
     workspace_surface_host.set_action_router(action_router)
     engineering_context = EngineeringContextStore()
     resources["engineering_context"] = engineering_context
+    def _refresh_contextual_toolbar(_context: object) -> None:
+        window.refresh_contextual_toolbar()
+
+    resources["engineering_context_toolbar_observer"] = _refresh_contextual_toolbar
+    engineering_context.subscribe(_refresh_contextual_toolbar)
 
     def _editor_context_factory(workspace_id: str, area: object, editor: object, region_id: str) -> object:
         editor_type = str(getattr(editor, "editor_type", "sld"))
@@ -502,7 +652,7 @@ def _build_application_impl(
         # The shared SelectionManager is the SLD selection authority only.
         # Other editor disciplines must not inherit hidden/late SLD selection.
         selected_ids = (
-            tuple(str(value) for value in canvas_composition.selection_manager.get_selected_ids())
+            tuple(str(value) for value in _selected_sld_ids())
             if editor_type == "sld"
             else ()
         )
@@ -551,6 +701,7 @@ def _build_application_impl(
     )
     workspace_controller = WorkspaceController(
         manager=workspace_manager,        realizer=workspace_realizer,
+        preference_store=workspace_preference_store,
     )
     resources["workspace_controller"] = workspace_controller
     project_workspace_lifecycle = ProjectWorkspaceLifecycle(
@@ -613,6 +764,9 @@ def _build_application_impl(
         viewport_preference_store.sync()
         workspace_surface_host.set_sld_document(document)
         document_id = getattr(document, "document_id", None)
+        canvas_composition.selection_projection.on_document_activated(
+            document_id if isinstance(document_id, str) and document_id else None
+        )
         pending_viewport_restore["document_id"] = (
             document_id if isinstance(document_id, str) and document_id else None
         )
@@ -689,6 +843,18 @@ def _build_application_impl(
         window.setWindowTitle(title)
         canvas_composition.surface.set_document_title(document_name or project_name)
         workspace_surface_host.refresh_sld_document_tabs()
+        project_revision = gridforge_application.revision
+        revision = (
+            f"M{project_revision.model_revision}/T{project_revision.topology_revision}/"
+            f"P{project_revision.presentation_revision} · saved#{project_revision.persisted_revision}"
+        )
+        window.refresh_engineering_chrome(
+            project_name=project_name,
+            project_id=getattr(project_context, "project_id", None),
+            revision=revision if project_context is not None else None,
+            dirty=project_workspace_adapter.is_dirty,
+            active_workspace_id=workspace_controller.active_workspace_id,
+        )
         if status_plugin is not None:
             status_plugin.refresh_authoritative_state()
 
@@ -708,7 +874,7 @@ def _build_application_impl(
         if not path:
             _save_project_as()
             return
-        gridforge_application.save_project(path)
+        project_workspace_adapter.save_project()
         _refresh_status()
 
     def _choose_save_as_path(context: object) -> str | None:
@@ -723,8 +889,63 @@ def _build_application_impl(
     def _save_project_as() -> None:
         path = _choose_save_as_path(gridforge_application.project_lifecycle.context)
         if path:
-            gridforge_application.save_project_as(path)
+            project_workspace_adapter.save_project_as(path)
             _refresh_status()
+
+    def _duplicate_project(mode: str) -> None:
+        context = gridforge_application.project_lifecycle.context
+        if context is None or context.path is None:
+            QMessageBox.warning(
+                window,
+                "Duplicate Project",
+                "Save the active project before creating a clone or fork.",
+            )
+            return
+        if project_workspace_adapter.is_dirty:
+            QMessageBox.warning(
+                window,
+                "Duplicate Project",
+                "Save the active project before creating a clone or fork. "
+                "The duplicate is created from the saved package.",
+            )
+            return
+        action_label = "Clone" if mode == "clone" else "Fork"
+        default_path = str(
+            Path(str(context.path)).with_name(
+                f"{Path(str(context.path)).stem} {action_label}.gridforge"
+            )
+        )
+        target_path, _ = QFileDialog.getSaveFileName(
+            window,
+            f"{action_label} GridForge Project",
+            default_path,
+            "GridForge Project (*.gridforge)",
+        )
+        if not target_path:
+            return
+        target = Path(target_path)
+        if target.suffix.lower() != ".gridforge":
+            target = target.with_suffix(".gridforge")
+        try:
+            duplicate = project_workspace_adapter.duplicate_project(
+                str(target),
+                mode=mode,
+                name=target.stem,
+            )
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            QMessageBox.critical(
+                window,
+                f"{action_label} Project Failed",
+                str(exc),
+            )
+            return
+        result_label = "Cloned" if mode == "clone" else "Forked"
+        QMessageBox.information(
+            window,
+            f"Project {result_label}",
+            f"{duplicate.name} was created at {target}. "
+            "The currently open project and workspace were not changed.",
+        )
 
     def _close_project() -> None:
         close_controller.request_close()
@@ -762,33 +983,83 @@ def _build_application_impl(
     def _show_unconfigured_surface(title: str) -> None:
         QMessageBox.information(window, title, f"{title} presentation is not configured in the current workspace.")
 
-    def _commit_network() -> None:
-        """Commit DraftNetwork through the canonical Application operation."""
+    commit_future = None
+    commit_scope: tuple[str, int, str] | None = None
+
+    def _active_commit_scope() -> tuple[str, int, str] | None:
+        """Capture the active project activation and SLD document for async UI fencing."""
         try:
-            result = gridforge_application.commit_draft_network()
-        except ExecutionError as exc:
-            # Expected Application execution failures are surfaced once at
-            # this UI boundary; retain structured and causal diagnostics.
-            diagnostic = f"{exc.code}: {exc.message}"
-            if exc.details:
-                diagnostic += f"\nDetails: {dict(exc.details)!r}"
-            if exc.cause is not None:
-                diagnostic += f"\nCause: {exc.cause}"
-            QMessageBox.critical(
-                window,
-                "Commit Network",
-                diagnostic,
-            )
+            lifecycle = gridforge_application.project_lifecycle
+            context = lifecycle.context
+            generation = lifecycle.activation_generation
+            document_id = getattr(gridforge_application.presentation, "document_id", None)
+            project_id = getattr(context, "project_id", None)
+            if (
+                lifecycle.state != "ACTIVE"
+                or not lifecycle.has_project
+                or not isinstance(project_id, str)
+                or not project_id.strip()
+                or isinstance(generation, bool)
+                or not isinstance(generation, int)
+                or generation < 1
+                or not isinstance(document_id, str)
+                or not document_id.strip()
+            ):
+                return None
+            return project_id.strip(), generation, document_id.strip()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return None
+
+    commit_poll_timer = QTimer(window)
+    commit_poll_timer.setInterval(16)
+    ui_timer_registry.register(commit_poll_timer)
+
+    def _show_commit_error(error: BaseException) -> None:
+        if isinstance(error, ExecutionError):
+            diagnostic = f"{error.code}: {error.message}"
+            if error.details:
+                diagnostic += f"\nDetails: {dict(error.details)!r}"
+            if error.cause is not None:
+                diagnostic += f"\nCause: {error.cause}"
+        else:
+            diagnostic = str(error)
+        QMessageBox.critical(window, "Commit Network", diagnostic)
+
+    def _poll_async_commit() -> None:
+        nonlocal commit_future, commit_scope
+        future = commit_future
+        if future is None or not future.done():
             return
-        except (RuntimeError, ValueError, TypeError) as exc:
-            # Application preconditions and draft-contract errors are expected
-            # user-facing failures, not uncaught UI exceptions.
-            QMessageBox.critical(window, "Commit Network", str(exc))
+        commit_poll_timer.stop()
+        commit_future = None
+        submitted_scope = commit_scope
+        commit_scope = None
+        scope_is_current = (
+            submitted_scope is not None
+            and _active_commit_scope() == submitted_scope
+        )
+        try:
+            result = future.result()
+        except Exception as exc:
+            if scope_is_current:
+                _show_commit_error(exc)
+            return
+
+        try:
+            # Application validates the captured project activation and SLD
+            # document identity here before publishing semantic completion.
+            # This callback runs from the window-owned Qt timer on the UI thread.
+            result = gridforge_application.complete_async_commit(result)
+        except Exception as exc:
+            # A project/document transition between the preflight and this
+            # completion is a stale callback, not an error for the new workspace.
+            if _active_commit_scope() == submitted_scope:
+                _show_commit_error(exc)
+            return
+
+        if not scope_is_current:
             return
         if not result.success:
-            # Some Application integrations return a failed result instead
-            # of raising the structured execution error. Handle that expected
-            # outcome here without converting it into an unrelated exception.
             QMessageBox.critical(
                 window,
                 "Commit Network",
@@ -796,6 +1067,27 @@ def _build_application_impl(
             )
             return
         _refresh_status()
+
+    commit_poll_timer.timeout.connect(_poll_async_commit)
+
+    def _commit_network() -> None:
+        """Commit DraftNetwork off-thread and publish completion on the UI thread."""
+        nonlocal commit_future, commit_scope
+        if commit_future is not None:
+            return
+        scope = _active_commit_scope()
+        if scope is None:
+            _show_commit_error(RuntimeError(
+                "Cannot commit DraftNetwork without an active project and SLD document."
+            ))
+            return
+        try:
+            commit_future = gridforge_application.commit_draft_network_async()
+            commit_scope = scope
+        except Exception as exc:
+            _show_commit_error(exc)
+            return
+        commit_poll_timer.start()
 
     # Clipboard contains semantic Application read data plus the authored SLD
     # presentation payload. QGraphicsItems are never copied as project truth.
@@ -815,6 +1107,56 @@ def _build_application_impl(
             return getter(str(selected_id))
         return None
 
+    def _search_equipment(query: str) -> tuple[dict[str, str], ...]:
+        """Search the active project's Application network read model."""
+        normalized = " ".join(str(query).casefold().split())
+        if not normalized or gridforge_application.project_lifecycle.context is None:
+            return ()
+        try:
+            network = gridforge_application.read_network()
+        except (RuntimeError, ValueError, TypeError):
+            return ()
+        matches: list[dict[str, str]] = []
+        for element in getattr(network, "elements", ()):
+            labels = getattr(element, "labels", {})
+            name = labels.get("name") if hasattr(labels, "get") else None
+            if not isinstance(name, str) or not name.strip():
+                name = str(getattr(element, "element_type", "Equipment"))
+            equipment_id = str(getattr(element, "object_id", "")).strip()
+            element_type = str(getattr(element, "element_type", "Equipment")).strip()
+            corpus = f"{name} {equipment_id} {element_type}".casefold()
+            if equipment_id and all(term in corpus for term in normalized.split()):
+                matches.append({
+                    "id": equipment_id,
+                    "name": name.strip(),
+                    "type": element_type,
+                })
+        return tuple(sorted(matches, key=lambda row: (row["name"].casefold(), row["id"])))
+
+    def _navigate_to_equipment(equipment_id: str) -> None:
+        """Navigate to the SLD and select an exact active-project equipment ID."""
+        element = _find_network_element(equipment_id)
+        if element is None:
+            messages_panel.append_message(
+                f"Equipment search result is no longer available: {equipment_id}"
+            )
+            return
+        _activate_workspace(SLD_WORKSPACE_ID, "sld")
+        canvas_composition.selection_manager.select_single(
+            equipment_id,
+            domain=canvas_composition.selection_manager.NODE,
+        )
+        workspace_surface_host.set_region_visible("sld", "explorer", True)
+        canvas_composition.refresh_active_document()
+
+    def _open_command_palette() -> None:
+        CommandPaletteDialog(
+            action_router,
+            parent=window,
+            equipment_search=_search_equipment,
+            on_equipment_selected=_navigate_to_equipment,
+        ).exec()
+
     def _find_network_element(selected_id: object) -> object | None:
         try:
             network = gridforge_application.read_network()
@@ -830,15 +1172,16 @@ def _build_application_impl(
         manager = canvas_composition.selection_manager
         if scene is None:
             return
-        manager.clear()
+        for domain in (manager.NODE, manager.CONNECTION, manager.TERMINAL):
+            manager.clear(domain=domain)
         for item in tuple(scene.items()):
             object_id = getattr(item, "object_id", None)
             if object_id is not None:
-                manager.add_to_selection(object_id)
+                manager.add_to_selection(object_id, domain=manager.NODE)
 
     def _selection_supports(operation: str) -> bool:
         """Return whether the complete SLD selection has a safe semantic operation."""
-        selected_ids = tuple(canvas_composition.selection_manager.get_selected_ids())
+        selected_ids = _selected_sld_ids()
         if not selected_ids or operation not in {"copy", "delete"}:
             return False
         try:
@@ -931,9 +1274,7 @@ def _build_application_impl(
 
     def _copy_selection() -> None:
         sld_clipboard.clear()
-        selected_ids = tuple(
-            str(value) for value in canvas_composition.selection_manager.get_selected_ids()
-        )
+        selected_ids = tuple(str(value) for value in _selected_sld_ids())
         selected = set(selected_ids)
         copied_ids: set[str] = set()
         for selected_id in selected_ids:
@@ -1188,7 +1529,7 @@ def _build_application_impl(
         )
 
     def _delete_selection() -> bool:
-        selected_ids = tuple(canvas_composition.selection_manager.get_selected_ids())
+        selected_ids = _selected_sld_ids()
         if not selected_ids:
             return False
         if not _selection_supports("delete"):
@@ -1208,7 +1549,7 @@ def _build_application_impl(
         return deleted
 
     def _cut_selection() -> None:
-        selected_ids = tuple(canvas_composition.selection_manager.get_selected_ids())
+        selected_ids = _selected_sld_ids()
         if not selected_ids:
             return
         if not _selection_supports("copy") or not _selection_supports("delete"):
@@ -1235,7 +1576,7 @@ def _build_application_impl(
         *, rotation_delta: float = 0.0, mirror: str | None = None
     ) -> tuple[dict[str, object], ...] | None:
         return prepare_selected_symbol_transforms(
-            tuple(canvas_composition.selection_manager.get_selected_ids()),
+            _selected_sld_ids(),
             _find_sld_node,
             rotation_delta=rotation_delta,
             mirror=mirror,
@@ -1274,29 +1615,113 @@ def _build_application_impl(
     def _activate_select_for_editing() -> None:
         controller.set_tool("select", cancel_active_creation=True)
 
-    def _activate_workspace(workspace_id: str, surface_id: str) -> None:
+    def _activate_workspace(
+        workspace_id: str,
+        surface_id: str,
+        *,
+        preserve_sld_selection: bool = False,
+    ) -> None:
         # Publish context only after the canonical workspace transition succeeds.
         # The visible editor and action router must share one active discipline.
         workspace_controller.activate(workspace_id)
 
-        # Selection belongs to the active presentation, not to every workspace.
-        # Clear the shared SLD selection after a successful workspace switch so
-        # stale IDs cannot leak into another editor's context or action routing.
-        canvas_composition.selection_manager.clear()
+        # Ordinary workspace changes clear outgoing SLD selection. A navigation
+        # request originating from the Element List is the exception: its exact
+        # SLD node identity must survive activation of the SLD editor.
+        if not preserve_sld_selection:
+            for selection_domain in (
+                canvas_composition.selection_manager.NODE,
+                canvas_composition.selection_manager.CONNECTION,
+                canvas_composition.selection_manager.TERMINAL,
+            ):
+                canvas_composition.selection_manager.clear(domain=selection_domain)
         active_tool = workspace_surface_host.active_tool_id_for(surface_id)
         engineering_context.update(
             discipline=surface_id,
             active_tool=active_tool,
             selected_ids=(),
         )
+        window.set_active_workspace(workspace_id)
+
+    workspace_navigation_targets = {
+        "sld": (SLD_WORKSPACE_ID, "sld"),
+        "control": (CONTROL_WORKSPACE_ID, "control"),
+        "protection": (PROTECTION_WORKSPACE_ID, "protection"),
+        "studies": (STUDY_WORKSPACE_ID, "study"),
+        "libraries": (LIBRARY_WORKSPACE_ID, "libraries"),
+    }
+
+    def _navigate_from_application_chrome(workspace_id: str) -> None:
+        # Project remains a focused SLD Explorer surface. Libraries now owns
+        # an independent canonical WorkspaceDefinition and LibraryEditor.
+        if workspace_id == "project":
+            _activate_workspace(SLD_WORKSPACE_ID, "sld")
+            target_panel = detached.get("project")
+            if explorer_tabs is not None and target_panel is not None:
+                explorer_tabs.setCurrentWidget(target_panel)
+            workspace_surface_host.set_region_visible("sld", "explorer", True)
+            return
+        if workspace_id == "reports":
+            # Published Study Results and report/export actions are owned by
+            # the Study workspace. Refresh the existing result projection
+            # before focusing it; never construct a second result registry.
+            _activate_workspace(STUDY_WORKSPACE_ID, "study")
+            workspace_controller.realizer.focus_area("main-study")
+            refresh_results = getattr(
+                workspace_surface_host, "refresh_study_results", None
+            )
+            if callable(refresh_results):
+                refresh_results()
+            focus_engineering_reports = getattr(
+                workspace_surface_host, "focus_engineering_report_catalog", None
+            )
+            if callable(focus_engineering_reports):
+                focus_engineering_reports()
+            else:
+                # Older host compositions retain the execution-catalog route.
+                focus_reports = getattr(
+                    workspace_surface_host, "focus_reports_catalog", None
+                )
+                if callable(focus_reports):
+                    focus_reports()
+            return
+        target = workspace_navigation_targets.get(workspace_id)
+        if target is None:
+            return
+        _activate_workspace(*target)
+
+    window.configure_engineering_chrome(
+        (
+            ("project", "Project"),
+            ("sld", "SLD"),
+            ("control", "Control"),
+            ("protection", "Protection"),
+            ("studies", "Studies"),
+            ("libraries", "Libraries"),
+            ("reports", "Reports"),
+        ),
+        activate_workspace=_navigate_from_application_chrome,
+        active_workspace_id=workspace_controller.active_workspace_id,
+        navigation_workspace_ids={
+            "project": SLD_WORKSPACE_ID,
+            "libraries": LIBRARY_WORKSPACE_ID,
+            "studies": STUDY_WORKSPACE_ID,
+            "reports": STUDY_WORKSPACE_ID,
+        },
+    )
 
     def _activate_surface(surface_id: str) -> None:
         # Topology and Map are compatibility surfaces outside WorkspaceController.
         # Keep their context transition explicit so SLD-only actions are disabled.
         workspace_surface_host.activate(surface_id)
-        # These surfaces do not own the shared SLD selection. Do not carry
-        # selected SLD IDs into their editor context or action-state evaluation.
-        canvas_composition.selection_manager.clear()
+        # These surfaces do not own SLD selection. Clear only SLD domains;
+        # preserve any transient selection owned by another discipline.
+        for selection_domain in (
+            canvas_composition.selection_manager.NODE,
+            canvas_composition.selection_manager.CONNECTION,
+            canvas_composition.selection_manager.TERMINAL,
+        ):
+            canvas_composition.selection_manager.clear(domain=selection_domain)
         engineering_context.update(
             discipline=surface_id,
             active_tool=None,
@@ -1329,7 +1754,18 @@ def _build_application_impl(
         surface=canvas_composition.surface,
         activate_editor=_activate_instrumentation_consumer,
         refresh_editor=_refresh_instrumentation_consumer,
-        select_object=canvas_composition.selection_manager.select_single,
+        select_object=lambda editor_type, object_id: (
+            canvas_composition.selection_manager.select_single(
+                object_id,
+                domain=(
+                    "control.component"
+                    if editor_type == "control"
+                    else canvas_composition.selection_manager.PROTECTION
+                ),
+            )
+            if editor_type in {"control", "protection"}
+            else False
+        ),
     )
     canvas_composition.sld_canvas_render_system.set_signal_provenance_provider(
         instrumentation_wiring_navigator.provenance_targets
@@ -1394,6 +1830,8 @@ def _build_application_impl(
         "project.save": _save_project,
         "project.save_as": _save_project_as,
         "project.close": _close_project,
+        "project.clone": lambda: _duplicate_project("clone"),
+        "project.fork": lambda: _duplicate_project("fork"),
         "application.exit": window.close,
         "edit.select_all": _select_all,
         "edit.cut": _cut_selection,
@@ -1411,9 +1849,10 @@ def _build_application_impl(
         "view.control_workspace": lambda: _activate_workspace(CONTROL_WORKSPACE_ID, "control"),
         "view.protection_workspace": lambda: _activate_workspace(PROTECTION_WORKSPACE_ID, "protection"),
         "view.study_workspace": lambda: _activate_workspace(STUDY_WORKSPACE_ID, "study"),
+        "view.libraries_workspace": lambda: _activate_workspace(LIBRARY_WORKSPACE_ID, "libraries"),
         "view.topology": lambda: _activate_surface("topology"),
         "view.map": lambda: _activate_surface("map"),
-        "view.reports": lambda: _activate_workspace(STUDY_WORKSPACE_ID, "study"),
+        "view.reports": lambda: _navigate_from_application_chrome("reports"),
         "view.maximize_editor": _toggle_active_editor_maximize,
         "view.toggle_explorer": lambda: _toggle_active_region("explorer"),
         "view.toggle_inspector": lambda: _toggle_active_region("sidebar"),
@@ -1424,7 +1863,7 @@ def _build_application_impl(
         "study.cases": _show_study_cases,
         "protection.panel": lambda: _activate_workspace(PROTECTION_WORKSPACE_ID, "protection"),
         "control.panel": lambda: _activate_workspace(CONTROL_WORKSPACE_ID, "control"),
-        "help.command_palette": lambda: CommandPaletteDialog(action_router, parent=window).exec(),
+        "help.command_palette": _open_command_palette,
         "help.getting_started": lambda: GettingStartedDialog(action_router, parent=window).exec(),
         "help.about": lambda: QMessageBox.information(window, "About GridForge", "GridForge V2 — power-system engineering platform."),
     })
@@ -1438,9 +1877,12 @@ def _build_application_impl(
     def _activate_workspace_tool(activation, tool_id: str) -> object:
         result = activation(tool_id)
         if result is not False:
-            # Each runtime remains the activation owner; the shared host only
-            # projects the resulting active-tool state into its owning shelf
-            # and current editor context.
+            # Runtime activation remains authoritative. Mirror only the active
+            # editor's selected tool into the shared presentation context so
+            # checkable contextual actions and menus show the same state.
+            current_context = engineering_context.current
+            if current_context.discipline in {"control", "protection", "study"}:
+                engineering_context.update(active_tool=tool_id)
             workspace_surface_host.refresh_tool_shelves()
         return result
 
@@ -1572,6 +2014,16 @@ def _build_application_impl(
                 "view.toggle_tool_settings": "tool_settings",
             }[action_id]
             return project_active and _active_workspace_has_region(region_id)
+        if action_id in {"project.clone", "project.fork"}:
+            active_context = gridforge_application.project_lifecycle.context
+            return (
+                project_active
+                and active_context is not None
+                and active_context.path is not None
+                and not project_workspace_adapter.is_dirty
+            )
+        if action_id == "view.libraries_workspace":
+            return True
         if action_id in {"project.save", "project.save_as", "project.close",
                          "study.cases", "view.sld_workspace", "view.control_workspace",
                          "view.protection_workspace", "view.study_workspace",
@@ -1659,6 +2111,18 @@ def _build_application_impl(
         return True
 
     def _action_checked(action_id: str) -> bool:
+        context = engineering_context.current
+        if action_id.startswith("tool."):
+            try:
+                definition = action_router.definition(action_id)
+            except (KeyError, RuntimeError, ValueError):
+                return False
+            editor_type = definition.metadata.get("editor_type")
+            return (
+                definition.tool_id is not None
+                and editor_type == context.discipline
+                and context.active_tool == definition.tool_id
+            )
         region_by_action = {
             "view.toggle_explorer": "explorer",
             "view.toggle_inspector": "sidebar",
@@ -1666,7 +2130,6 @@ def _build_application_impl(
             "view.toggle_tool_settings": "tool_settings",
         }
         region_id = region_by_action.get(action_id)
-        context = engineering_context.current
         project_active = (
             context.project_id is not None
             and gridforge_application.project_lifecycle.context is not None
@@ -1684,6 +2147,49 @@ def _build_application_impl(
 
     action_router.set_checked_provider(_action_checked)
     action_router.set_enabled_provider(_action_enabled)
+
+    # The contextual toolbar is a projection of canonical ActionDefinitions.
+    # Every visible command dispatches through UIActionRouter, and each editor
+    # receives only actions declared for its own discipline.
+    shared_contextual_actions = (
+        "undo_project", "redo_project",
+        "view.maximize_editor",
+        "view.toggle_explorer", "view.toggle_inspector",
+        "view.toggle_messages", "view.toggle_tool_settings",
+    )
+    contextual_actions_by_workspace: dict[str, tuple[str, ...]] = {
+        "sld": (
+            "select", "move", "sld_wire", "zoom_in", "zoom_out", "fit_view",
+            "copy", "paste", "delete", "undo", "redo",
+            "edit.rotate", "edit.rotate_ccw",
+            "sld.rotate_symbol_cw", "sld.rotate_symbol_ccw",
+            *shared_contextual_actions,
+        ),
+        "control": shared_contextual_actions,
+        "protection": shared_contextual_actions,
+        "studies": shared_contextual_actions,
+    }
+    for workspace_id, editor_type in (
+        ("control", "control"),
+        ("protection", "protection"),
+        ("studies", "study"),
+    ):
+        workspace_tool_actions = tuple(
+            action_id
+            for action_id, definition in action_router.definitions.items()
+            if definition.metadata.get("editor_type") == editor_type
+            and definition.tool_id is not None
+        )
+        contextual_actions_by_workspace[workspace_id] = (
+            *workspace_tool_actions,
+            *shared_contextual_actions,
+        )
+    window.configure_contextual_toolbar(
+        action_router,
+        contextual_actions_by_workspace,
+        active_workspace_id=workspace_controller.active_workspace_id,
+    )
+
     # Install editor-owned shortcuts only after the complete canonical action
     # catalogue and its enabled-state provider are available.
     canvas_composition.view.bind_action_router(action_router)
@@ -1773,6 +2279,7 @@ def _build_application_impl(
     # lifecycle state and is invalidated by any newer workspace event.
     workspace_sync_generation = 0
     workspace_sync_failures: dict[str, str] = {}
+    workspace_sync_retry_timers: list[QTimer] = []
     workspace_sync_max_retries = 3
     workspace_sync_retry_delays_ms = (250, 1000, 3000)
 
@@ -1842,8 +2349,15 @@ def _build_application_impl(
                     if change.operation in {"new", "open"}
                     else current_context.discipline
                 ),
-                selected_ids=tuple(str(value) for value in canvas_composition.selection_manager.get_selected_ids()),
+                selected_ids=tuple(str(value) for value in _selected_sld_ids()),
             )
+            # Re-project aggregate validation after document activation. Only
+            # diagnostics carrying this exact document identity are navigable.
+            for projection_key in ("validation_projection", "library_validation_projection"):
+                projection = resources.get(projection_key)
+                refresh = getattr(projection, "refresh_from_application", None)
+                if callable(refresh):
+                    refresh()
 
         def update_properties_panel() -> None:
             properties_panel = panels_plugin.get_panel("properties")
@@ -1914,16 +2428,81 @@ def _build_application_impl(
             # projections from the latest adapter state; never replay commands.
             _run_workspace_sync(retry_change, generation, retry_number + 1)
 
-        QTimer.singleShot(delay, retry_from_authoritative_state)
+        retry_timer = QTimer(window)
+        retry_timer.setSingleShot(True)
+        retry_timer.setInterval(delay)
+        workspace_sync_retry_timers.append(retry_timer)
+        ui_timer_registry.register(retry_timer)
+        workspace_sync_retry_registry.register(retry_timer)
+
+        def _run_scheduled_retry() -> None:
+            if retry_timer in workspace_sync_retry_timers:
+                workspace_sync_retry_timers.remove(retry_timer)
+            ui_timer_registry.discard(retry_timer)
+            workspace_sync_retry_registry.discard(retry_timer)
+            retry_timer.deleteLater()
+            retry_from_authoritative_state()
+
+        retry_timer.timeout.connect(_run_scheduled_retry)
+        retry_timer.start()
+
+    initial_workspace_state = project_workspace_adapter.state
+    _selection_scope = {
+        "project_id": (
+            initial_workspace_state.project.project_id
+            if initial_workspace_state.project is not None
+            else None
+        ),
+        "document_id": (
+            initial_workspace_state.document.document_id
+            if initial_workspace_state.document is not None
+            else None
+        ),
+    }
 
     def handle_project_workspace_changed(change: ProjectWorkspaceChanged) -> None:
         nonlocal workspace_sync_generation
         workspace_sync_generation += 1
         generation = workspace_sync_generation
+        next_project_id = (
+            change.state.project.project_id
+            if change.state.project is not None
+            else None
+        )
+        next_document_id = (
+            change.state.document.document_id
+            if change.state.document is not None
+            else None
+        )
+        # Selection identities are scoped to the active project/document.
+        # Clear them only after a committed scope change; rollback events that
+        # restore the same scope retain the user's prior selection.
+        if (
+            next_project_id != _selection_scope["project_id"]
+            or next_document_id != _selection_scope["document_id"]
+        ):
+            canvas_composition.selection_manager.clear()
+            _selection_scope["project_id"] = next_project_id
+            _selection_scope["document_id"] = next_document_id
+        # A newer committed workspace transition invalidates and cancels
+        # every delayed projection retry from the previous transition.
+        for retry_timer in tuple(workspace_sync_retry_timers):
+            try:
+                retry_timer.stop()
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Failed to stop an obsolete workspace projection retry timer."
+                )
+                continue
+            workspace_sync_retry_registry.discard(retry_timer)
+            ui_timer_registry.discard(retry_timer)
+            retry_timer.deleteLater()
+            workspace_sync_retry_timers.remove(retry_timer)
         workspace_sync_failures.clear()
         _publish_workspace_sync_health()
         _run_workspace_sync(change, generation, 0)
 
+    resources["project_workspace_observer"] = handle_project_workspace_changed
     project_workspace_adapter.subscribe(handle_project_workspace_changed)
 
     def _new_sld_document() -> None:
@@ -1936,10 +2515,26 @@ def _build_application_impl(
         if project_workspace_adapter.is_document_dirty(document_id):
             box = QMessageBox(window)
             box.setWindowTitle("Close SLD Document")
+            box.setAccessibleName("Confirm closing an SLD document with unsaved changes")
+            box.setAccessibleDescription(
+                f"Document {document.name} contains unsaved changes. Choose Save to persist them, "
+                "Don't Save to discard them, or Cancel to keep the document open."
+            )
             box.setText("Save changes to " + str(document.name) + "?")
             save_button = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
             discard_button = box.addButton("Don't Save", QMessageBox.ButtonRole.DestructiveRole)
             cancel_button = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+            for button, name, description in (
+                (save_button, "Save SLD document changes", "Save the current document before closing it."),
+                (discard_button, "Discard SLD document changes", "Discard unsaved changes and close the document."),
+                (cancel_button, "Cancel SLD document closure", "Keep the document open without changing its saved state."),
+            ):
+                button.setAccessibleName(name)
+                button.setAccessibleDescription(description)
+                button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            QWidget.setTabOrder(save_button, discard_button)
+            QWidget.setTabOrder(discard_button, cancel_button)
+            box.setDefaultButton(save_button)
             box.exec()
             clicked = box.clickedButton()
             if clicked is cancel_button:
@@ -1968,6 +2563,10 @@ def _build_application_impl(
     # router. Refresh them whenever selection, workspace, project, or tool
     # context changes outside an action-trigger callback.
     def _refresh_action_presentations(_context: object) -> None:
+        # All action surfaces are projections of the same canonical router.
+        # Selection/tool/project changes must refresh the contextual toolbar
+        # as well as menu and primary-toolbar enabled/checked state.
+        window.refresh_contextual_toolbar()
         for plugin_id in ("menu", "toolbar"):
             entry = plugin_registry.get_entry(plugin_id)
             plugin = entry.plugin if entry is not None else None
@@ -1975,6 +2574,7 @@ def _build_application_impl(
             if callable(refresh):
                 refresh()
 
+    resources["engineering_context_action_observer"] = _refresh_action_presentations
     engineering_context.subscribe(_refresh_action_presentations)
     workspace_surface_host.region_visibility_changed.connect(
         lambda *_: _refresh_action_presentations(engineering_context.current)
@@ -1990,8 +2590,17 @@ def _build_application_impl(
     properties_panel = panels_plugin.get_panel("properties"); project_panel = panels_plugin.get_panel("project"); equipment_panel = panels_plugin.get_panel("equipment"); element_list_panel = panels_plugin.get_panel("element_list"); messages_panel = panels_plugin.get_panel("messages"); study_cases_panel = panels_plugin.get_panel("study_cases")
     for panel_id, panel in (("properties", properties_panel), ("project", project_panel), ("equipment", equipment_panel), ("element_list", element_list_panel), ("messages", messages_panel), ("study_cases", study_cases_panel)):
         if panel is None: raise RuntimeError(f"PanelsPlugin did not create required {panel_id!r} presentation.")
+    library_messages_panel = MessagesPanelWidget(parent=window)
+    resources["library_messages_panel"] = library_messages_panel
+    workspace_surface_host.bind_library_diagnostics(library_messages_panel)
 
     properties_panel.bind_instrumentation_wiring_navigator(instrumentation_wiring_navigator)
+    # Preserve transient tool/status feedback in the persistent engineering diagnostics region.
+    def _report_engineering_feedback(message: str) -> None:
+        messages_panel.append_message(f"Engineering feedback: {message}")
+        library_messages_panel.append_message(f"Engineering feedback: {message}")
+
+    controller.status_message_reported.connect(_report_engineering_feedback)
 
     def _report_action_failure(action_id: str, error: Exception) -> None:
         """Surface routed UI/Application failures in the persistent Messages panel."""
@@ -2005,6 +2614,7 @@ def _build_application_impl(
         if cause is not None:
             diagnostic += f" | Cause: {cause}"
         messages_panel.append_message(diagnostic)
+        library_messages_panel.append_message(diagnostic)
 
     action_router.set_error_handler(_report_action_failure)
     # Utility panels are physically re-homed into editor Regions. Their
@@ -2019,7 +2629,13 @@ def _build_application_impl(
     explorer_tabs.setDocumentMode(True)
     explorer_tabs.setMovable(False)
     explorer_tabs.setTabsClosable(False)
-    layer_manager_panel = SLDLayerManagerWidget(sld_controller=sld_controller, parent=explorer_tabs)
+    layer_manager_panel = SLDLayerManagerWidget(
+        sld_controller=sld_controller,
+        parent=explorer_tabs,
+        auto_subscribe=False,
+    )
+    resources["sld_layer_manager_panel"] = layer_manager_panel
+    layer_manager_panel.subscribe()
     layer_manager_panel.setObjectName("SLDLayerManagerPanel")
     canvas_composition.view.layers_requested.connect(_show_layer_manager)
     if "project" in detached:
@@ -2037,39 +2653,71 @@ def _build_application_impl(
     )
     workspace_surface_host.validate_required_region_widgets(
         "sld",
-        ("explorer", "sidebar", "diagnostics"),
+        ("tool_shelf", "explorer", "canvas", "sidebar", "diagnostics"),
     )
     workspace_surface_host.set_region_widgets(
         "control",
         inspector=control_workspace.editor_inspector,
         status=control_workspace.editor_status,
     )
+    workspace_surface_host.validate_required_region_widgets(
+        "control",
+        ("explorer", "sidebar", "status"),
+    )
     workspace_surface_host.set_region_widgets(
         "protection",
         explorer=protection_workspace.editor_explorer,
         inspector=protection_workspace.editor_inspector,
+        diagnostics=protection_workspace.editor_diagnostics,
+        status=protection_workspace.editor_status,
+    )
+    workspace_surface_host.validate_required_region_widgets(
+        "protection",
+        ("explorer", "sidebar", "diagnostics", "status"),
+    )
+    study_inspector = StudyInspectorWidget(
+        dashboard=motor_dynamics_dashboard,
+        authoring_widget=study_cases_panel.authoring_widget(),
+        command_widget=study_cases_panel.command_widget(),
+        parent=window,
     )
     workspace_surface_host.set_region_widgets(
         "study",
         explorer=detached.get("study_cases"),
-        inspector=motor_dynamics_dashboard,
+        inspector=study_inspector,
     )
-    # The Study Cases panel is the canonical authoring/execution surface in
-    # Explorer; the dashboard remains the contextual transient-study inspector.
-    # Reject an incomplete Study editor composition before workspace activation.
+    # Study Cases is the Explorer; the Inspector owns New Case authoring, lifecycle commands and contextual diagnostics.
     workspace_surface_host.validate_required_region_widgets(
         "study",
         ("explorer", "sidebar"),
     )
 
     def _on_render_diagnostic(diagnostic: object) -> None:
-        messages_panel.append_message(
+        message = (
             "SLD rendering failure: "
             f"node={getattr(diagnostic, 'node_id', '<unknown>')} "
             f"equipment={getattr(diagnostic, 'equipment_id', None) or '<none>'} "
             f"symbol={getattr(diagnostic, 'symbol_id', None) or '<none>'} "
             f"{getattr(diagnostic, 'message', diagnostic)}"
         )
+        # Rendering failures are engineering diagnostics, not just log rows.
+        # Route failures with a canonical scene identity through the same
+        # Messages -> SelectionManager -> Inspector navigation path used by
+        # rejected wire/insertion gestures. Keep unidentifiable failures
+        # visible as ordinary messages rather than inventing a target.
+        target_identity = getattr(diagnostic, "target_identity", None)
+        target_domain = getattr(diagnostic, "target_domain", "node")
+        equipment_id = getattr(diagnostic, "equipment_id", None)
+        if isinstance(target_identity, str) and target_identity.strip():
+            controller.show_targeted_diagnostic(
+                message, target_identity.strip(), str(target_domain or "node")
+            )
+        elif isinstance(equipment_id, str) and equipment_id.strip():
+            controller.show_targeted_diagnostic(
+                message, equipment_id.strip(), "node"
+            )
+        else:
+            messages_panel.append_message(message)
 
     sld_canvas_render_system.bind_diagnostic_sink(_on_render_diagnostic)
     for diagnostic in sld_canvas_render_system.render_diagnostics:        _on_render_diagnostic(diagnostic)
@@ -2081,40 +2729,173 @@ def _build_application_impl(
         error_handler=study_case_error_handler,
     )
     study_tool_runtime.bind_study_case_controller(study_case_controller)
+    study_tool_runtime.bind_study_case_selection_provider(study_cases_panel.selected_case_id)
+    workspace_surface_host.bind_study_case_panel(study_cases_panel)
+    study_result_export_service = StudyResultExportService()
+    def export_selected_study_result(result: object, destination: str) -> object:
+        """Use typed Application JSON for live/archive records and the shared CSV exporter."""
+        is_archived = getattr(result, "record_id", None) is not None
+        if is_archived:
+            record_id = getattr(result, "record_id", None)
+            if record_id is None:
+                raise ValueError("The selected archived Study Result has no archive record identity.")
+            if str(destination).lower().endswith(".json"):
+                payload = gridforge_application.export_archived_study_result(record_id)
+                if not isinstance(payload, str) or not payload:
+                    raise RuntimeError("Application returned an empty archived Study Result export.")
+                # ControlSurfaceHost provides a same-directory temporary destination
+                # and atomically replaces the requested file only after this returns.
+                with open(destination, "w", encoding="utf-8") as stream:
+                    stream.write(payload)
+                    stream.write(chr(10))
+                return destination
+
+            # CSV must use the same fresh, project-scoped archive lookup as JSON;
+            # never serialize a potentially stale Reports list projection.
+            archived_result = gridforge_application.read_archived_study_result(record_id)
+            if getattr(archived_result, "record_id", None) != record_id:
+                raise RuntimeError("Application resolved a different archived execution identity.")
+            return study_result_export_service.export_to_path(archived_result, destination)
+
+        if str(destination).lower().endswith(".json"):
+            study_id = getattr(result, "study_id", None)
+            if study_id is None:
+                raise ValueError("The selected live Study Result has no Study Case identity.")
+            payload = study_case_controller.export_study_result(study_id)
+            if not isinstance(payload, str) or not payload:
+                raise RuntimeError("Application returned an empty typed Study Result export.")
+            # ControlSurfaceHost provides a same-directory temporary destination
+            # and atomically replaces the requested file only after this returns.
+            with open(destination, "w", encoding="utf-8") as stream:
+                stream.write(payload)
+                stream.write(chr(10))
+            return destination
+        return study_result_export_service.export_to_path(result, destination)
+
+    workspace_surface_host.bind_study_result_export_handler(
+        export_selected_study_result
+    )
+    study_cases_panel.set_export_handler(study_result_export_service.export_to_path)
     study_cases_panel.set_run_handler(study_case_controller.run_study)
     study_cases_panel.set_run_draft_handler(study_case_controller.run_draft_study)
     study_cases_panel.set_cancel_handler(study_case_controller.cancel_study)
     study_cases_panel.set_run_error_handler(study_case_controller.handle_async_error)
     study_cases_panel.set_create_handler(study_case_controller.create_study_case)
+    study_cases_panel.set_protection_catalog_handler(
+        study_case_controller.read_protection_authoring_catalog
+    )
+    def _study_case_selection_changed(row: object | None) -> None:
+        study_inspector.set_study_case(row)
+        workspace_surface_host.select_study_result(
+            getattr(row, "study_id", None) if row is not None else None
+        )
+
+    study_cases_panel.set_selection_changed_handler(_study_case_selection_changed)
     resources["study_case_controller"] = study_case_controller
 
     canvas_composer.bind_selection_projection(composition=canvas_composition, properties_panel=properties_panel); selection_projection = canvas_composition.selection_projection
     if selection_projection is None: raise RuntimeError("CanvasComposer did not create the canonical SelectionProjectionCoordinator.")
-    def _focus_draft_diagnostic_target(identity: object, domain: str) -> bool:
-        """Center the SLD viewport on the canonical presentation selected by a diagnostic."""
-        del domain  # SelectionManager selection was already applied by PropertiesPanel.
-        scene = canvas_composition.view.graphics_scene()
-        items = canvas_composition.selection_manager.get_items_for_ids(
-            (identity,),
-            scene=scene,
-        )
-        if not items:
+    def _activate_diagnostic_document(
+        document_id: str,
+        expected_project_id: str,
+        expected_activation_generation: int,
+    ) -> bool:
+        """Activate only the exact document in the originating project activation."""
+        if (
+            not isinstance(document_id, str)
+            or not document_id.strip()
+            or not isinstance(expected_project_id, str)
+            or not expected_project_id.strip()
+            or isinstance(expected_activation_generation, bool)
+            or not isinstance(expected_activation_generation, int)
+            or expected_activation_generation < 1
+        ):
             return False
-        item = items[0]
-        visible_to = getattr(item, "isVisibleTo", None)
-        if callable(visible_to):
-            try:
-                if not visible_to(None):
-                    return False
-            except TypeError:
-                is_visible = getattr(item, "isVisible", None)
-                if callable(is_visible) and not is_visible():
-                    return False
-        canvas_composition.view.centerOn(item)
-        canvas_composition.view.setFocus()
-        return True
+        lifecycle = project_workspace_adapter.project_lifecycle
+        document = project_workspace_adapter.documents.get(document_id.strip())
+        active_context = lifecycle.context
+        if (
+            lifecycle.state != "ACTIVE"
+            or active_context is None
+            or active_context.project_id != expected_project_id
+            or lifecycle.activation_generation != expected_activation_generation
+            or not isinstance(document, SLDDocument)
+            or document.project_id != expected_project_id
+        ):
+            return False
+        try:
+            _activate_workspace(SLD_WORKSPACE_ID, "sld")
+            # Workspace activation must not replace the project activation;
+            # recheck before changing the active document.
+            if (
+                lifecycle.state != "ACTIVE"
+                or lifecycle.context is not active_context
+                or lifecycle.activation_generation != expected_activation_generation
+            ):
+                return False
+            if project_workspace_adapter.active_document_id != document.document_id:
+                project_workspace_adapter.activate_document(document.document_id)
+        except Exception:
+            return False
+        return (
+            lifecycle.state == "ACTIVE"
+            and lifecycle.context is active_context
+            and lifecycle.activation_generation == expected_activation_generation
+            and project_workspace_adapter.active_document_id == document.document_id
+        )
+
+    def _focus_draft_diagnostic_target(identity: object, domain: str) -> bool | tuple[str, str]:
+        """Focus a canonical SLD object or its exact electrical endpoint anchor."""
+        return focus_sld_diagnostic_target(
+            identity,
+            domain,
+            selection_manager=canvas_composition.selection_manager,
+            scene=canvas_composition.view.graphics_scene(),
+            view=canvas_composition.view,
+        )
+
+    diagnostic_navigation_router = DiagnosticNavigationRouter(
+        application=gridforge_application,
+        activate_workspace=_activate_workspace,
+    )
+    resources["diagnostic_navigation_router"] = diagnostic_navigation_router
+    control_workspace.bind_diagnostic_navigation_router(diagnostic_navigation_router)
+    protection_workspace.bind_diagnostic_navigation_router(diagnostic_navigation_router)
+    messages_panel.bind_diagnostic_navigation_router(diagnostic_navigation_router)
+    library_messages_panel.bind_diagnostic_navigation_router(diagnostic_navigation_router)
+    def _publish_shared_diagnostics(source: str, entries: object) -> None:
+        messages_panel.set_routed_diagnostics(source, entries)
+        library_messages_panel.set_routed_diagnostics(source, entries)
+
+    control_workspace.bind_diagnostic_sink(_publish_shared_diagnostics)
+    protection_workspace.bind_diagnostic_sink(_publish_shared_diagnostics)
+    for diagnostic_panel in (messages_panel, library_messages_panel):
+        diagnostic_panel.bind_routed_diagnostic_handler(
+            "control", control_workspace.navigate_diagnostic_target
+        )
+        diagnostic_panel.bind_routed_diagnostic_handler(
+            "protection", protection_workspace.navigate_diagnostic_target
+        )
 
     properties_panel.bind_diagnostic_locator(_focus_draft_diagnostic_target)
+    messages_panel.bind_diagnostic_navigation(
+        canvas_composition.selection_manager,
+        _focus_draft_diagnostic_target,
+        document_activator=_activate_diagnostic_document,
+    )
+
+    def _focus_library_diagnostic_target(identity: object, domain: str) -> bool | tuple[str, str]:
+        """Navigate from Libraries to the canonical SLD target before selection."""
+        _activate_workspace(SLD_WORKSPACE_ID, "sld")
+        return _focus_draft_diagnostic_target(identity, domain)
+
+    library_messages_panel.bind_diagnostic_navigation(
+        canvas_composition.selection_manager,
+        _focus_library_diagnostic_target,
+        document_activator=_activate_diagnostic_document,
+    )
+    controller.targeted_diagnostic_reported.connect(messages_panel.append_targeted_diagnostic)
+    controller.targeted_diagnostic_reported.connect(library_messages_panel.append_targeted_diagnostic)
     workspace_controller.activate_default()
     _refresh_action_presentations(engineering_context.current)
     # Initial workspace activation may not publish a ProjectWorkspaceChanged
@@ -2130,7 +2911,9 @@ def _build_application_impl(
         canvas_refresh=synchronize_canvas,
         draft_projection=canvas_composition.draft_sld_projection,
         project_state_clear=canvas_composition.clear_project_state,
+        document_interaction_clear=canvas_composition.clear_document_interaction_state,
         documents_provider=lambda: project_workspace_lifecycle.documents.documents(),
+        active_document_provider=lambda: project_workspace_lifecycle.documents.active_document,
     )
     sld_update_coordinator_ref["value"] = sld_update_coordinator
     bind_refresh_metrics = getattr(
@@ -2164,16 +2947,50 @@ def _build_application_impl(
     bind_project_selection = getattr(project_panel, "bind_selection_manager", None)
     if callable(bind_project_selection):
         bind_project_selection(canvas_composition.selection_manager)
-    def _on_selection_changed(ids: object) -> None:
-        # The shared SelectionManager represents SLD selection only. Ignore
-        # late/hidden-canvas selection notifications while another discipline
-        # owns the active editor context.
+    bind_project_document_navigation = getattr(project_panel, "bind_document_navigation", None)
+    if callable(bind_project_document_navigation):
+        bind_project_document_navigation(_activate_diagnostic_document)
+    def _on_selection_changed(_selection_state: object) -> None:
+        # Resolve the owning discipline from canonical selection domains. A
+        # non-additive selection belongs to one domain group; mixed-domain
+        # additive selections are deliberately not allowed to switch editors.
+        manager = canvas_composition.selection_manager
+        selected_sld_ids = tuple(dict.fromkeys(
+            identity
+            for domain in (manager.NODE, manager.CONNECTION, manager.TERMINAL)
+            for identity in manager.get_selected_ids(domain=domain)
+        ))
+        selected_control_ids = tuple(dict.fromkeys(
+            identity
+            for domain in ("control.component", "control.connection")
+            for identity in manager.get_selected_ids(domain=domain)
+        ))
+        selected_protection_ids = manager.get_selected_ids(domain=manager.PROTECTION)
+        active_groups = sum(bool(items) for items in (
+            selected_sld_ids,
+            selected_control_ids,
+            selected_protection_ids,
+        ))
+        if active_groups != 1:
+            return
+        if selected_sld_ids and engineering_context.current.discipline != "sld":
+            _activate_workspace(
+                SLD_WORKSPACE_ID,
+                "sld",
+                preserve_sld_selection=True,
+            )
+        elif selected_control_ids and engineering_context.current.discipline != "control":
+            _activate_workspace(CONTROL_WORKSPACE_ID, "control")
+        elif selected_protection_ids and engineering_context.current.discipline != "protection":
+            _activate_workspace(PROTECTION_WORKSPACE_ID, "protection")
+
+        # Only SLD-owned identities may enter SLD action/toolbar context.
         if engineering_context.current.discipline != "sld":
             return
-        engineering_context.update(selected_ids=ids)
-        workspace_surface_host.refresh_selection_context(ids)
+        engineering_context.update(selected_ids=selected_sld_ids)
+        workspace_surface_host.refresh_selection_context(selected_sld_ids)
 
-    canvas_composition.selection_manager.selection_changed.connect(_on_selection_changed)
+    canvas_composition.selection_manager.selection_state_changed.connect(_on_selection_changed)
 
     def _on_controller_tool_changed(current: object, previous: object) -> None:
         # This Controller owns SLD tool state. Do not let a hidden SLD tool
@@ -2230,13 +3047,85 @@ def _build_application_impl(
         if sld_canvas_projection.set_study_result(result):
             synchronize_canvas()
 
-    element_list_projection = ElementListProjection(application=gridforge_application, panel=element_list_panel); event_messages_projection = ApplicationEventMessagesProjection(panel=messages_panel); project_hierarchy_projection = ProjectHierarchyProjection(adapter=project_workspace_adapter, panel=project_panel, application=gridforge_application); validation_projection = ValidationProjection(application=gridforge_application, panel=messages_panel); study_projection = StudyProjection(
+    def _navigate_contingency_to_sld(element_ids: tuple[str, ...]) -> None:
+        """Select the clicked contingency's affected equipment in the canonical SLD."""
+        _activate_workspace(SLD_WORKSPACE_ID, "sld")
+        manager = canvas_composition.selection_manager
+        manager.clear(domain="node")
+        manager.clear(domain="connection")
+        document_model = getattr(gridforge_application.presentation, "model", None)
+        targets: list[tuple[str, str]] = []
+        for element_id in element_ids:
+            node = None
+            if document_model is not None:
+                node_getter = getattr(document_model, "get_node_by_equipment_id_optional", None)
+                if callable(node_getter):
+                    node = node_getter(str(element_id))
+                if node is None:
+                    node_getter = getattr(document_model, "get_node_optional", None)
+                    if callable(node_getter):
+                        node = node_getter(str(element_id))
+            if node is not None:
+                targets.append((str(getattr(node, "equipment_id", None) or element_id), "node"))
+                continue
+            if document_model is not None:
+                connection = next((
+                    item for item in getattr(document_model, "connections", ())
+                    if str(getattr(item, "properties", {}).get("core_connection_id", "")) == str(element_id)
+                ), None)
+                if connection is not None:
+                    targets.append((str(getattr(connection, "connection_id", "")), "connection"))
+        targets = [(identity, domain) for identity, domain in targets if identity]
+        if not targets:
+            messages_panel.append_message(
+                "Contingency navigation: none of the selected violation/outage equipment "
+                "has a symbol or Core connection in the active SLD document."
+            )
+            return
+        first_id, first_domain = targets[0]
+        manager.select_single(first_id, domain=first_domain)
+        for identity, domain in targets[1:]:
+            manager.add_to_selection(identity, domain=domain)
+        synchronize_canvas()
+        canvas_composition.view.setFocus()
+
+    bind_element_document_activator = getattr(element_list_panel, "bind_document_activator", None)
+    if callable(bind_element_document_activator):
+        bind_element_document_activator(_activate_diagnostic_document)
+    element_list_projection = ElementListProjection(application=gridforge_application, panel=element_list_panel); event_messages_projection = ApplicationEventMessagesProjection(
+        panel=messages_panel,
+        project_id_provider=lambda: getattr(
+            getattr(gridforge_application.project_lifecycle, "context", None),
+            "project_id",
+            None,
+        ),
+        activation_generation_provider=lambda: getattr(
+            gridforge_application.project_lifecycle,
+            "activation_generation",
+            None,
+        ),
+    ); library_event_messages_projection = ApplicationEventMessagesProjection(
+        panel=library_messages_panel,
+        project_id_provider=lambda: getattr(getattr(gridforge_application.project_lifecycle, "context", None), "project_id", None),
+        activation_generation_provider=lambda: getattr(gridforge_application.project_lifecycle, "activation_generation", None),
+    ); project_hierarchy_projection = ProjectHierarchyProjection(adapter=project_workspace_adapter, panel=project_panel, application=gridforge_application); validation_projection = ValidationProjection(application=gridforge_application, panel=messages_panel); library_validation_projection = ValidationProjection(application=gridforge_application, panel=library_messages_panel)
+    resources["validation_projection"] = validation_projection
+    resources["library_validation_projection"] = library_validation_projection
+    study_projection = StudyProjection(
         application=gridforge_application,
         panel=study_cases_panel,
         result_changed=_update_study_result_overlay,
         results_changed=workspace_surface_host.refresh_study_results,
     )
-    projection_coordinator = UIProjectionCoordinator(projections=(sld_update_coordinator, control_update_coordinator, selection_projection, element_list_projection, event_messages_projection, project_hierarchy_projection, validation_projection, study_projection)); resources["ui_projection_coordinator"] = projection_coordinator
+
+    def _transient_result_for_study(study_id: object) -> object | None:
+        """Project the selected live transient result before Reports reads its immutable series."""
+        study_projection.select_result(study_id)
+        return study_cases_panel.transient_result_model
+
+    workspace_surface_host.bind_transient_result_provider(_transient_result_for_study)
+    study_cases_panel.set_contingency_navigation_handler(_navigate_contingency_to_sld)
+    projection_coordinator = UIProjectionCoordinator(projections=(sld_update_coordinator, control_update_coordinator, selection_projection, element_list_projection, event_messages_projection, library_event_messages_projection, project_hierarchy_projection, validation_projection, library_validation_projection, study_projection)); resources["ui_projection_coordinator"] = projection_coordinator
     ui_update_boundary = UIUpdateBoundary(event_bus=gridforge_application.event_bus, projection_coordinator=projection_coordinator, queued=True); resources["ui_update_boundary"] = ui_update_boundary; ui_update_boundary.subscribe()
     bind_event_delivery_metrics = getattr(
         canvas_plugin, "bind_ui_event_delivery_metrics_provider", None
@@ -2248,7 +3137,7 @@ def _build_application_impl(
     bind_event_delivery_metrics(lambda: ui_update_boundary.delivery_metrics)
     sld_update_coordinator.reconcile_current_state()
     control_workspace.refresh()
-    element_list_projection.refresh(ProjectLoaded(metadata={"project_id": project_context.project_id, "operation": "initial"})); event_messages_projection.refresh(ProjectLoaded(metadata={"project_id": project_context.project_id, "operation": "initial"})); validation_projection.refresh_from_application(); selection_projection.refresh()
+    element_list_projection.refresh(ProjectLoaded(metadata={"project_id": project_context.project_id, "operation": "initial"})); event_messages_projection.refresh(ProjectLoaded(metadata={"project_id": project_context.project_id, "operation": "initial"})); library_event_messages_projection.refresh(ProjectLoaded(metadata={"project_id": project_context.project_id, "operation": "initial"})); validation_projection.refresh_from_application(); library_validation_projection.refresh_from_application(); selection_projection.refresh()
     # Project close is already completed by MainWindow.closeEvent before
     # UILifecycle.shutdown. Shutdown must only release remaining presentation
     # document state; it must never re-run the Application project transition
@@ -2259,6 +3148,12 @@ def _build_application_impl(
         # the CanvasComposition and its renderer/navigation/interaction owners.
         workspace_surface_host.editor_host.unregister_editor("sld-editor")
 
+    def _dispose_library_editor() -> None:
+        # The LibraryEditor owns the LibraryWorkspaceView subscription
+        # lifecycle. unregister_editor retains the widget if disposal fails,
+        # allowing the composition-root cleanup queue to retry it.
+        workspace_surface_host.editor_host.unregister_editor("library-editor")
+
     def _cleanup_presentation() -> None:
         # Playback labels are transient child items; release them before the
         # canonical SLD scene and its equipment items are disposed.
@@ -2267,6 +3162,7 @@ def _build_application_impl(
         # remain alive until EngineeringPluginHost has unregistered every
         # plugin-owned study handler and event-bus callback.
         _dispose_sld_editor()
+        _dispose_library_editor()
 
     ui_lifecycle = UILifecycle(
         workspace_ready=lambda: project_workspace_adapter.state.workspace_id is not None,
@@ -2278,15 +3174,48 @@ def _build_application_impl(
 
     def project_transition_decision(context: object) -> object:
         project_name = getattr(context, "name", "the active project")
-        result = QMessageBox.warning(
-            window,
-            "Unsaved Project Changes",
-            f"{project_name} has unsaved changes. Do you want to save before closing?",
+        box = QMessageBox(window)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Unsaved Project Changes")
+        box.setAccessibleName("Confirm project transition with unsaved changes")
+        box.setAccessibleDescription(
+            f"{project_name} has unsaved changes. Save before closing, discard the changes, "
+            "or cancel the project transition."
+        )
+        box.setText(f"{project_name} has unsaved changes. Do you want to save before closing?")
+        box.setStandardButtons(
             QMessageBox.StandardButton.Save
             | QMessageBox.StandardButton.Discard
-            | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Save,
+            | QMessageBox.StandardButton.Cancel
         )
+        box.setDefaultButton(QMessageBox.StandardButton.Save)
+        transition_buttons = (
+            (
+                QMessageBox.StandardButton.Save,
+                "Save project changes",
+                "Save the active project before continuing the transition.",
+            ),
+            (
+                QMessageBox.StandardButton.Discard,
+                "Discard project changes",
+                "Discard unsaved project changes and continue the transition.",
+            ),
+            (
+                QMessageBox.StandardButton.Cancel,
+                "Cancel project transition",
+                "Keep the active project open and retain its unsaved changes.",
+            ),
+        )
+        button_widgets = []
+        for standard_button, name, description in transition_buttons:
+            button = box.button(standard_button)
+            button.setAccessibleName(name)
+            button.setAccessibleDescription(description)
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            button_widgets.append(button)
+        for previous, current in zip(button_widgets, button_widgets[1:]):
+            QWidget.setTabOrder(previous, current)
+        result = box.exec()
         if result == QMessageBox.StandardButton.Save:
             from core.application.project_transition import ProjectTransitionDecision
             return ProjectTransitionDecision.SAVE
@@ -2341,9 +3270,56 @@ def _build_application_impl(
 
 def build_application() -> tuple[QApplication, MainWindow, PluginManager, WorkspaceController, UIUpdateBoundary, UILifecycle]:
     resources: dict[str, object] = {}
-    try: return _build_application_impl(resources)
-    except BaseException: _cleanup_startup_failure(resources); raise
+    try:
+        return _build_application_impl(resources)
+    except BaseException as startup_error:
+        errors = _cleanup_startup_failure(resources)
+        if errors:
+            retry_errors = _cleanup_startup_failure(resources)
+            if retry_errors:
+                # Preserve every still-owned resource on the original startup
+                # exception so callers/diagnostics can retry cleanup explicitly.
+                setattr(startup_error, "_gridforge_cleanup_resources", resources)
+                try:
+                    startup_error.add_note(
+                        "Startup cleanup remains incomplete; retry resources are retained "
+                        "on exception._gridforge_cleanup_resources."
+                    )
+                except BaseException:
+                    pass
+        raise
 
+
+
+def _retry_retired_shell_cleanup(active_window: MainWindow) -> None:
+    """Retry cleanup retained from a replaced shell before the active shell exits."""
+    retired = getattr(active_window, "_gridforge_retired_shells", [])
+    if not isinstance(retired, list) or not retired:
+        return
+    remaining: list[tuple[MainWindow, tuple, dict[str, object]]] = []
+    for old_window, old_shell, old_resources in retired:
+        try:
+            _old_app, _window, old_plugins, old_workspace, old_boundary, old_lifecycle = old_shell
+            _shutdown_components(
+                ui_lifecycle=old_lifecycle,
+                workspace_controller=old_workspace,
+                ui_update_boundary=old_boundary,
+                plugin_manager=old_plugins,
+                engineering_plugin_host=old_resources.get("engineering_plugin_host"),
+                motor_dynamics_dashboard=old_resources.get("motor_dynamics_dashboard"),
+                application=old_resources.get("application") if isinstance(old_resources.get("application"), Application) else None,
+                control_workspace=old_resources.get("control_workspace") if isinstance(old_resources.get("control_workspace"), ControlWorkspace) else None,
+                protection_workspace=old_resources.get("protection_workspace") if isinstance(old_resources.get("protection_workspace"), ProtectionWorkspace) else None,
+                sld_controller=old_resources.get("sld_controller") if isinstance(old_resources.get("sld_controller"), SLDController) else None,
+                cleanup_state=old_resources,
+            )
+            old_window.deleteLater()
+        except BaseException:
+            logging.getLogger(__name__).exception(
+                "Retired application shell cleanup is still incomplete; retaining its resources."
+            )
+            remaining.append((old_window, old_shell, old_resources))
+    setattr(active_window, "_gridforge_retired_shells", remaining)
 
 
 def recover_application_shell(
@@ -2496,7 +3472,16 @@ def recover_application_shell(
     def dispose_replacement(_replacement: Application) -> None:
         # Startup cleanup owns only candidate resources and never shuts down
         # QApplication, which is shared with the still-active old shell.
-        _cleanup_startup_failure(candidate_resources)
+        errors = _cleanup_startup_failure(candidate_resources)
+        if errors:
+            retry_errors = _cleanup_startup_failure(candidate_resources)
+            if retry_errors:
+                failure = BaseExceptionGroup(
+                    "Recovery candidate cleanup remains incomplete; resources retained for retry.",
+                    [error for _context, error in retry_errors],
+                )
+                setattr(failure, "_gridforge_cleanup_resources", candidate_resources)
+                raise failure
 
     composition = ApplicationRecoveryComposition(
         configure_replacement=configure_replacement,
@@ -2518,6 +3503,7 @@ def recover_application_shell(
     # dispose only its UI resources after the candidate has been revealed.
     setattr(bundle[1], "_recovered_from_application", degraded_application)
     old_sld_controller = current_resources.get("sld_controller")
+    old_shell_cleanup_complete = False
     try:
         _shutdown_components(
             ui_lifecycle=current_lifecycle,
@@ -2529,23 +3515,42 @@ def recover_application_shell(
             application=current_resources.get("application") if isinstance(current_resources.get("application"), Application) else None,
             control_workspace=current_resources.get("control_workspace") if isinstance(current_resources.get("control_workspace"), ControlWorkspace) else None,
             protection_workspace=current_resources.get("protection_workspace") if isinstance(current_resources.get("protection_workspace"), ProtectionWorkspace) else None,
+            sld_controller=old_sld_controller if isinstance(old_sld_controller, SLDController) else None,
+            cleanup_state=current_resources,
         )
+        old_shell_cleanup_complete = True
     except BaseException:
         logging.getLogger(__name__).exception(
-            "Recovered shell is active, but old-shell resource teardown reported an error."
+            "Recovered shell is active; retrying failed old-shell cleanup operations."
         )
-    # Keep the old SLD controller alive until UILifecycle and workspace
-    # teardown have deactivated the editor and released its canvas consumers.
-    # Controller disposal is independent and must still run if another old-shell
-    # resource failed to shut down.
-    if isinstance(old_sld_controller, SLDController):
         try:
-            old_sld_controller.dispose()
+            _shutdown_components(
+                ui_lifecycle=current_lifecycle,
+                workspace_controller=current_workspace,
+                ui_update_boundary=current_boundary,
+                plugin_manager=current_plugins,
+                engineering_plugin_host=current_resources.get("engineering_plugin_host"),
+                motor_dynamics_dashboard=current_resources.get("motor_dynamics_dashboard"),
+                application=current_resources.get("application") if isinstance(current_resources.get("application"), Application) else None,
+                control_workspace=current_resources.get("control_workspace") if isinstance(current_resources.get("control_workspace"), ControlWorkspace) else None,
+                protection_workspace=current_resources.get("protection_workspace") if isinstance(current_resources.get("protection_workspace"), ProtectionWorkspace) else None,
+                sld_controller=old_sld_controller if isinstance(old_sld_controller, SLDController) else None,
+                cleanup_state=current_resources,
+            )
+            old_shell_cleanup_complete = True
         except BaseException:
             logging.getLogger(__name__).exception(
-                "Recovered shell is active, but old SLDController disposal failed."
+                "Old-shell cleanup remains incomplete; retaining its window and resource owners."
             )
-    current_window.deleteLater()
+
+    if old_shell_cleanup_complete:
+        current_window.deleteLater()
+    else:
+        retired = getattr(bundle[1], "_gridforge_retired_shells", [])
+        if not isinstance(retired, list):
+            retired = []
+        retired.append((current_window, current_shell, current_resources))
+        setattr(bundle[1], "_gridforge_retired_shells", retired)
     return bundle
 
 
@@ -2571,25 +3576,54 @@ def main() -> int:
             raise RuntimeError("Motor Dynamics dashboard was not retained by the composition root.")
         return int(app.exec())
     finally:
-        _shutdown_components(
-            ui_lifecycle=ui_lifecycle,
-            workspace_controller=workspace_controller,
-            ui_update_boundary=ui_update_boundary,
-            plugin_manager=plugin_manager,
-            engineering_plugin_host=(
-                engineering_plugin_host
-                if isinstance(engineering_plugin_host, EngineeringPluginHost)
-                else None
-            ),
-            motor_dynamics_dashboard=(
-                motor_dynamics_dashboard
-                if isinstance(motor_dynamics_dashboard, MotorTelemetryDashboardWidget)
-                else None
-            ),
-            application=resources.get("application") if isinstance(resources.get("application"), Application) else None,
-            control_workspace=resources.get("control_workspace") if isinstance(resources.get("control_workspace"), ControlWorkspace) else None,
-            protection_workspace=resources.get("protection_workspace") if isinstance(resources.get("protection_workspace"), ProtectionWorkspace) else None,
-        )
+        _retry_retired_shell_cleanup(window)
+        try:
+            _shutdown_components(
+                ui_lifecycle=ui_lifecycle,
+                workspace_controller=workspace_controller,
+                ui_update_boundary=ui_update_boundary,
+                plugin_manager=plugin_manager,
+                engineering_plugin_host=(
+                    engineering_plugin_host
+                    if isinstance(engineering_plugin_host, EngineeringPluginHost)
+                    else None
+                ),
+                motor_dynamics_dashboard=(
+                    motor_dynamics_dashboard
+                    if isinstance(motor_dynamics_dashboard, MotorTelemetryDashboardWidget)
+                    else None
+                ),
+                application=resources.get("application") if isinstance(resources.get("application"), Application) else None,
+                control_workspace=resources.get("control_workspace") if isinstance(resources.get("control_workspace"), ControlWorkspace) else None,
+                protection_workspace=resources.get("protection_workspace") if isinstance(resources.get("protection_workspace"), ProtectionWorkspace) else None,
+                sld_controller=resources.get("sld_controller") if isinstance(resources.get("sld_controller"), SLDController) else None,
+                cleanup_state=resources,
+            )
+        except BaseException:
+            logging.getLogger(__name__).exception(
+                "Application shell teardown reported failures; retrying retained cleanup operations."
+            )
+            _shutdown_components(
+                ui_lifecycle=ui_lifecycle,
+                workspace_controller=workspace_controller,
+                ui_update_boundary=ui_update_boundary,
+                plugin_manager=plugin_manager,
+                engineering_plugin_host=(
+                    engineering_plugin_host
+                    if isinstance(engineering_plugin_host, EngineeringPluginHost)
+                    else None
+                ),
+                motor_dynamics_dashboard=(
+                    motor_dynamics_dashboard
+                    if isinstance(motor_dynamics_dashboard, MotorTelemetryDashboardWidget)
+                    else None
+                ),
+                application=resources.get("application") if isinstance(resources.get("application"), Application) else None,
+                control_workspace=resources.get("control_workspace") if isinstance(resources.get("control_workspace"), ControlWorkspace) else None,
+                protection_workspace=resources.get("protection_workspace") if isinstance(resources.get("protection_workspace"), ProtectionWorkspace) else None,
+                sld_controller=resources.get("sld_controller") if isinstance(resources.get("sld_controller"), SLDController) else None,
+                cleanup_state=resources,
+            )
 
 
 if __name__ == "__main__": raise SystemExit(main())

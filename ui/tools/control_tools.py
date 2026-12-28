@@ -38,20 +38,38 @@ class ControlPlacementTool(ControlToolBase):
 class ControlWiringTool(ControlToolBase):
     TOOL_ID = "control_wire"
 
-    def connect(self, source_component: str, source_output: str, target_component: str, target_input: str) -> Any:
-        return self.execute(ConnectControlSignals(source_component=source_component, source_output=source_output,
-                                                  target_component=target_component, target_input=target_input))
+    def connect(
+        self, source_component: str, source_output: str,
+        target_component: str, target_input: str, *,
+        source_component_instance_id: str, target_component_instance_id: str,
+    ) -> Any:
+        return self.execute(ConnectControlSignals(
+            source_component=source_component, source_output=source_output,
+            target_component=target_component, target_input=target_input,
+            source_component_instance_id=source_component_instance_id,
+            target_component_instance_id=target_component_instance_id,
+        ))
 
-    def disconnect(self, source_component: str, source_output: str, target_component: str, target_input: str) -> Any:
-        return self.execute(DisconnectControlSignals(source_component=source_component, source_output=source_output,
-                                                     target_component=target_component, target_input=target_input))
+    def disconnect(
+        self, source_component: str, source_output: str,
+        target_component: str, target_input: str, *,
+        source_component_instance_id: str, target_component_instance_id: str,
+    ) -> Any:
+        return self.execute(DisconnectControlSignals(
+            source_component=source_component, source_output=source_output,
+            target_component=target_component, target_input=target_input,
+            source_component_instance_id=source_component_instance_id,
+            target_component_instance_id=target_component_instance_id,
+        ))
 
 
 class ControlDeleteTool(ControlToolBase):
     TOOL_ID = "control_delete"
 
-    def delete_component(self, component_id: str) -> Any:
-        return self.execute(RemoveControlComponent(component_id=component_id))
+    def delete_component(self, component_id: str, *, component_instance_id: str) -> Any:
+        return self.execute(RemoveControlComponent(
+            component_id=component_id, component_instance_id=component_instance_id,
+        ))
 
     def delete_rung(self, rung_id: str) -> Any:
         return self.execute(RemoveLadderRung(rung_id=rung_id))
@@ -60,18 +78,40 @@ class ControlDeleteTool(ControlToolBase):
 class ControlMoveTool(ControlToolBase):
     TOOL_ID = "control_move"
 
-    def move(self, component_id: str, rung_id: str, position: int) -> Any:
-        return self.execute(MoveLadderElement(component_id=component_id, rung_id=rung_id, position=position))
+    def move(
+        self, component_id: str, rung_id: str, position: int, *,
+        component_instance_id: str,
+    ) -> Any:
+        return self.execute(MoveLadderElement(
+            component_id=component_id, rung_id=rung_id, position=position,
+            component_instance_id=component_instance_id,
+        ))
 
 
 class ControlDependencyTool(ControlToolBase):
     TOOL_ID = "control_dependency"
 
-    def add(self, source_component: str, target_component: str) -> Any:
-        return self.execute(AddLogicDependency(source_component=source_component, target_component=target_component))
+    def add(
+        self, source_component: str, target_component: str, *,
+        source_component_instance_id: str, target_component_instance_id: str,
+    ) -> Any:
+        return self.execute(AddLogicDependency(
+            source_component=source_component,
+            target_component=target_component,
+            source_component_instance_id=source_component_instance_id,
+            target_component_instance_id=target_component_instance_id,
+        ))
 
-    def remove(self, source_component: str, target_component: str) -> Any:
-        return self.execute(RemoveLogicDependency(source_component=source_component, target_component=target_component))
+    def remove(
+        self, source_component: str, target_component: str, *,
+        source_component_instance_id: str, target_component_instance_id: str,
+    ) -> Any:
+        return self.execute(RemoveLogicDependency(
+            source_component=source_component,
+            target_component=target_component,
+            source_component_instance_id=source_component_instance_id,
+            target_component_instance_id=target_component_instance_id,
+        ))
 
 
 class LadderRungTool(ControlToolBase):

@@ -3,8 +3,22 @@
 import pytest
 
 from core.application.project import ProjectContext
+from core.application.revision import ProjectRevision
+from core.application.study import StudyCaseDefinition
+from core.application.protection_runtime_state import ProtectionRuntimeIdentity, ProtectionRuntimeStateSnapshot
+from core.analysis.dynamic_model_association import DynamicMachineModelAssociation
+from core.solver.dynamics.machine_models import ClassicalMachineParameters
+from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
+from core.solver.power_flow.input import PowerFlowBusType
+from uuid import UUID
+from core.protection.project_configuration import ProtectionFunctionConfiguration, ProtectionProjectConfiguration
+from core.control.component_capabilities import create_control_component
+from core.control.configuration import ControlConfiguration
+from core.control.logic import LadderProgram
 from core.model.bus import Bus
 from core.model.line import Line
+from core.model.relay import Relay
+from core.model.synchronous_machine import SynchronousMachine
 from core.network import Network
 from core.persistence.project_persistence import LoadedProject, ProjectPersistenceError, ProjectPersistenceService
 from core.persistence.migration import ProjectPersistenceMigration, SLDMigrationError, validate_canonical_sld
@@ -607,3 +621,330 @@ def test_draft_network_rejects_malformed_persisted_activation_generation():
             project_id="PROJECT-001",
             activation_generation=1,
         )
+
+
+def test_repeated_project_save_reopen_preserves_endpoint_identity_and_route_geometry(tmp_path):
+    service = ProjectPersistenceService()
+    context = ProjectContext("PROJECT-001", "Identity and Route Round Trip", None)
+    path = tmp_path / "identity-route.gridforge"
+    document = SLDDocument(
+        document_id="SLD-IDENTITY-001",
+        name="Identity SLD",
+        project_id="PROJECT-001",
+    )
+    document.model.create_node("NODE-BUS-A", "BUS-001", 10.0, 20.0)
+    document.model.create_node("NODE-LINE", "LINE-001", 210.0, 20.0)
+    document.model.create_node("NODE-BUS-B", "BUS-002", 410.0, 20.0)
+    source_endpoint = SLDEndpoint(
+        kind=SLDEndpointKind.EQUIPMENT,
+        node_id="NODE-BUS-A",
+        equipment_id="BUS-001",
+        terminal_role="attachment-0",
+    )
+    target_endpoint = SLDEndpoint(
+        kind=SLDEndpointKind.EQUIPMENT,
+        node_id="NODE-LINE",
+        equipment_id="LINE-001",
+        terminal_role="FROM",
+    )
+    bends = ((80.0, 20.0), (80.0, 95.0), (170.0, 95.0))
+    document.model.create_connection(
+        "WIRE-IDENTITY-001",
+        "NODE-BUS-A",
+        "NODE-LINE",
+        source_endpoint=source_endpoint,
+        target_endpoint=target_endpoint,
+        route=SLDRoute("orthogonal", "engineer", bends),
+        properties={
+            "core_connection_id": "CORE-WIRE-001",
+            "connection_kind": "SIMPLE_WIRE",
+            "presentation_owner": "projection",
+        },
+    )
+    service.save(context, _network(), document.to_dict(), path)
+    first = SLDDocument.from_dict(service.load(path).presentation)
+    first_connection = first.model.get_connection("WIRE-IDENTITY-001")
+    assert first_connection.source_endpoint == source_endpoint
+    assert first_connection.target_endpoint == target_endpoint
+    assert first_connection.route.points == bends
+    assert first.model.get_node("NODE-BUS-A").equipment_id == "BUS-001"
+    assert first.model.get_node("NODE-LINE").equipment_id == "LINE-001"
+
+    service.save(context, _network(), first.to_dict(), path)
+    second = SLDDocument.from_dict(service.load(path).presentation)
+    second_connection = second.model.get_connection("WIRE-IDENTITY-001")
+    assert second_connection.source_endpoint == source_endpoint
+    assert second_connection.target_endpoint == target_endpoint
+    assert second_connection.route.points == bends
+    assert second_connection.properties["core_connection_id"] == "CORE-WIRE-001"
+    assert second.model.get_node("NODE-LINE").equipment_id == "LINE-001"
+
+
+def _control_configuration(project_id: str = "PROJECT-001") -> ControlConfiguration:
+    program = LadderProgram("control")
+    program.add_rung("r1")
+    program.add_component(create_control_component("coil", "C-1", {}), rung_id="r1")
+    program.add_component(create_control_component("coil", "C-2", {}), rung_id="r1")
+    source_id = program.engine.component_instance_id("C-1")
+    target_id = program.engine.component_instance_id("C-2")
+    program.engine.connect(
+        "C-1", "OUT", "C-2", "IN",
+        source_component_instance_id=source_id,
+        target_component_instance_id=target_id,
+    )
+    program.engine.add_dependency(
+        "C-1", "C-2",
+        source_component_instance_id=source_id,
+        target_component_instance_id=target_id,
+    )
+    return ControlConfiguration(project_id=project_id, program=program)
+
+def test_whole_project_clone_rebinds_project_provenance_and_preserves_control_incarnations(tmp_path):
+    service = ProjectPersistenceService()
+    source_path = tmp_path / "source.gridforge"
+    clone_path = tmp_path / "clone.gridforge"
+    source_context = ProjectContext("PROJECT-001", "Source", None)
+    source_control = _control_configuration()
+    source_ids = {
+        item.component_id: item.component_instance_id
+        for item in source_control.program.engine.records()
+    }
+    service.save(
+        source_context, _network(), _sld().to_dict(), source_path,
+        control_configuration=source_control,
+    )
+
+    cloned_context = service.duplicate_project(source_path, clone_path, mode="clone")
+    cloned = service.load(clone_path)
+    cloned_ids = {
+        item.component_id: item.component_instance_id
+        for item in cloned.control_configuration.program.engine.records()
+    }
+
+    assert cloned_context.project_id != source_context.project_id
+    assert cloned.context.project_id == cloned_context.project_id
+    assert cloned.context.name == "Source Copy"
+    assert cloned.presentation["project_id"] == cloned_context.project_id
+    assert cloned.control_configuration.project_id == cloned_context.project_id
+    assert cloned_ids == source_ids
+    assert cloned.control_configuration.program.connections()[0].source_component_instance_id == source_ids["C-1"]
+
+
+def test_whole_project_fork_rebinds_project_provenance_and_remaps_control_references(tmp_path):
+    service = ProjectPersistenceService()
+    source_path = tmp_path / "source.gridforge"
+    fork_path = tmp_path / "fork.gridforge"
+    source_context = ProjectContext("PROJECT-001", "Source", None)
+    source_control = _control_configuration()
+    source_ids = {
+        item.component_id: item.component_instance_id
+        for item in source_control.program.engine.records()
+    }
+    service.save(
+        source_context, _network(), _sld().to_dict(), source_path,
+        control_configuration=source_control,
+    )
+
+    fork_context = service.duplicate_project(source_path, fork_path, mode="fork")
+    forked = service.load(fork_path)
+    fork_ids = {
+        item.component_id: item.component_instance_id
+        for item in forked.control_configuration.program.engine.records()
+    }
+
+    assert fork_context.project_id != source_context.project_id
+    assert forked.context.project_id == fork_context.project_id
+    assert forked.presentation["project_id"] == fork_context.project_id
+    assert forked.control_configuration.project_id == fork_context.project_id
+    assert set(fork_ids) == set(source_ids)
+    assert all(source_ids[key] != fork_ids[key] for key in source_ids)
+    connection = forked.control_configuration.program.connections()[0]
+    dependency = forked.control_configuration.program.engine.explicit_dependencies()[0]
+    assert connection.source_component_instance_id == fork_ids["C-1"]
+    assert connection.target_component_instance_id == fork_ids["C-2"]
+    assert dependency.source_component_instance_id == fork_ids["C-1"]
+    assert dependency.target_component_instance_id == fork_ids["C-2"]
+
+
+def test_project_duplication_rejects_existing_target_and_invalid_mode_without_touching_source(tmp_path):
+    service = ProjectPersistenceService()
+    source_path = tmp_path / "source.gridforge"
+    existing_target = tmp_path / "existing.gridforge"
+    service.save(ProjectContext("PROJECT-001", "Source", None), _network(), _sld().to_dict(), source_path)
+    existing_target.mkdir()
+    source_before = (source_path / "project.json").read_bytes()
+
+    with pytest.raises(ProjectPersistenceError, match="target already exists"):
+        service.duplicate_project(source_path, existing_target, mode="clone")
+    with pytest.raises(ValueError, match="mode must be"):
+        service.duplicate_project(source_path, tmp_path / "invalid.gridforge", mode="copy")
+
+    assert (source_path / "project.json").read_bytes() == source_before
+
+
+@pytest.mark.parametrize("mode", ("clone", "fork"))
+def test_project_duplication_resets_source_bound_runtime_provenance(tmp_path, mode):
+    service = ProjectPersistenceService()
+    source_path = tmp_path / "source.gridforge"
+    target_path = tmp_path / f"{mode}.gridforge"
+    source_context = ProjectContext("PROJECT-001", "Source", None)
+
+    network = _network()
+    generator = SynchronousMachine(
+        "GEN-001",
+        name="Generator 1",
+        endpoint=network.get_by_id("bus", "BUS-001"),
+    )
+    network.add_synchronous_machine(generator)
+    network.add_relay(Relay(id="RELAY-001", relay_type="numeric", name="Relay 1"))
+    network.rebuild_topology()
+
+    dynamic_model = DynamicMachineModelAssociation(
+        machine_id="GEN-001",
+        bus_id="BUS-001",
+        model_type="classical",
+        parameters=ClassicalMachineParameters(H=3.0, Xd_prime=0.3),
+        project_id=source_context.project_id,
+        activation_generation=9,
+    )
+    protection = ProtectionProjectConfiguration(source_context.project_id)
+    protection.add(ProtectionFunctionConfiguration(
+        element_id="GEN-001",
+        relay_id="RELAY-001",
+        function_code="32",
+        settings={"generator_id": "GEN-001"},
+    ))
+    protection_snapshot = protection.create_snapshot(activation_generation=9)
+    from core.application.draft.collection import DraftNetworkCollection
+    draft_collection = DraftNetworkCollection(source_context.project_id, 9)
+    draft_collection.ensure_documents(("SLD-001",))
+    draft_collection.require("SLD-001").validation_state = {
+        "errors": ("source-project-only stale validation",),
+        "valid": False,
+    }
+    runtime_state = ProtectionRuntimeStateSnapshot(
+        identity=ProtectionRuntimeIdentity(
+            project_id=source_context.project_id,
+            activation_generation=9,
+            configuration_revision=protection_snapshot.content_identity,
+            relay_id="RELAY-001",
+            element_id="GEN-001",
+            function_code="32",
+            generator_id="GEN-001",
+        ),
+        timestamp_domain="simulation",
+        last_timestamp=1.0,
+        sample_sequences=(1,),
+        producer_clock_epochs=("epoch-1",),
+        pickup_started_at=0.5,
+        operated_latched=False,
+    )
+
+    service.save(
+        source_context,
+        network,
+        _sld().to_dict(),
+        source_path,
+        dynamic_models=(dynamic_model,),
+        protection_configuration=protection_snapshot,
+        protection_runtime_state=(runtime_state.to_dict(),),
+        draft_network_collection=draft_collection,
+    )
+    source_package_before = (source_path / "project.json").read_bytes()
+    source_before = service.load(source_path)
+    assert source_before.protection_runtime_state == (runtime_state.to_dict(),)
+    assert source_before.dynamic_models[0].activation_generation == 9
+    assert source_before.draft_network_collection.activation_generation == 1
+    source_draft_package = service._read_json(source_path / "project.json")["draft_networks"]
+    assert source_draft_package["activation_generation"] == 9
+    assert source_draft_package["documents"][0]["draft_network"]["activation_generation"] == 9
+    assert source_draft_package["documents"][0]["draft_network"]["validation_state"]["valid"] is False
+
+    duplicate_context = service.duplicate_project(
+        source_path, target_path, mode=mode
+    )
+    duplicated = service.load(target_path)
+    source_after = service.load(source_path)
+
+    assert duplicated.context.project_id == duplicate_context.project_id
+    assert duplicated.protection_configuration is not None
+    assert duplicated.protection_configuration.project_id == duplicate_context.project_id
+    assert duplicated.protection_runtime_state == ()
+    assert duplicated.dynamic_models[0].project_id == duplicate_context.project_id
+    assert duplicated.dynamic_models[0].activation_generation == 1
+    duplicated_draft_package = service._read_json(target_path / "project.json")["draft_networks"]
+    assert duplicated_draft_package["project_id"] == duplicate_context.project_id
+    assert duplicated_draft_package["activation_generation"] == 1
+    duplicated_draft = duplicated_draft_package["documents"][0]["draft_network"]
+    assert duplicated_draft["project_id"] == duplicate_context.project_id
+    assert duplicated_draft["activation_generation"] == 1
+    assert duplicated_draft["validation_state"] == {}
+    assert duplicated.draft_network_collection.activation_generation == 1
+    assert source_after.protection_runtime_state == (runtime_state.to_dict(),)
+    assert source_after.dynamic_models[0].project_id == source_context.project_id
+    assert source_after.dynamic_models[0].activation_generation == 9
+    assert (source_path / "project.json").read_bytes() == source_package_before
+
+@pytest.mark.parametrize("mode", ("clone", "fork"))
+def test_project_duplication_rebinds_study_case_revision_provenance(tmp_path, mode):
+    service = ProjectPersistenceService()
+    source_path = tmp_path / "study-source.gridforge"
+    target_path = tmp_path / f"study-{mode}.gridforge"
+    context = ProjectContext("PROJECT-001", "Study Source", None)
+    source_revision = ProjectRevision(
+        model_revision=12,
+        topology_revision=8,
+        presentation_revision=5,
+        persisted_revision=14,
+        instrumentation_revision=6,
+        protection_equipment_revision=3,
+        protection_configuration_revision=4,
+    )
+    study_case = StudyCaseDefinition(
+        study_id=UUID("12345678-1234-5678-1234-567812345678"),
+        project_id=context.project_id,
+        activation_generation=7,
+        source_revision=source_revision,
+        study_type="power_flow",
+        configuration={
+            "configuration": PowerFlowStudyConfiguration(
+                bus_types={
+                    "BUS-001": PowerFlowBusType.SLACK,
+                    "BUS-002": PowerFlowBusType.PQ,
+                },
+                base_mva=100.0,
+            ),
+        },
+        display_name="Base Power Flow",
+        case_revision=3,
+    )
+
+    service.save(
+        context, _network(), _sld().to_dict(), source_path,
+        study_cases=(study_case,),
+    )
+    source_loaded = service.load(source_path)
+    assert source_loaded.study_cases[0].source_revision == source_revision
+    assert source_loaded.study_cases[0].case_revision == 3
+
+    duplicate_context = service.duplicate_project(
+        source_path, target_path, mode=mode,
+    )
+    duplicated = service.load(target_path)
+    preserved_source = service.load(source_path)
+
+    assert duplicated.context.project_id == duplicate_context.project_id
+    assert len(duplicated.study_cases) == 1
+    assert duplicated.study_cases[0].study_id == study_case.study_id
+    assert duplicated.study_cases[0].project_id == duplicate_context.project_id
+    assert duplicated.study_cases[0].activation_generation == 1
+    assert duplicated.study_cases[0].source_revision == ProjectRevision()
+    assert duplicated.study_cases[0].case_fingerprint == study_case.case_fingerprint
+    assert duplicated.study_cases[0].case_revision == 3
+    assert duplicated.presentation_collection["active_document_id"] == "SLD-001"
+    duplicated_document = duplicated.presentation_collection["documents"][0]
+    assert duplicated_document["document_id"] == "SLD-001"
+    assert duplicated_document["project_id"] == duplicate_context.project_id
+    assert preserved_source.study_cases[0].source_revision == source_revision
+    assert preserved_source.study_cases[0].project_id == context.project_id
+    assert preserved_source.presentation_collection["documents"][0]["project_id"] == context.project_id

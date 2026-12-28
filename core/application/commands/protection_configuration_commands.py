@@ -9,8 +9,10 @@ from uuid import UUID, uuid4
 from core.protection.project_configuration import (
     DifferentialProtectionSchemeConfiguration,
     ProtectionFunctionConfiguration,
+    ProtectionZoneConfiguration,
 )
 from core.protection.protection_measurement_binding import ProtectionMeasurementBinding
+from core.protection.instrument_commissioning import ProtectionInstrumentCommissioning
 
 from ..command import Command
 
@@ -21,10 +23,14 @@ BIND_PROTECTION_MEASUREMENT = "protection.bind_measurement"
 UNBIND_PROTECTION_MEASUREMENT = "protection.unbind_measurement"
 CREATE_PROTECTION_MEASUREMENT_BINDING = "protection.create_measurement_binding"
 REBIND_PROTECTION_MEASUREMENT_BINDING = "protection.rebind_measurement_binding"
+COMMISSION_PROTECTION_MEASUREMENT_BINDING = "protection.commission_measurement_binding"
 SET_SYNCHRONISM_CHECK_CONFIGURATION = "protection.set_synchronism_check_configuration"
 CREATE_DIFFERENTIAL_SCHEME = "protection.create_differential_scheme"
 UPDATE_DIFFERENTIAL_SCHEME = "protection.update_differential_scheme"
 DELETE_DIFFERENTIAL_SCHEME = "protection.delete_differential_scheme"
+CREATE_PROTECTION_ZONE = "protection.create_zone"
+UPDATE_PROTECTION_ZONE = "protection.update_zone"
+DELETE_PROTECTION_ZONE = "protection.delete_zone"
 
 
 def _command(command_type: str, payload: dict[str, Any], *, command_id: UUID | None = None,
@@ -51,6 +57,23 @@ class UpdateProtectionConfigurationCommand(Command):
             raise TypeError("configuration must be ProtectionFunctionConfiguration.")
         super().__init__(**_command(UPDATE_PROTECTION_CONFIGURATION, {"configuration": configuration},
                                    command_id=command_id, correlation_id=correlation_id, causation_id=causation_id))
+
+
+class CommissionProtectionMeasurementBindingCommand(Command):
+    """Persist one explicitly validated CT/PT/CVT commissioning record."""
+
+    def __init__(self, *, binding_id: str, commissioning: ProtectionInstrumentCommissioning,
+                 command_id: UUID | None = None, correlation_id: UUID | None = None,
+                 causation_id: UUID | None = None) -> None:
+        if not isinstance(binding_id, str) or not binding_id.strip():
+            raise ValueError("binding_id must be a non-empty string.")
+        if not isinstance(commissioning, ProtectionInstrumentCommissioning):
+            raise TypeError("commissioning must be ProtectionInstrumentCommissioning.")
+        super().__init__(**_command(
+            COMMISSION_PROTECTION_MEASUREMENT_BINDING,
+            {"binding_id": binding_id.strip(), "commissioning": commissioning},
+            command_id=command_id, correlation_id=correlation_id, causation_id=causation_id,
+        ))
 
 
 class BindProtectionMeasurementCommand(Command):
@@ -157,6 +180,51 @@ class DeleteProtectionConfigurationCommand(Command):
 
 
 
+class CreateProtectionZoneCommand(Command):
+    """Create one project-owned Protection zone from explicit canonical identities."""
+
+    def __init__(self, *, zone: ProtectionZoneConfiguration,
+                 command_id: UUID | None = None, correlation_id: UUID | None = None,
+                 causation_id: UUID | None = None) -> None:
+        if not isinstance(zone, ProtectionZoneConfiguration):
+            raise TypeError("zone must be ProtectionZoneConfiguration.")
+        super().__init__(**_command(
+            CREATE_PROTECTION_ZONE,
+            {"zone": zone, "zone_id": zone.zone_id, "project_id": zone.project_id},
+            command_id=command_id, correlation_id=correlation_id, causation_id=causation_id,
+        ))
+
+
+class UpdateProtectionZoneCommand(Command):
+    """Replace one Protection zone while retaining its stable zone identity."""
+
+    def __init__(self, *, zone: ProtectionZoneConfiguration,
+                 command_id: UUID | None = None, correlation_id: UUID | None = None,
+                 causation_id: UUID | None = None) -> None:
+        if not isinstance(zone, ProtectionZoneConfiguration):
+            raise TypeError("zone must be ProtectionZoneConfiguration.")
+        super().__init__(**_command(
+            UPDATE_PROTECTION_ZONE,
+            {"zone": zone, "zone_id": zone.zone_id, "project_id": zone.project_id},
+            command_id=command_id, correlation_id=correlation_id, causation_id=causation_id,
+        ))
+
+
+class DeleteProtectionZoneCommand(Command):
+    """Delete one Protection zone by its canonical project-owned identity."""
+
+    def __init__(self, *, zone_id: str,
+                 command_id: UUID | None = None, correlation_id: UUID | None = None,
+                 causation_id: UUID | None = None) -> None:
+        if not isinstance(zone_id, str) or not zone_id.strip():
+            raise ValueError("zone_id must be a non-empty string.")
+        super().__init__(**_command(
+            DELETE_PROTECTION_ZONE,
+            {"zone_id": zone_id.strip()},
+            command_id=command_id, correlation_id=correlation_id, causation_id=causation_id,
+        ))
+
+
 class CreateDifferentialSchemeCommand(Command):
     def __init__(self, *, scheme: DifferentialProtectionSchemeConfiguration,
                  command_id: UUID | None = None, correlation_id: UUID | None = None,
@@ -217,7 +285,10 @@ class SetSynchronismCheckConfigurationCommand(Command):
 __all__ = [
     "CREATE_PROTECTION_CONFIGURATION", "UPDATE_PROTECTION_CONFIGURATION", "DELETE_PROTECTION_CONFIGURATION", "BIND_PROTECTION_MEASUREMENT", "UNBIND_PROTECTION_MEASUREMENT", "SET_SYNCHRONISM_CHECK_CONFIGURATION",
     "CREATE_DIFFERENTIAL_SCHEME", "UPDATE_DIFFERENTIAL_SCHEME", "DELETE_DIFFERENTIAL_SCHEME",
+    "CREATE_PROTECTION_ZONE", "UPDATE_PROTECTION_ZONE", "DELETE_PROTECTION_ZONE",
+    "CreateProtectionZoneCommand", "UpdateProtectionZoneCommand", "DeleteProtectionZoneCommand",
     "CREATE_PROTECTION_MEASUREMENT_BINDING", "CreateProtectionMeasurementBindingCommand",
+    "COMMISSION_PROTECTION_MEASUREMENT_BINDING", "CommissionProtectionMeasurementBindingCommand",
     "REBIND_PROTECTION_MEASUREMENT_BINDING", "RebindProtectionMeasurementBindingCommand",
     "CreateDifferentialSchemeCommand", "UpdateDifferentialSchemeCommand", "DeleteDifferentialSchemeCommand",
     "CreateProtectionConfigurationCommand", "UpdateProtectionConfigurationCommand",

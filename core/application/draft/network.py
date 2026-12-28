@@ -51,13 +51,19 @@ class DraftEndpointReference:
     scope: str = "draft"
 
     def __post_init__(self) -> None:
-        if self.kind not in {"terminal", "bus", "junction"}:
+        if not isinstance(self.kind, str) or self.kind not in {"terminal", "bus", "junction"}:
             raise ValueError("Draft endpoint kind must be terminal, bus, or junction.")
         if not isinstance(self.object_id, str) or not self.object_id.strip():
             raise ValueError("Draft endpoint object_id must be non-empty.")
         object.__setattr__(self, "object_id", self.object_id.strip())
-        if self.scope not in {"draft", "core"}:
+        if not isinstance(self.scope, str) or self.scope not in {"draft", "core"}:
             raise ValueError("Draft endpoint scope must be draft or core.")
+        for field_name in ("terminal_role", "attachment_id", "equipment_type"):
+            value = getattr(self, field_name)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(
+                    f"Draft endpoint {field_name} must be a string when supplied."
+                )
         if self.kind == "terminal":
             if not isinstance(self.terminal_role, str) or not self.terminal_role.strip():
                 raise ValueError("Draft terminal endpoint requires terminal_role.")
@@ -136,9 +142,42 @@ class DraftEndpointReference:
 
     @classmethod
     def from_value(cls, value: Any) -> "DraftEndpointReference":
-        if isinstance(value, cls): return value
-        if not isinstance(value, Mapping): raise TypeError("Draft endpoint must be a mapping or DraftEndpointReference.")
-        return cls(str(value["kind"]), str(value["object_id"]), value.get("terminal_role"), value.get("attachment_id"), value.get("equipment_type"), str(value.get("scope", "draft")))
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, Mapping):
+            raise TypeError("Draft endpoint must be a mapping or DraftEndpointReference.")
+        allowed_fields = {
+            "kind", "object_id", "terminal_role", "attachment_id",
+            "equipment_type", "scope",
+        }
+        unsupported = set(value) - allowed_fields
+        if unsupported:
+            raise ValueError(
+                f"Draft endpoint contains unsupported fields: {sorted(unsupported)!r}."
+            )
+        for field_name in ("kind", "object_id"):
+            field_value = value.get(field_name)
+            if not isinstance(field_value, str) or not field_value.strip():
+                raise ValueError(
+                    f"Draft endpoint {field_name} must be a non-empty string."
+                )
+        scope = value.get("scope", "draft")
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError("Draft endpoint scope must be a non-empty string.")
+        for field_name in ("terminal_role", "attachment_id", "equipment_type"):
+            field_value = value.get(field_name)
+            if field_value is not None and not isinstance(field_value, str):
+                raise ValueError(
+                    f"Draft endpoint {field_name} must be a string when supplied."
+                )
+        return cls(
+            value["kind"],
+            value["object_id"],
+            value.get("terminal_role"),
+            value.get("attachment_id"),
+            value.get("equipment_type"),
+            scope,
+        )
 
 
 
@@ -165,11 +204,25 @@ class DraftEquipment:
     layer_id: str = "default"
 
     def __post_init__(self) -> None:
-        if not self.draft_id.strip() or not self.equipment_type.strip(): raise ValueError("Draft equipment identity is required.")
-        if not self.command_type.strip() or not self.id_field.strip(): raise ValueError("DraftEquipment requires its canonical command contract.")
-        if not isinstance(self.layer_id, str) or not self.layer_id.strip(): raise ValueError("DraftEquipment requires a non-empty presentation layer_id.")
+        for field_name in ("draft_id", "equipment_type", "display_name", "command_type", "id_field", "layer_id"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(
+                    f"DraftEquipment {field_name} must be a non-empty string."
+                )
+        if not isinstance(self.terminal_contract, (tuple, list)):
+            raise TypeError("DraftEquipment terminal_contract must be a sequence.")
+        if any(not isinstance(role, str) or not role.strip() for role in self.terminal_contract):
+            raise ValueError("DraftEquipment terminal_contract entries must be non-empty strings.")
+        if len(set(self.terminal_contract)) != len(self.terminal_contract):
+            raise ValueError("DraftEquipment terminal_contract entries must be unique.")
+        object.__setattr__(self, "draft_id", self.draft_id.strip())
+        object.__setattr__(self, "equipment_type", self.equipment_type.strip())
+        object.__setattr__(self, "display_name", self.display_name.strip())
+        object.__setattr__(self, "command_type", self.command_type.strip())
+        object.__setattr__(self, "id_field", self.id_field.strip())
         object.__setattr__(self, "layer_id", self.layer_id.strip())
-        object.__setattr__(self, "terminal_contract", tuple(str(x) for x in self.terminal_contract))
+        object.__setattr__(self, "terminal_contract", tuple(role.strip() for role in self.terminal_contract))
         if self.placement is not None:
             if (
                 not isinstance(self.placement, (tuple, list))
@@ -184,13 +237,53 @@ class DraftEquipment:
             if not all(isfinite(value) for value in placement):
                 raise ValueError("Draft equipment placement coordinates must be finite.")
             object.__setattr__(self, "placement", placement)
+        if not isinstance(self.endpoints, Mapping):
+            raise TypeError("DraftEquipment endpoints must be a mapping.")
+        normalized_endpoints: dict[str, DraftEndpointReference] = {}
+        for role, raw_endpoint in self.endpoints.items():
+            if not isinstance(role, str) or not role.strip():
+                raise ValueError("DraftEquipment endpoint-map roles must be non-empty strings.")
+            endpoint = DraftEndpointReference.from_value(raw_endpoint)
+            if (
+                not endpoint.is_terminal
+                or endpoint.object_id != self.draft_id
+                or endpoint.terminal_role != role.strip()
+                or endpoint.equipment_type != self.equipment_type.strip().lower()
+            ):
+                raise ValueError(
+                    f"DraftEquipment endpoint mapping for {role!r} must reference "
+                    "its own matching canonical terminal."
+                )
+            if role.strip() not in self.terminal_contract:
+                raise ValueError(
+                    f"DraftEquipment endpoint mapping role {role!r} is absent from terminal_contract."
+                )
+            normalized_endpoints[role.strip()] = endpoint
+        if not isinstance(self.parameter_mapping, Mapping) or not isinstance(self.endpoint_mapping, Mapping):
+            raise TypeError("DraftEquipment parameter and endpoint mappings must be mappings.")
+        for mapping_name, mapping in (
+            ("parameter_mapping", self.parameter_mapping),
+            ("endpoint_mapping", self.endpoint_mapping),
+        ):
+            if any(
+                not isinstance(key, str) or not key.strip()
+                or not isinstance(value, str) or not value.strip()
+                for key, value in mapping.items()
+            ):
+                raise ValueError(
+                    f"DraftEquipment {mapping_name} keys and values must be non-empty strings."
+                )
         object.__setattr__(self, "engineering_data", _freeze_nested(dict(self.engineering_data)))
-        object.__setattr__(self, "endpoints", MappingProxyType({str(k): DraftEndpointReference.from_value(v) for k, v in self.endpoints.items()}))
+        object.__setattr__(self, "endpoints", MappingProxyType(normalized_endpoints))
         object.__setattr__(self, "presentation", _freeze_nested(dict(self.presentation)))
         object.__setattr__(self, "validation_state", _freeze_nested(dict(self.validation_state)))
         object.__setattr__(self, "parameter_mapping", MappingProxyType(dict(self.parameter_mapping)))
         object.__setattr__(self, "endpoint_mapping", MappingProxyType(dict(self.endpoint_mapping)))
-        required_terminals = tuple(str(role).strip() for role in self.required_connection_terminals)
+        if not isinstance(self.required_connection_terminals, (tuple, list)):
+            raise TypeError("DraftEquipment required_connection_terminals must be a sequence.")
+        if any(not isinstance(role, str) or not role.strip() for role in self.required_connection_terminals):
+            raise ValueError("Required connection terminal names must be non-empty strings.")
+        required_terminals = tuple(role.strip() for role in self.required_connection_terminals)
         if any(not role for role in required_terminals):
             raise ValueError("Required connection terminal names must be non-empty.")
         if len(set(required_terminals)) != len(required_terminals):
@@ -245,18 +338,106 @@ class DraftEquipment:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "DraftEquipment":
+        if not isinstance(data, Mapping):
+            raise TypeError("DraftEquipment snapshot entry must be a mapping.")
+
+        mapping_fields = (
+            "engineering_data", "endpoints", "presentation", "validation_state",
+            "parameter_mapping", "endpoint_mapping", "command_field_dispositions",
+        )
+        mappings: dict[str, Mapping[str, Any]] = {}
+        for field_name in mapping_fields:
+            value = data.get(field_name, {})
+            if not isinstance(value, Mapping):
+                raise ValueError(
+                    f"DraftEquipment {field_name} must be a mapping."
+                )
+            mappings[field_name] = value
+
+        sequence_fields = (
+            "terminal_contract", "required_connection_terminals",
+            "parameter_contract", "conditional_requirements",
+        )
+        sequences: dict[str, tuple[Any, ...]] = {}
+        for field_name in sequence_fields:
+            value = data.get(field_name, ())
+            if not isinstance(value, (tuple, list)):
+                raise ValueError(
+                    f"DraftEquipment {field_name} must be a sequence."
+                )
+            sequences[field_name] = tuple(value)
+
+        for field_name in ("parameter_contract", "conditional_requirements"):
+            if any(not isinstance(item, Mapping) for item in sequences[field_name]):
+                raise ValueError(
+                    f"DraftEquipment {field_name} entries must be mappings."
+                )
+        if any(
+            not isinstance(value, Mapping)
+            for value in mappings["command_field_dispositions"].values()
+        ):
+            raise ValueError(
+                "DraftEquipment command_field_dispositions entries must be mappings."
+            )
+
         placement = data.get("placement")
-        return cls(str(data["draft_id"]), str(data["equipment_type"]), str(data.get("display_name", data["equipment_type"])),
-                    tuple(str(x) for x in data.get("terminal_contract", ())), dict(data.get("engineering_data", {})),
-                    {k: DraftEndpointReference.from_value(v) for k, v in dict(data.get("endpoints", {})).items()},
-                    None if placement is None else (float(placement[0]), float(placement[1])), dict(data.get("presentation", {})),
-                    dict(data.get("validation_state", {})), str(data["command_type"]), str(data["id_field"]),
-                    dict(data.get("parameter_mapping", {})), dict(data.get("endpoint_mapping", {})),
-                    tuple(str(x) for x in data.get("required_connection_terminals", ())),
-                    tuple(dict(x) for x in data.get("parameter_contract", ())),
-                    tuple(dict(x) for x in data.get("conditional_requirements", ())),
-                    {str(k): dict(v) for k, v in dict(data.get("command_field_dispositions", {})).items()},
-                    str(data.get("layer_id", "default")))
+        if placement is not None:
+            if (
+                not isinstance(placement, (tuple, list))
+                or len(placement) != 2
+                or any(
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                    for value in placement
+                )
+            ):
+                raise ValueError(
+                    "DraftEquipment placement must be a numeric (x, y) pair or None."
+                )
+
+        required_text_fields = ("draft_id", "equipment_type", "command_type", "id_field")
+        for field_name in required_text_fields:
+            value = data.get(field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(
+                    f"DraftEquipment snapshot {field_name} must be a non-empty string."
+                )
+        display_name = data.get("display_name", data["equipment_type"])
+        if not isinstance(display_name, str) or not display_name.strip():
+            raise ValueError(
+                "DraftEquipment snapshot display_name must be a non-empty string."
+            )
+        for field_name in ("terminal_contract", "required_connection_terminals"):
+            if any(not isinstance(value, str) or not value.strip() for value in sequences[field_name]):
+                raise ValueError(
+                    f"DraftEquipment snapshot {field_name} entries must be non-empty strings."
+                )
+
+        return cls(
+            data["draft_id"],
+            data["equipment_type"],
+            display_name,
+            tuple(sequences["terminal_contract"]),
+            dict(mappings["engineering_data"]),
+            {
+                key: DraftEndpointReference.from_value(value)
+                for key, value in mappings["endpoints"].items()
+            },
+            None if placement is None else (float(placement[0]), float(placement[1])),
+            dict(mappings["presentation"]),
+            dict(mappings["validation_state"]),
+            data["command_type"],
+            data["id_field"],
+            dict(mappings["parameter_mapping"]),
+            dict(mappings["endpoint_mapping"]),
+            tuple(sequences["required_connection_terminals"]),
+            tuple(dict(value) for value in sequences["parameter_contract"]),
+            tuple(dict(value) for value in sequences["conditional_requirements"]),
+            {
+                str(key): dict(value)
+                for key, value in mappings["command_field_dispositions"].items()
+            },
+            data.get("layer_id", "default"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,7 +460,9 @@ class DraftConnection:
         if not isinstance(self.layer_id, str) or not self.layer_id.strip():
             raise ValueError("DraftConnection requires a non-empty presentation layer_id.")
         object.__setattr__(self, "layer_id", self.layer_id.strip())
-        connection_kind = str(self.connection_kind).strip().lower()
+        if not isinstance(self.connection_kind, str):
+            raise ValueError("DraftConnection connection_kind must be a string.")
+        connection_kind = self.connection_kind.strip().lower()
         if connection_kind != "simple_wire":
             raise ValueError(
                 "DraftConnection represents only a Simple Wire authoring relationship; "
@@ -292,6 +475,10 @@ class DraftConnection:
         # boundary and reject malformed/non-finite coordinates before they
         # reach projection or commit. Keep non-consecutive revisits intact:
         # they may represent an intentional authored route.
+        if not isinstance(self.route, Mapping):
+            raise TypeError("DraftConnection route must be a mapping.")
+        if not isinstance(self.validation_state, Mapping):
+            raise TypeError("DraftConnection validation_state must be a mapping.")
         route = dict(self.route)
         if "points" in route:
             raw_points = route["points"]
@@ -317,8 +504,8 @@ class DraftConnection:
             # Route points are intermediate bends, not endpoint-inclusive
             # polylines; a single bend is a valid authored route.
             route["points"] = tuple(normalized_points)
-        object.__setattr__(self, "route", MappingProxyType(route))
-        object.__setattr__(self, "validation_state", MappingProxyType(dict(self.validation_state)))
+        object.__setattr__(self, "route", _freeze_nested(route))
+        object.__setattr__(self, "validation_state", _freeze_nested(dict(self.validation_state)))
 
     @property
     def source_draft_id(self) -> str: return self.source.object_id
@@ -351,21 +538,61 @@ class DraftConnection:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "DraftConnection":
+        if not isinstance(data, Mapping):
+            raise TypeError("DraftConnection snapshot entry must be a mapping.")
         # Reject the former dual-source representation instead of silently
         # maintaining two independent endpoint identities.
         if "source" not in data or "target" not in data:
-            raise ValueError("DraftConnection requires canonical source and target DraftEndpointReference values.")
-        return cls(str(data["connection_id"]), DraftEndpointReference.from_value(data["source"]), DraftEndpointReference.from_value(data["target"]),
-                    str(data.get("connection_kind", "simple_wire")), dict(data.get("route", {})), dict(data.get("validation_state", {})),
-                    str(data.get("layer_id", "default")))
+            raise ValueError(
+                "DraftConnection requires canonical source and target DraftEndpointReference values."
+            )
+        if "connection_id" not in data:
+            raise ValueError("DraftConnection snapshot requires connection_id.")
+        for field_name in ("route", "validation_state"):
+            value = data.get(field_name, {})
+            if not isinstance(value, Mapping):
+                raise ValueError(
+                    f"DraftConnection {field_name} must be a mapping."
+                )
+        source = DraftEndpointReference.from_value(data["source"])
+        target = DraftEndpointReference.from_value(data["target"])
+        if source == target:
+            raise ValueError("DraftConnection snapshot endpoints must be distinct.")
+        connection_id = data["connection_id"]
+        if not isinstance(connection_id, str) or not connection_id.strip():
+            raise ValueError("DraftConnection snapshot connection_id must be non-empty.")
+        connection_kind = data.get("connection_kind", "simple_wire")
+        if not isinstance(connection_kind, str) or connection_kind.strip().lower() != "simple_wire":
+            raise ValueError("DraftConnection snapshot connection_kind must be 'simple_wire'.")
+        layer_id = data.get("layer_id", "default")
+        if not isinstance(layer_id, str) or not layer_id.strip():
+            raise ValueError("DraftConnection snapshot layer_id must be non-empty.")
+        return cls(
+            connection_id,
+            source,
+            target,
+            connection_kind,
+            dict(data.get("route", {})),
+            dict(data.get("validation_state", {})),
+            layer_id,
+        )
 
 
 class DraftNetwork:
     SCHEMA = 2
     def __init__(self, project_id: str, activation_generation: int):
-        if not str(project_id).strip() or int(activation_generation) < 1: raise ValueError("DraftNetwork requires valid project scope.")
-        self.project_id = str(project_id)
-        self.activation_generation = int(activation_generation)
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError("DraftNetwork project_id must be a non-empty string.")
+        if (
+            isinstance(activation_generation, bool)
+            or not isinstance(activation_generation, int)
+            or activation_generation < 1
+        ):
+            raise ValueError(
+                "DraftNetwork activation_generation must be a positive integer."
+            )
+        self.project_id = project_id
+        self.activation_generation = activation_generation
         self._equipment: dict[str, DraftEquipment] = {}
         self._connections: dict[str, DraftConnection] = {}
         self.validation_state: dict[str, Any] = {}
@@ -399,7 +626,12 @@ class DraftNetwork:
     def require_equipment(self, draft_id: str) -> DraftEquipment: return self._equipment[draft_id]
 
     def add_equipment(self, equipment: DraftEquipment) -> None:
-        if equipment.draft_id in self._equipment: raise ValueError(f"Draft equipment already exists: {equipment.draft_id}")
+        if not isinstance(equipment, DraftEquipment):
+            raise TypeError("equipment must be a DraftEquipment.")
+        if equipment.draft_id in self._equipment:
+            raise ValueError(
+                f"Draft equipment already exists: {equipment.draft_id}"
+            )
         self._equipment[equipment.draft_id] = equipment
         self.validation_state = {}
         self._mark_changed()
@@ -443,14 +675,21 @@ class DraftNetwork:
                 raise ValueError(f"{prefix}Junction endpoints must reference Core topology.")
             if network is not None:
                 try:
-                    junction = network.get_junction(endpoint.object_id)
-                except (KeyError, TypeError, ValueError) as exc:
+                    get_junction = getattr(network, "get_junction", None)
+                    if not callable(get_junction):
+                        raise ValueError(
+                            "Core Network cannot verify Junction membership."
+                        )
+                    junction = get_junction(endpoint.object_id)
+                except Exception as exc:
                     raise ValueError(
-                        f"{prefix}unknown Core Junction {endpoint.object_id!r}."
+                        f"{prefix}Core Junction membership could not be verified "
+                        f"for {endpoint.object_id!r}: {exc}"
                     ) from exc
                 if junction is None:
                     raise ValueError(
-                        f"{prefix}unknown Core Junction {endpoint.object_id!r}."
+                        f"{prefix}Core Junction membership lookup returned no result "
+                        f"for {endpoint.object_id!r}."
                     )
             return
         if endpoint.is_bus:
@@ -483,10 +722,37 @@ class DraftNetwork:
                 return
             raise ValueError(f"{prefix}unsupported Bus endpoint scope {endpoint.scope!r}.")
         if endpoint.scope == "core":
-            if network is None: return
-            from core.network.electrical_boundary import EndpointCompatibility, EndpointCompatibilityError
-            try: EndpointCompatibility.validate_reference(endpoint.to_core_reference(), network)
-            except EndpointCompatibilityError as exc: raise ValueError(f"{prefix}{exc}") from exc
+            if network is None:
+                return
+            from core.network.electrical_boundary import (
+                EndpointCompatibility,
+                EndpointCompatibilityError,
+            )
+            try:
+                core_reference = endpoint.to_core_reference()
+                EndpointCompatibility.validate_reference(core_reference, network)
+                if endpoint.is_terminal:
+                    try:
+                        connectivity = getattr(network, "connectivity", None)
+                        connections_for_endpoint = getattr(
+                            connectivity, "connections_for_endpoint", None
+                        )
+                        if not callable(connections_for_endpoint):
+                            raise ValueError(
+                                "Core Network cannot verify terminal connection occupancy."
+                            )
+                        existing_connections = connections_for_endpoint(core_reference)
+                    except Exception as exc:
+                        raise ValueError(
+                            f"{prefix}Core terminal connection occupancy could not be verified: {exc}"
+                        ) from exc
+                    if existing_connections:
+                        raise ValueError(
+                            f"{prefix}Core terminal {endpoint!r} already participates "
+                            "in a persistent Simple Wire connection."
+                        )
+            except EndpointCompatibilityError as exc:
+                raise ValueError(f"{prefix}{exc}") from exc
             return
         equipment = self._equipment.get(endpoint.object_id)
         if equipment is None: raise ValueError(f"{prefix}unknown draft equipment {endpoint.object_id!r}.")
@@ -533,6 +799,18 @@ class DraftNetwork:
                 raise ValueError("Draft route replacement cannot change connection endpoints.")
         if connection.connection_kind != "simple_wire":
             raise ValueError("Only simple_wire DraftConnection is supported by the canonical authoring contract.")
+        if (
+            network is None
+            and (replacing_connection_id is None or allow_endpoint_replacement)
+            and any(
+                endpoint.scope == "core"
+                for endpoint in (connection.source, connection.target)
+            )
+        ):
+            raise ValueError(
+                f"{connection.connection_id}: creating a wire to a Core endpoint "
+                "requires the active Core Network for membership and occupancy validation."
+            )
         self._validate_endpoint(connection.source, connection_id=connection.connection_id, network=network)
         self._validate_endpoint(connection.target, connection_id=connection.connection_id, network=network)
         if connection.source == connection.target:
@@ -573,14 +851,23 @@ class DraftNetwork:
             EndpointCompatibility,
             EndpointCompatibilityError,
         )
-        if not (connection.source.is_junction or connection.target.is_junction):
-            try:
-                EndpointCompatibility.validate_pair(
-                    connection.source.to_core_reference(),
-                    connection.target.to_core_reference(),
-                )
-            except EndpointCompatibilityError as exc:
-                raise ValueError(f"{connection.connection_id}: {exc}") from exc
+        try:
+            from core.network import TopologyEndpointReference
+
+            def topology_reference(endpoint: DraftEndpointReference):
+                reference = endpoint.to_core_reference()
+                if endpoint.is_junction:
+                    return reference
+                if endpoint.is_bus:
+                    return TopologyEndpointReference.from_bus(reference)
+                return TopologyEndpointReference.from_terminal(reference)
+
+            EndpointCompatibility.validate_topology_pair(
+                topology_reference(connection.source),
+                topology_reference(connection.target),
+            )
+        except EndpointCompatibilityError as exc:
+            raise ValueError(f"{connection.connection_id}: {exc}") from exc
 
         candidate_pair = self._endpoint_pair_key(connection.source, connection.target)
         for existing in self._connections.values():
@@ -593,9 +880,17 @@ class DraftNetwork:
                 )
 
     def add_connection(self, connection: DraftConnection, *, network: Any | None = None) -> None:
+        if not isinstance(connection, DraftConnection):
+            raise TypeError("connection must be a DraftConnection.")
+        if connection.connection_id in self._connections:
+            raise ValueError(
+                f"Draft connection already exists: {connection.connection_id}"
+            )
         self.validate_connection_candidate(connection, network=network)
         # Mutate only after every preflight check succeeds, so a rejected wire
-        # cannot leave partially updated draft state.
+        # cannot leave partially updated draft state. Existing identities are
+        # changed only through replace_connection(), which has explicit
+        # endpoint-replacement semantics.
         self._connections[connection.connection_id] = connection
         self.validation_state = {}
         self._mark_changed()
@@ -675,6 +970,7 @@ class DraftNetwork:
         """Return immutable structural and endpoint diagnostics without mutating draft state."""
         diagnostics: list[DraftValidationDiagnostic] = []
         seen_pairs: set[tuple[DraftEndpointReference, DraftEndpointReference]] = set()
+        seen_terminal_connections: dict[DraftEndpointReference, str] = {}
         for item in self._equipment.values():
             if item.placement is None:
                 diagnostics.append(self._validation_diagnostic(
@@ -727,6 +1023,65 @@ class DraftNetwork:
                     ))
             if not endpoints_valid:
                 continue
+
+            # Reapply the canonical electrical-domain policy to the captured
+            # graph. Authoring-time candidate checks are not a trust boundary:
+            # restored or externally supplied snapshots must receive the same
+            # secondary-terminal and cross-domain checks before Core mutation.
+            from core.network.electrical_boundary import (
+                EndpointCompatibility,
+                EndpointCompatibilityError,
+            )
+            from core.network.topology_endpoint_reference import TopologyEndpointReference
+
+            def topology_reference(endpoint: DraftEndpointReference):
+                reference = endpoint.to_core_reference()
+                if endpoint.is_junction:
+                    return reference
+                if endpoint.is_bus:
+                    return TopologyEndpointReference.from_bus(reference)
+                return TopologyEndpointReference.from_terminal(reference)
+
+            try:
+                EndpointCompatibility.validate_topology_pair(
+                    topology_reference(item.source),
+                    topology_reference(item.target),
+                )
+            except (EndpointCompatibilityError, TypeError, ValueError) as exc:
+                diagnostics.append(self._validation_diagnostic(
+                    document_id=document_id,
+                    code="connection.endpoint_incompatible",
+                    message=f"{item.connection_id}: {exc}",
+                    connection_id=item.connection_id,
+                    target_kind="connection",
+                    corrective_action="Reconnect this wire using two endpoints in the same permitted electrical domain.",
+                ))
+
+            # Revalidate terminal cardinality across the complete captured
+            # graph. Authoring commands enforce this incrementally, but imported,
+            # restored or externally modified snapshots must not bypass it at commit.
+            for endpoint in dict.fromkeys((item.source, item.target)):
+                if not endpoint.is_terminal:
+                    continue
+                previous_connection_id = seen_terminal_connections.get(endpoint)
+                if previous_connection_id is not None:
+                    diagnostics.append(self._validation_diagnostic(
+                        document_id=document_id,
+                        code="connection.terminal_multiple_connections",
+                        message=(
+                            f"{item.connection_id}: terminal {endpoint!r} already "
+                            f"participates in draft connection {previous_connection_id!r}."
+                        ),
+                        connection_id=item.connection_id,
+                        equipment_id=endpoint.object_id,
+                        endpoint_scope=endpoint.scope,
+                        endpoint_kind="terminal",
+                        terminal_role=endpoint.terminal_role,
+                        target_kind="terminal",
+                        corrective_action="Remove the duplicate wire or reconnect it to an available terminal.",
+                    ))
+                else:
+                    seen_terminal_connections[endpoint] = item.connection_id
 
             pair = self._endpoint_pair_key(item.source, item.target)
             if pair in seen_pairs:
@@ -918,6 +1273,37 @@ class DraftNetwork:
         revision: int = 0,
         snapshot_id: str | None = None,
     ) -> "DraftNetwork":
+        if not isinstance(data, Mapping):
+            raise TypeError("DraftNetwork snapshot must be a mapping.")
+        schema = data.get("schema")
+        if isinstance(schema, bool) or not isinstance(schema, int):
+            raise ValueError("DraftNetwork snapshot schema must be an integer.")
+        if schema != cls.SCHEMA:
+            raise ValueError(
+                f"Unsupported DraftNetwork snapshot schema {schema!r}; "
+                f"expected {cls.SCHEMA}."
+            )
+        if "project_id" not in data:
+            raise ValueError("DraftNetwork snapshot is missing required project_id metadata.")
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError("DraftNetwork restore requires a non-empty project_id.")
+        for collection_name in ("equipment", "connections"):
+            if collection_name not in data:
+                raise ValueError(
+                    f"DraftNetwork snapshot is missing required {collection_name} collection."
+                )
+            collection = data[collection_name]
+            if not isinstance(collection, (tuple, list)):
+                raise ValueError(
+                    f"DraftNetwork snapshot {collection_name} must be a sequence."
+                )
+            if any(not isinstance(item, Mapping) for item in collection):
+                raise ValueError(
+                    f"DraftNetwork snapshot {collection_name} entries must be mappings."
+                )
+        validation_state = data.get("validation_state", {})
+        if not isinstance(validation_state, Mapping):
+            raise ValueError("DraftNetwork snapshot validation_state must be a mapping.")
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
             raise ValueError("DraftNetwork revision must be a non-negative integer.")
         if snapshot_id is not None and (not isinstance(snapshot_id, str) or not snapshot_id.strip()):
@@ -927,8 +1313,12 @@ class DraftNetwork:
         # activation_generation is a runtime fencing token, not durable project
         # identity. Validate the saved value as metadata, then rebase the loaded
         # draft onto the caller's newly active runtime generation.
-        persisted_generation = data.get("activation_generation")
-        if persisted_generation is not None and (
+        if "activation_generation" not in data:
+            raise ValueError(
+                "DraftNetwork snapshot is missing required activation_generation metadata."
+            )
+        persisted_generation = data["activation_generation"]
+        if (
             isinstance(persisted_generation, bool)
             or not isinstance(persisted_generation, int)
             or persisted_generation < 1
@@ -937,11 +1327,34 @@ class DraftNetwork:
                 "Persisted DraftNetwork activation_generation must be a positive integer."
             )
         draft = cls(project_id, activation_generation)
-        for item in data.get("equipment", ()): draft.add_equipment(DraftEquipment.from_dict(item))
-        for item in data.get("connections", ()): draft.add_connection(DraftConnection.from_dict(item))
-        draft.validation_state = dict(data.get("validation_state", {}))
+        for item in data.get("equipment", ()):
+            draft.add_equipment(DraftEquipment.from_dict(item))
+        for item in data.get("connections", ()):
+            connection = DraftConnection.from_dict(item)
+            if connection.connection_id in draft._connections:
+                raise ValueError(
+                    "DraftNetwork snapshot contains duplicate connection identity: "
+                    f"{connection.connection_id}"
+                )
+            # Snapshot reconstruction is not a new authoring operation. Keep
+            # the captured graph intact here, then run structural/electrical
+            # graph validation below. Core membership and occupancy are
+            # deliberately deferred until the restored graph is validated
+            # against its active Core Network.
+            draft._connections[connection.connection_id] = connection
+        draft.validation_state = deepcopy(dict(validation_state))
         draft._revision = revision
         draft._snapshot_id = snapshot_id.strip() if snapshot_id is not None else uuid4().hex
+        connection_diagnostics = tuple(
+            item for item in draft.validation_diagnostics()
+            if item.code.startswith("connection.")
+        )
+        if connection_diagnostics:
+            details = "; ".join(item.message for item in connection_diagnostics)
+            raise ValueError(
+                "DraftNetwork snapshot contains an invalid connection graph: "
+                + details
+            )
         return draft
 
     @classmethod

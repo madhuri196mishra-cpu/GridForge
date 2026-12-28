@@ -81,6 +81,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
+from ui.styling import resolve_style_tokens
 from ui.core.qt import (
     QAction,
     QActionGroup,
@@ -557,8 +558,9 @@ class ToolbarPlugin(QObject):
         toolbar.setFloatable(False)
         toolbar.setIconSize(QSize(16, 16))
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        toolbar.setMinimumHeight(34)
-        toolbar.setMaximumHeight(42)
+        tokens = resolve_style_tokens()
+        toolbar.setMinimumHeight(tokens.toolbar_min_height_px)
+        toolbar.setMaximumHeight(tokens.toolbar_max_height_px)
 
         main_window.addToolBar(
             Qt.ToolBarArea.TopToolBarArea,

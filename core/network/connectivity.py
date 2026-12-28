@@ -219,12 +219,11 @@ class ConnectivityStore:
         self._validate_endpoint_membership(endpoint_a, network)
         self._validate_endpoint_membership(endpoint_b, network)
 
-        if endpoint_a.is_terminal and endpoint_b.is_terminal:
-            EndpointCompatibility.validate_pair(
-                endpoint_a.terminal_reference,
-                endpoint_b.terminal_reference,
-                network,
-            )
+        EndpointCompatibility.validate_topology_pair(
+            endpoint_a,
+            endpoint_b,
+            network,
+        )
 
         if connection.connection_id in self._connections:
             raise ConnectivityError(

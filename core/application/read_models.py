@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, is_dataclass
 import hashlib
 import json
 import math
@@ -44,6 +44,40 @@ _CANONICAL_ATTRIBUTES: dict[str, tuple[str, ...]] = {
     "PT": ("primary_voltage_kv", "secondary_voltage_v", "voltage_ratio", "accuracy_class", "burden_va", "phase_displacement_deg", "in_service"),
     "CVT": ("rated_primary_voltage_kv", "rated_secondary_voltage_v", "voltage_ratio", "accuracy_class", "rated_burden_va", "polarity", "frequency_hz", "in_service"),
 }
+
+
+def _find_result_evidence(value: Any, field_name: str, depth: int = 0) -> Any:
+    """Find one canonical evidence mapping in live or archived result envelopes."""
+    if depth > 10:
+        return None
+    if isinstance(value, Mapping):
+        fields_value = value.get("fields")
+        if isinstance(fields_value, Mapping) and field_name in fields_value:
+            return fields_value[field_name]
+        if field_name in value:
+            return value[field_name]
+        for key in ("fields", "values", "short_circuit", "short_circuit_result", "result", "value"):
+            nested = value.get(key)
+            if nested is not None:
+                found = _find_result_evidence(nested, field_name, depth + 1)
+                if found is not None:
+                    return found
+    elif is_dataclass(value) and not isinstance(value, type):
+        direct = getattr(value, field_name, None)
+        if direct is not None:
+            return direct
+        for key in ("value", "result", "short_circuit_result"):
+            nested = getattr(value, key, None)
+            if nested is not None:
+                found = _find_result_evidence(nested, field_name, depth + 1)
+                if found is not None:
+                    return found
+    elif isinstance(value, (tuple, list)):
+        for nested in value:
+            found = _find_result_evidence(nested, field_name, depth + 1)
+            if found is not None:
+                return found
+    return None
 
 
 def _freeze(value: Any, _active: set[int] | None = None) -> Any:
@@ -208,6 +242,7 @@ class InstrumentationWiringReadModel:
     ct_secondary_circuits: tuple[Mapping[str, Any], ...] = ()
     voltage_transformer_secondary_circuits: tuple[Mapping[str, Any], ...] = ()
     endpoint_bindings: tuple[Mapping[str, Any], ...] = ()
+    voltage_transformer_secondary_diagnostics: tuple[Mapping[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.project_id, str) or not self.project_id.strip():
@@ -217,7 +252,7 @@ class InstrumentationWiringReadModel:
         for name in (
             "cables", "cores", "panel_wires", "signals", "signal_bindings", "tag_policy", "endpoint_bindings",
             "connection_hops", "terminal_blocks", "terminal_points", "terminal_accessories", "ct_secondary_circuits",
-            "voltage_transformer_secondary_circuits",
+            "voltage_transformer_secondary_circuits", "voltage_transformer_secondary_diagnostics",
         ):
             values = tuple(getattr(self, name))
             if any(not isinstance(item, Mapping) for item in values):
@@ -610,6 +645,16 @@ class StudyResultReadModel:
     draft_document_id: str | None = None
     draft_snapshot_id: str | None = None
     draft_revision: int | None = None
+    evidence_eligible: bool = False
+    eligibility_reasons: tuple[str, ...] = ()
+    case_revision: int | None = None
+    case_fingerprint: str | None = None
+
+    @property
+    def transformer_earth_return(self) -> Mapping[str, Any]:
+        """Winding-specific earth-return evidence, without recalculation or reinterpretation."""
+        evidence = _find_result_evidence(self.value, "transformer_earth_return")
+        return _freeze(evidence) if isinstance(evidence, Mapping) else MappingProxyType({})
 
     def __post_init__(self) -> None:
         if not isinstance(self.study_id, UUID):
@@ -636,7 +681,49 @@ class StudyResultReadModel:
                 object.__setattr__(self, name, value.strip())
             if isinstance(self.draft_revision, bool) or not isinstance(self.draft_revision, int) or self.draft_revision < 0:
                 raise ValueError("draft_revision must be a non-negative integer.")
+        if self.case_revision is not None and (isinstance(self.case_revision, bool) or not isinstance(self.case_revision, int) or self.case_revision < 1):
+            raise ValueError("case_revision must be positive when supplied.")
+        if self.case_fingerprint is not None and (not isinstance(self.case_fingerprint, str) or len(self.case_fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in self.case_fingerprint)):
+            raise ValueError("case_fingerprint must be a lowercase SHA-256 digest when supplied.")
+        if (self.case_revision is None) != (self.case_fingerprint is None):
+            raise ValueError("Study Case revision and fingerprint must be supplied together.")
+        if not isinstance(self.evidence_eligible, bool):
+            raise TypeError("evidence_eligible must be a boolean.")
+        if not isinstance(self.eligibility_reasons, tuple) or any(
+            not isinstance(reason, str) or not reason.strip() for reason in self.eligibility_reasons
+        ):
+            raise TypeError("eligibility_reasons must be a tuple of non-empty strings.")
+        if self.evidence_eligible and self.eligibility_reasons:
+            raise ValueError("Eligible Study Results cannot carry eligibility refusal reasons.")
+        object.__setattr__(self, "eligibility_reasons", tuple(reason.strip() for reason in self.eligibility_reasons))
         object.__setattr__(self, "metadata", _freeze(self.metadata))
+
+
+def study_evidence_eligibility(
+    *, status: str, metadata: Mapping[str, Any], current: bool,
+    case_revision: int | None = None, case_fingerprint: str | None = None,
+    current_case_revision: int | None = None, current_case_fingerprint: str | None = None,
+) -> tuple[bool, tuple[str, ...]]:
+    """Return stable live-result engineering-evidence eligibility and refusal codes."""
+    reasons: list[str] = []
+    if status != "completed":
+        reasons.append(f"EXECUTION_NOT_COMPLETED:{status or 'unknown'}")
+    if metadata.get("result_discarded") is True:
+        reasons.append("RESULT_DISCARDED")
+    if metadata.get("draft_snapshot_stale") is True:
+        reasons.append("DRAFT_SNAPSHOT_STALE")
+    if case_revision is None or case_fingerprint is None:
+        reasons.append("STUDY_CASE_PROVENANCE_UNAVAILABLE")
+    elif current_case_revision is None or current_case_fingerprint is None:
+        reasons.append("CURRENT_STUDY_CASE_UNAVAILABLE")
+    else:
+        if case_revision != current_case_revision:
+            reasons.append("STUDY_CASE_REVISION_MISMATCH")
+        if case_fingerprint != current_case_fingerprint:
+            reasons.append("STUDY_CASE_FINGERPRINT_MISMATCH")
+    if not current:
+        reasons.append("LIVE_RESULT_NOT_CURRENT")
+    return not reasons, tuple(reasons)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1092,6 +1179,49 @@ class ProtectionReadModel:
 
 
 @dataclass(frozen=True, slots=True)
+class CTTransientExcitationPointReadModel:
+    """Detached excitation-curve coordinate for CT transient authoring."""
+
+    flux_linkage_vs: float
+    magnetizing_current_a: float
+
+
+@dataclass(frozen=True, slots=True)
+class CTTransientModelReadModel:
+    """Engineer-readable, immutable CT transient configuration projection."""
+
+    ct_id: str
+    primary_to_secondary_ratio: float
+    total_secondary_resistance_ohm: float
+    total_secondary_inductance_h: float
+    initial_flux_linkage_vs: float
+    revision: int
+    excitation_curve: tuple[CTTransientExcitationPointReadModel, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.ct_id, str) or not self.ct_id.strip():
+            raise ValueError("CTTransientModelReadModel.ct_id must be non-empty.")
+        object.__setattr__(self, "ct_id", self.ct_id.strip())
+        for name in (
+            "primary_to_secondary_ratio",
+            "total_secondary_resistance_ohm",
+            "total_secondary_inductance_h",
+            "initial_flux_linkage_vs",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"CTTransientModelReadModel.{name} must be finite.")
+        if self.primary_to_secondary_ratio <= 0 or self.total_secondary_resistance_ohm <= 0 or self.total_secondary_inductance_h < 0:
+            raise ValueError("CT transient ratio/resistance must be positive and inductance non-negative.")
+        if isinstance(self.revision, bool) or not isinstance(self.revision, int) or self.revision < 1:
+            raise ValueError("CTTransientModelReadModel.revision must be positive.")
+        points = tuple(self.excitation_curve)
+        if len(points) < 2 or any(not isinstance(point, CTTransientExcitationPointReadModel) for point in points):
+            raise ValueError("CTTransientModelReadModel requires typed excitation-curve points.")
+        object.__setattr__(self, "excitation_curve", points)
+
+
+@dataclass(frozen=True, slots=True)
 class MeasurementChannelConfigurationReadModel:
     """Detached project configuration, separate from live channel telemetry."""
 
@@ -1144,6 +1274,31 @@ class MeasurementChannelConfigurationReadModel:
 
 
 @dataclass(frozen=True, slots=True)
+class MeasurementChannelBindingCommissioningReadModel:
+    """Binding-specific Application projection of authoritative Core commissioning validation."""
+
+    channel_id: str
+    binding_id: str
+    status: str
+    diagnostics: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for field_name in ("channel_id", "binding_id"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"MeasurementChannelBindingCommissioningReadModel.{field_name} must be non-empty.")
+            object.__setattr__(self, field_name, value.strip())
+        status = str(self.status).strip().upper()
+        if status not in {"QUALIFIED", "INVALID", "LEGACY-UNQUALIFIED", "NOT COMMISSIONED", "NOT_REQUIRED"}:
+            raise ValueError("MeasurementChannelBindingCommissioningReadModel.status is unsupported.")
+        object.__setattr__(self, "status", status)
+        diagnostics = tuple(str(item).strip() for item in self.diagnostics)
+        if any(not item for item in diagnostics):
+            raise ValueError("diagnostics must contain non-empty strings.")
+        object.__setattr__(self, "diagnostics", diagnostics)
+
+
+@dataclass(frozen=True, slots=True)
 class MeasurementChannelReadModel:
     """Detached Application snapshot of one live MeasurementChannel sample."""
 
@@ -1160,6 +1315,9 @@ class MeasurementChannelReadModel:
     stale_after: float | None
     producer_id: str | None
     validity: str
+    source_equipment_type: str | None = None
+    commissioning_status: str = "NOT_REQUIRED"
+    commissioning_diagnostics: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.channel_id, str) or not self.channel_id.strip():
@@ -1187,6 +1345,18 @@ class MeasurementChannelReadModel:
             raise ValueError("MeasurementChannelReadModel.stale_after must be finite and non-negative.")
         object.__setattr__(self, "channel_id", self.channel_id.strip())
         object.__setattr__(self, "value", _freeze(self.value))
+        if self.source_equipment_type is not None:
+            if not isinstance(self.source_equipment_type, str) or not self.source_equipment_type.strip():
+                raise ValueError("MeasurementChannelReadModel.source_equipment_type must be non-empty or None.")
+            object.__setattr__(self, "source_equipment_type", self.source_equipment_type.strip().casefold())
+        status = str(self.commissioning_status).strip().upper()
+        if status not in {"NOT_REQUIRED", "QUALIFIED", "NOT COMMISSIONED", "LEGACY-UNQUALIFIED", "INVALID"}:
+            raise ValueError("MeasurementChannelReadModel.commissioning_status is unsupported.")
+        object.__setattr__(self, "commissioning_status", status)
+        diagnostics = tuple(str(item).strip() for item in self.commissioning_diagnostics)
+        if any(not item for item in diagnostics):
+            raise ValueError("commissioning_diagnostics must contain non-empty strings.")
+        object.__setattr__(self, "commissioning_diagnostics", diagnostics)
 
 
 @dataclass(frozen=True, slots=True)

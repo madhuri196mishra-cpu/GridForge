@@ -101,17 +101,39 @@ def prepare_transformer_phase_domain_multiport(
                 "impedance does not match the winding construction."
             )
         earth_node_id = edge.to_node_id if edge.from_node_id == neutral_node_id else edge.from_node_id
-        if not graph.earth_reachable(earth_node_id):
-            raise ValueError(
-                f"Transformer {transformer.id!r} {winding.winding} neutral earth node "
-                "has no explicit path to EARTH_REFERENCE."
-            )
-        return_edges = tuple(
+        return_reference = f"TRANSFORMER-EARTH-RETURN:{transformer.id}:{winding.winding}"
+        earth_return_edges = tuple(
             item for item in graph.connections
             if item.in_service
             and item.kind.value == "EARTH_RETURN"
-            and item.source_reference == f"TRANSFORMER-EARTH-RETURN:{transformer.id}:{winding.winding}"
-            and earth_node_id in {item.from_node_id, item.to_node_id}
+            and item.source_reference == return_reference
+        )
+        earth_reachable = {earth_node_id}
+        frontier = [earth_node_id]
+        earth_adjacency: dict[str, set[str]] = {}
+        for item in earth_return_edges:
+            earth_adjacency.setdefault(item.from_node_id, set()).add(item.to_node_id)
+            earth_adjacency.setdefault(item.to_node_id, set()).add(item.from_node_id)
+        earth_references = {
+            node.node_id for node in graph.nodes
+            if node.kind is PhaseDomainNodeKind.EARTH_REFERENCE
+        }
+        while frontier:
+            current = frontier.pop()
+            if current in earth_references:
+                break
+            for neighbor in earth_adjacency.get(current, ()):
+                if neighbor not in earth_reachable:
+                    earth_reachable.add(neighbor)
+                    frontier.append(neighbor)
+        if not (earth_reachable & earth_references):
+            raise ValueError(
+                f"Transformer {transformer.id!r} {winding.winding} neutral earth node "
+                "has no transformer-owned EARTH_RETURN path to EARTH_REFERENCE."
+            )
+        return_edges = tuple(
+            item for item in earth_return_edges
+            if earth_node_id in {item.from_node_id, item.to_node_id}
         )
         if len(return_edges) != 1 or return_edges[0].impedance_ohm != winding.earth_return_impedance_ohm:
             raise ValueError(

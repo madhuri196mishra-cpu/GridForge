@@ -378,6 +378,7 @@ class MeasurementChannel:
         timestamp_domain: Optional[str] = None,
         sample_sequence: Optional[int] = None,
         acquisition_frame_id: Optional[str] = None,
+        producer_clock_epoch: Optional[str] = None,
         stale_after: Optional[float] = None,
     ) -> None:
 
@@ -387,6 +388,7 @@ class MeasurementChannel:
         self.name = str(name)
         self._sample_update_authority = None
         self.producer_id = None
+        self.producer_clock_epoch = None
 
         if not isinstance(
             signal_type,
@@ -482,13 +484,14 @@ class MeasurementChannel:
             )
         )
         self.acquisition_frame_id = self._validate_acquisition_frame_id(acquisition_frame_id)
+        self.producer_clock_epoch = self._validate_producer_clock_epoch(producer_clock_epoch)
 
         self.stale_after = self._validate_stale_after(
             stale_after
         )
 
     _SAMPLE_STATE_FIELDS = frozenset({
-        "raw_value", "timestamp", "timestamp_domain",
+        "raw_value", "timestamp", "timestamp_domain", "producer_clock_epoch",
         "sample_sequence", "acquisition_frame_id", "quality", "available",
     })
     # A project-managed channel's physical source and engineering contract
@@ -522,6 +525,14 @@ class MeasurementChannel:
     # =================================================================
     # VALIDATION
     # =================================================================
+
+    @staticmethod
+    def _validate_producer_clock_epoch(value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value.strip() or value != value.strip():
+            raise ValueError("producer_clock_epoch must be None or a canonical non-empty string.")
+        return value
 
     @staticmethod
     def _validate_acquisition_frame_id(value: Optional[str]) -> Optional[str]:
@@ -890,6 +901,7 @@ class MeasurementChannel:
         available: Optional[bool] = None,
         sample_sequence: Optional[int] = None,
         acquisition_frame_id: Optional[str] = None,
+        producer_clock_epoch: Optional[str] = None,
     ) -> None:
         """Update one sample; project-managed channels require their service capability."""
         authority = self._sample_update_authority
@@ -901,15 +913,16 @@ class MeasurementChannel:
         validated_timestamp = self._validate_timestamp(timestamp) if timestamp is not None else None
         validated_domain = self._validate_timestamp_domain(timestamp_domain) if timestamp is not None else None
         if authority is not None and (
-            timestamp is None or validated_domain is None or sample_sequence is None
+            timestamp is None or validated_domain is None or sample_sequence is None or producer_clock_epoch is None
         ):
             raise ValueError(
-                "Project-managed samples require timestamp, timestamp_domain and sample_sequence."
+                "Project-managed samples require timestamp, timestamp_domain, producer_clock_epoch and sample_sequence."
             )
         if quality is not None and not isinstance(quality, MeasurementQuality):
             raise TypeError("quality must be a MeasurementQuality.")
         validated_sequence = self._validate_sample_sequence(sample_sequence) if sample_sequence is not None else None
         validated_frame_id = self._validate_acquisition_frame_id(acquisition_frame_id)
+        validated_epoch = self._validate_producer_clock_epoch(producer_clock_epoch) if producer_clock_epoch is not None else None
         self._sample_write_authority = authority
         try:
             self.raw_value = validated_value
@@ -923,6 +936,8 @@ class MeasurementChannel:
             if sample_sequence is not None:
                 self.sample_sequence = validated_sequence
             self.acquisition_frame_id = validated_frame_id
+            if producer_clock_epoch is not None:
+                self.producer_clock_epoch = validated_epoch
         finally:
             self._sample_write_authority = None
 
@@ -1151,6 +1166,8 @@ class MeasurementChannel:
         self.timestamp = self._validate_timestamp(
             timestamp
         )
+        self.timestamp_domain = None
+        self.producer_clock_epoch = None
 
         self.sample_sequence = (
             self._validate_sample_sequence(

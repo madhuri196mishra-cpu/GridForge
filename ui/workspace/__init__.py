@@ -32,6 +32,8 @@ _EXPORTS = {
     "ViewportState": ("ui.workspace.viewport_state", "ViewportState"),
     "ViewportPreferenceStore": ("ui.workspace.viewport_preference_store", "ViewportPreferenceStore"),
     "WorkspaceDefinition": ("ui.workspace.workspace_definition", "WorkspaceDefinition"),
+    "WorkspacePreferences": ("ui.workspace.workspace_preference_store", "WorkspacePreferences"),
+    "WorkspacePreferenceStore": ("ui.workspace.workspace_preference_store", "WorkspacePreferenceStore"),
     "WorkspacePlacement": ("ui.workspace.workspace_legacy", "WorkspacePlacement"),
     "WorkspaceLayout": ("ui.workspace.workspace_layout", "WorkspaceLayout"),
     "WorkspaceManager": ("ui.workspace.workspace_manager", "WorkspaceManager"),

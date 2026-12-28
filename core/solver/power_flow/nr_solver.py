@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 
 from core.solver.common.jacobian import JacobianBuilder
@@ -57,7 +59,9 @@ class NewtonRaphsonSolver:
             va = tuple(float(x) for x in self.runtime_state.va)
         return PowerFlowResult(success=success, iterations=iterations, error=float(error), pv_to_pq=tuple(self._converted_pv), history=tuple(self.history), message=message, voltage_magnitudes=vm, voltage_angles=va, bus_ids=tuple(self.input.bus_ids), snapshot_id=self.input.snapshot_id)
 
-    def solve(self) -> PowerFlowResult:
+    def solve(self, *, should_cancel: Callable[[], bool] | None = None) -> PowerFlowResult:
+        if should_cancel is not None and not callable(should_cancel):
+            raise TypeError("should_cancel must be callable or None.")
         self.options.validate()
         self.linear_solver.regularization = float(self.options.regularization)
         self.q_handler.tolerance = float(self.options.q_limit_tolerance)
@@ -69,11 +73,17 @@ class NewtonRaphsonSolver:
         mismatch_engine, jacobian_builder = self._components()
         last_error = float("inf")
         for iteration in range(1, self.options.max_iterations + 1):
+            if should_cancel is not None and should_cancel():
+                self.runtime_state.message = "Cancelled."
+                return self._result(False, iteration - 1, last_error, "Cancelled.", mismatch_engine)
             self.runtime_state.set_iteration(iteration)
             try:
                 mismatch = np.asarray(mismatch_engine.compute(), dtype=float).reshape(-1)
             except Exception as exc:
                 return self._result(False, iteration, last_error, f"Mismatch calculation failed: {exc}", mismatch_engine)
+            if should_cancel is not None and should_cancel():
+                self.runtime_state.message = "Cancelled."
+                return self._result(False, iteration, last_error, "Cancelled.", mismatch_engine)
             if not np.all(np.isfinite(mismatch)):
                 return self._result(False, iteration, float("inf"), "Mismatch calculation produced NaN or infinite values.", mismatch_engine)
             error = self.runtime_state.set_mismatch(mismatch)

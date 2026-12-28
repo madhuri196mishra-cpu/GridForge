@@ -346,3 +346,50 @@ def test_pt_cvt_palette_drop_starts_shunt_without_shift_insertion_intent(canvas)
     assert calls[1]["primary_conductor_role_a"] == "A"
     assert calls[1]["primary_conductor_role_b"] == "B"
 
+
+
+@pytest.mark.parametrize(
+    ("initial_rotation", "operation", "expected_rotation", "expected_anchor"),
+    [
+        (270.0, "rotate_cw", 0.0, (110.0, 200.0)),
+        (0.0, "rotate_ccw", 270.0, (100.0, 190.0)),
+    ],
+)
+def test_committed_symbol_rotation_persists_orientation_without_moving_node_or_terminal(
+    canvas, monkeypatch, initial_rotation, operation, expected_rotation, expected_anchor
+):
+    from types import SimpleNamespace
+
+    from core.application.services.sld_endpoint_geometry import transform_presentation_anchor
+    from ui.equipment.symbol.symbol_base import SymbolBase
+
+    source = SymbolBase("symbol-1", "breaker", rotation=initial_rotation)
+    node = SimpleNamespace(
+        node_id="node-1",
+        x=100.0,
+        y=200.0,
+        presentation=source,
+    )
+    item = SimpleNamespace(object_id="equipment-1", symbol_instance=source)
+    updates = []
+    canvas.controller = FakeController()
+    canvas.sld_controller = SimpleNamespace(
+        active_document=SimpleNamespace(model=object()),
+        set_node_presentation=lambda node_id, presentation: updates.append(
+            (node_id, presentation)
+        ),
+    )
+    monkeypatch.setattr(canvas, "_selected_draft_equipment", lambda: None)
+    monkeypatch.setattr(canvas, "_selected_presentation_node", lambda: (node, item))
+    monkeypatch.setattr(canvas, "_refresh_contextual_tool_strip", lambda: None)
+
+    assert canvas._apply_contextual_symbol_action(operation) is True
+    assert len(updates) == 1
+    assert updates[0][0] == "node-1"
+    presentation = updates[0][1].to_dict()
+    assert presentation["rotation"] == expected_rotation
+    assert (node.x, node.y) == (100.0, 200.0)
+    assert source.rotation == initial_rotation
+    assert transform_presentation_anchor(
+        (node.x, node.y), (10.0, 0.0), presentation
+    ) == expected_anchor

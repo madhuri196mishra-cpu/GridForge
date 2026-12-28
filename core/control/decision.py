@@ -51,6 +51,10 @@ class ControlDecision:
     triggered_by: str | None = None
     valid: bool = True
     diagnostic: str | None = None
+    interlock_id: str | None = None
+    interlock_input_names: tuple[str, ...] = ()
+    interlock_quality: str | None = None
+    interlock_sources: tuple[tuple[str, str, str, str], ...] = ()
 
     def __post_init__(self) -> None:
         control_id = str(self.control_id).strip()
@@ -85,6 +89,24 @@ class ControlDecision:
             object.__setattr__(self, "triggered_by", str(self.triggered_by).strip() or None)
         if self.diagnostic is not None:
             object.__setattr__(self, "diagnostic", str(self.diagnostic).strip() or None)
+        if self.interlock_id is not None:
+            interlock_id = str(self.interlock_id).strip()
+            if not interlock_id:
+                raise ValueError("interlock_id must be non-empty when provided.")
+            object.__setattr__(self, "interlock_id", interlock_id)
+        input_names = tuple(str(name).strip() for name in self.interlock_input_names)
+        if any(not name for name in input_names) or len(set(input_names)) != len(input_names):
+            raise ValueError("interlock_input_names must contain unique non-empty names.")
+        object.__setattr__(self, "interlock_input_names", input_names)
+        sources = tuple(tuple(str(part).strip() for part in item) for item in self.interlock_sources)
+        if any(len(item) != 4 or any(not part for part in item) for item in sources):
+            raise ValueError("interlock_sources must contain four-part non-empty source identities.")
+        object.__setattr__(self, "interlock_sources", sources)
+        if self.interlock_quality is not None:
+            quality = str(self.interlock_quality).strip().lower()
+            if not quality:
+                raise ValueError("interlock_quality must be non-empty when provided.")
+            object.__setattr__(self, "interlock_quality", quality)
 
     @classmethod
     def trip(
@@ -118,6 +140,10 @@ class ControlDecision:
         simulation_time: float,
         diagnostic: str,
         target_equipment_type: str = ControlTargetType.BREAKER.value,
+        interlock_id: str | None = None,
+        interlock_input_names: tuple[str, ...] = (),
+        interlock_quality: str | None = None,
+        interlock_sources: tuple[tuple[str, str, str, str], ...] = (),
     ) -> "ControlDecision":
         """Create an explicit blocked intent for diagnostics."""
         return cls(
@@ -129,6 +155,10 @@ class ControlDecision:
             simulation_time=simulation_time,
             valid=False,
             diagnostic=diagnostic,
+            interlock_id=interlock_id,
+            interlock_input_names=interlock_input_names,
+            interlock_quality=interlock_quality,
+            interlock_sources=interlock_sources,
         )
 
 

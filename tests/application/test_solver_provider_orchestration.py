@@ -9,6 +9,7 @@ from core.application.solver_provider import (
     SolverAdvanceResult,
     SolverBackend,
     SolverProviderDescriptor,
+    SolverProviderError,
     SolverProviderRegistrationError,
     SolverProviderRegistry,
     SolverRequest,
@@ -61,6 +62,13 @@ def _registry(factory):
     return registry
 
 
+def _orchestrator(registry):
+    """Compose a test orchestrator with explicit Application project authority."""
+    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator.bind_project_scope_provider(lambda: ("test-project", 1))
+    return orchestrator
+
+
 def test_provider_registry_validates_version_backend_and_duplicate_identity():
     registry = _registry(lambda backend: FakeSolver(backend))
     assert registry.descriptor("vendor.generator").contract_version == "1.0.0"
@@ -87,7 +95,7 @@ def test_provider_registry_validates_version_backend_and_duplicate_identity():
 def test_orchestrator_instantiates_independent_instances_and_commits_barrier_exchanges():
     created = []
     registry = _registry(lambda backend: created.append(FakeSolver(backend)) or created[-1])
-    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator = _orchestrator(registry)
     orchestrator.add_solver(
         instance_id="generator-1", provider_id="vendor.generator",
         backend=SolverBackend.GPU, configuration={"machine": "G-1"},
@@ -116,7 +124,7 @@ def test_failed_plugin_step_rolls_back_all_solvers_and_exchange_publication():
         return solver
 
     registry = _registry(factory)
-    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator = _orchestrator(registry)
     orchestrator.add_solver(instance_id="a", provider_id="vendor.generator", backend=SolverBackend.CPU)
     orchestrator.add_solver(instance_id="b", provider_id="vendor.generator", backend=SolverBackend.CPU)
     created[1].fail = True
@@ -132,7 +140,7 @@ def test_failed_plugin_step_rolls_back_all_solvers_and_exchange_publication():
 def test_checkpoint_restores_plugin_state_and_committed_exchange_frame():
     created = []
     registry = _registry(lambda backend: created.append(FakeSolver(backend)) or created[-1])
-    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator = _orchestrator(registry)
     orchestrator.add_solver(instance_id="g", provider_id="vendor.generator", backend=SolverBackend.CPU)
     committed = orchestrator.advance_to(0.25)
     checkpoint = orchestrator.checkpoint()
@@ -152,7 +160,7 @@ def test_solver_must_reach_exact_common_barrier():
             return SolverAdvanceResult(self.time)
 
     registry = _registry(lambda backend: EarlySolver(backend))
-    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator = _orchestrator(registry)
     orchestrator.add_solver(instance_id="early", provider_id="vendor.generator", backend=SolverBackend.CPU)
     with pytest.raises(SolverSynchronizationError):
         orchestrator.advance_to(1.0)
@@ -162,7 +170,7 @@ def test_solver_must_reach_exact_common_barrier():
 def test_orchestrator_rejects_provider_factory_that_reuses_solver_object():
     shared = FakeSolver(SolverBackend.CPU)
     registry = _registry(lambda backend: shared)
-    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator = _orchestrator(registry)
     orchestrator.add_solver(
         instance_id="first", provider_id="vendor.generator", backend=SolverBackend.CPU
     )
@@ -276,7 +284,7 @@ def test_unavailable_or_non_checkpointable_provider_is_not_selected_or_instantia
         ),
         lambda backend: FakeSolver(backend),
     )
-    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator = _orchestrator(registry)
     with pytest.raises(SolverProviderRegistrationError, match="checkpoint and rollback"):
         orchestrator.add_solver(
             instance_id="motor",
@@ -315,7 +323,7 @@ def test_electrical_exchange_frame_carries_per_unit_context_and_freezes_payloads
 def test_network_exchange_resolution_is_part_of_atomic_solver_barrier():
     created = []
     registry = _registry(lambda backend: created.append(FakeSolver(backend)) or created[-1])
-    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator = _orchestrator(registry)
     orchestrator.add_solver(
         instance_id="generator-1",
         provider_id="vendor.generator",
@@ -337,7 +345,7 @@ def test_network_exchange_resolution_is_part_of_atomic_solver_barrier():
 def test_network_solver_failure_rolls_back_plugin_state_and_exchange_frame():
     created = []
     registry = _registry(lambda backend: created.append(FakeSolver(backend)) or created[-1])
-    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator = _orchestrator(registry)
     orchestrator.add_solver(
         instance_id="generator-1",
         provider_id="vendor.generator",
@@ -358,7 +366,7 @@ def test_network_solver_failure_rolls_back_plugin_state_and_exchange_frame():
 
 def test_solver_request_resolution_instantiates_selected_provider_variant():
     registry = _registry(lambda backend: FakeSolver(backend))
-    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator = _orchestrator(registry)
 
     resolution = orchestrator.add_solver_for_request(
         instance_id="generator-auto",
@@ -378,7 +386,7 @@ def test_solver_request_resolution_instantiates_selected_provider_variant():
 def test_topology_revision_change_fails_closed_before_plugin_advancement():
     created = []
     registry = _registry(lambda backend: created.append(FakeSolver(backend)) or created[-1])
-    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator = _orchestrator(registry)
     orchestrator.bind_initial_exchange_frame(
         ElectricalExchangeFrame(epoch=0, time=0.0, topology_revision=12)
     )
@@ -406,7 +414,7 @@ def test_solver_removal_and_composition_close_preserve_or_release_lifecycle():
 
     created = []
     registry = _registry(lambda backend: created.append(ClosableSolver(backend)) or created[-1])
-    orchestrator = MultiPluginSolverOrchestrator(registry)
+    orchestrator = _orchestrator(registry)
     orchestrator.bind_initial_exchange_frame(
         ElectricalExchangeFrame(
             epoch=0,
@@ -435,3 +443,16 @@ def test_solver_removal_and_composition_close_preserve_or_release_lifecycle():
     assert created[1].closed is True
     assert orchestrator.instance_ids == ()
     assert orchestrator.exchange_frame.time == 0.0
+
+
+def test_orchestrator_rejects_solver_creation_without_application_project_authority():
+    registry = _registry(lambda backend: FakeSolver(backend))
+    orchestrator = MultiPluginSolverOrchestrator(registry)
+
+    with pytest.raises(SolverProviderError, match="project scope authority is not configured"):
+        orchestrator.add_solver(
+            instance_id="unscoped-generator",
+            provider_id="vendor.generator",
+            backend=SolverBackend.CPU,
+        )
+    assert orchestrator.instance_ids == ()

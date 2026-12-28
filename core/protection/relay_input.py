@@ -636,6 +636,11 @@ class RelayInput:
         return self._sample_value("timestamp_domain", getattr(self._channel, "timestamp_domain", None))
 
     @property
+    def producer_clock_epoch(self) -> Any:
+        """Return the authenticated producer clock epoch, including cycle snapshots."""
+        return self._sample_value("producer_clock_epoch", getattr(self._channel, "producer_clock_epoch", None))
+
+    @property
     def sample_sequence(self) -> Any:
         """Return the authoritative producer sequence, including cycle snapshots."""
         return self._sample_value("sample_sequence", getattr(self._channel, "sample_sequence", None))
@@ -869,6 +874,8 @@ class RelayInput:
                 validity
             ),
             "timestamp": self.timestamp,
+            "timestamp_domain": self.timestamp_domain,
+            "producer_clock_epoch": self.producer_clock_epoch,
             "sample_sequence": self.sample_sequence,
             "source_id": self.source_id,
             "source_terminal_id": (

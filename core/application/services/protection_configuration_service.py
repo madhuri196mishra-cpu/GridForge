@@ -13,17 +13,24 @@ from dataclasses import replace
 from hashlib import sha256
 import json
 from math import isfinite
+from typing import Any
 
 from core.application.errors import DomainError, ResourceError
 from core.application.results import ApplicationResult
 from core.application.transaction import Transaction
-from core.model import Branch, Bus, CurrentTransformer, EndpointReference, EquipmentType
+from core.model import Branch, Bus, CurrentTransformer, CVT, PT, EndpointReference, EquipmentType
 from core.model.endpoint_reference import is_canonical_bus_attachment_id
 from core.network.connectivity import ConnectivityResolver
 from core.network.topology_endpoint_reference import TopologyEndpointReference
 from core.network.network import Network
-from core.measurement.measurement_channel import MeasurementChannel
+from core.measurement.measurement_channel import MeasurementChannel, MeasurementPhase, MeasurementQuality, MeasurementSignalType
 from core.protection.factory import ProtectionFactory
+from core.protection.earth_fault_64 import ANSI64Settings, ANSI64REFSettings
+from core.protection.differential import (
+    DifferentialCurrentSample,
+    DifferentialProtectionEvaluationReport,
+    evaluate_differential_scheme,
+)
 from core.protection.function_catalog import ProtectionFunctionStatus, get_protection_function
 from core.protection.input_contracts import validate_protection_input_contracts
 from core.protection.protection_measurement_binding import ProtectionMeasurementBinding
@@ -31,6 +38,7 @@ from core.application.synchronism_check import SynchronismCheckProjectConfigurat
 from core.protection.project_configuration import (
     ProtectionFunctionConfiguration,
     DifferentialProtectionSchemeConfiguration,
+    ProtectionZoneConfiguration,
     ProtectionProjectConfiguration,
 )
 
@@ -119,6 +127,72 @@ class ProtectionConfigurationService:
     ) -> tuple[str, ...]:
         """Revalidate persisted CT P1/P2 association identities against live topology."""
         active = self._require_configuration()
+        if active_channels is not None and code == "64REF":
+            expected_inputs = {
+                "phase_residual_current": MeasurementPhase.ZERO_SEQUENCE,
+                "neutral_current": MeasurementPhase.N,
+            }
+            if set(configuration.input_channel_ids) != set(expected_inputs):
+                raise DomainError(
+                    code="PROTECTION_64REF_INPUT_SET_INVALID",
+                    message="ANSI 64REF requires exactly separate phase_residual_current and neutral_current channels.",
+                    details={"element_id": configuration.element_id,
+                             "configured_inputs": sorted(configuration.input_channel_ids),
+                             "required_inputs": sorted(expected_inputs)},
+                )
+            active_network_for_64ref = network
+            if active_network_for_64ref is None and self._network_provider is not None:
+                active_network_for_64ref = self._network_provider()
+            if active_network_for_64ref is None:
+                raise DomainError(
+                    code="PROTECTION_64REF_NETWORK_UNAVAILABLE",
+                    message="ANSI 64REF source validation requires the authoritative Core Network.",
+                    details={"element_id": configuration.element_id},
+                )
+            source_instruments = set()
+            for input_name, expected_phase in expected_inputs.items():
+                channel_id = configuration.input_channel_ids[input_name]
+                channel = active_channels.get(channel_id)
+                if (
+                    channel is None
+                    or channel.signal_type is not MeasurementSignalType.CURRENT
+                    or channel.phase is not expected_phase
+                    or channel.unit != "A"
+                    or not channel.available
+                    or channel.quality is not MeasurementQuality.GOOD
+                    or not channel.source_id
+                ):
+                    raise DomainError(
+                        code="PROTECTION_64REF_CHANNEL_CONTRACT_INVALID",
+                        message=f"ANSI 64REF input {input_name!r} violates its current/phase/unit/quality contract.",
+                        details={"element_id": configuration.element_id, "input_name": input_name,
+                                 "channel_id": channel_id},
+                    )
+                try:
+                    source_instrument = active_network_for_64ref.get_by_identity(channel.source_id)
+                except (KeyError, ValueError) as exc:
+                    raise ResourceError(
+                        code="PROTECTION_64REF_INSTRUMENT_NOT_FOUND",
+                        message=f"ANSI 64REF source CT not found: {channel.source_id}",
+                        details={"element_id": configuration.element_id, "input_name": input_name,
+                                 "instrument_id": channel.source_id},
+                    ) from exc
+                if not isinstance(source_instrument, CurrentTransformer):
+                    raise DomainError(
+                        code="PROTECTION_64REF_SOURCE_NOT_CT",
+                        message="ANSI 64REF inputs must reference authoritative CurrentTransformer instruments.",
+                        details={"element_id": configuration.element_id, "input_name": input_name,
+                                 "instrument_id": channel.source_id,
+                                 "actual_type": type(source_instrument).__name__},
+                    )
+                source_instruments.add(channel.source_id)
+            if len(source_instruments) != 2:
+                raise DomainError(
+                    code="PROTECTION_64REF_SOURCE_IDENTITY_COLLISION",
+                    message="ANSI 64REF phase-residual and neutral-current inputs must come from distinct CT instruments.",
+                    details={"element_id": configuration.element_id,
+                             "source_instrument_ids": sorted(source_instruments)},
+                )
         active_network = network
         if active_network is None and self._network_provider is not None:
             active_network = self._network_provider()
@@ -128,6 +202,28 @@ class ProtectionConfigurationService:
         diagnostics: list[str] = []
         resolver = ConnectivityResolver(active_network)
         for binding in active.measurement_bindings:
+            prefix = f"binding={binding.binding_id!r}, element={binding.protection_element_id!r}"
+            raw_commissioning = binding.metadata.get("instrument_commissioning")
+            if raw_commissioning is None:
+                diagnostics.append(
+                    f"{prefix}: commissioning evidence is missing; instrument-backed Protection measurements "
+                    "cannot be treated as validated engineering inputs."
+                )
+            else:
+                try:
+                    from core.protection.instrument_commissioning import ProtectionInstrumentCommissioning
+                    commissioning = ProtectionInstrumentCommissioning.from_dict(raw_commissioning)
+                    channels = self._measurement_channel_provider() if self._measurement_channel_provider is not None else None
+                    if channels is None or binding.channel_id not in channels:
+                        diagnostics.append(f"{prefix}: commissioned MeasurementChannel is unavailable for provenance revalidation.")
+                    else:
+                        diagnostics.extend(
+                            f"{prefix}: {item}" for item in commissioning.validate_binding(
+                                binding, channels[binding.channel_id]
+                            )
+                        )
+                except (TypeError, ValueError, KeyError) as exc:
+                    diagnostics.append(f"{prefix}: persisted commissioning evidence is invalid: {exc}.")
             if binding.measurement_type.strip().lower() != "current":
                 continue
             prefix = f"binding={binding.binding_id!r}, element={binding.protection_element_id!r}"
@@ -258,14 +354,50 @@ class ProtectionConfigurationService:
     ) -> None:
         if not isinstance(configuration.settings, Mapping): raise TypeError("Protection configuration settings must be a mapping.")
         spec = get_protection_function(configuration.function_code)
-        if spec.status is not ProtectionFunctionStatus.IMPLEMENTED or spec.implementation is None:
-            raise DomainError(code="PROTECTION_FUNCTION_NOT_IMPLEMENTED", message=f"Protection function is not implemented: {configuration.function_code}", details={"function_code": configuration.function_code})
-        ProtectionFactory._build_settings(spec.implementation, configuration.settings)
+        code = str(configuration.function_code).strip().upper()
+        if code in {"64", "64REF"}:
+            if configuration.enabled:
+                raise DomainError(
+                    code="PROTECTION_PARTIAL_FUNCTION_NOT_ACTIVATION_READY",
+                    message=f"ANSI {code} is a partial foundation and cannot be enabled for protection execution.",
+                    details={"element_id": configuration.element_id, "function_code": code},
+                )
+            try:
+                if code == "64":
+                    ANSI64Settings(**dict(configuration.settings))
+                    if configuration.residual_current_input is None:
+                        raise ValueError("ANSI 64 requires an explicit residual_current_input source contract.")
+                else:
+                    ANSI64REFSettings(**dict(configuration.settings))
+                    if configuration.residual_current_input is not None:
+                        raise ValueError("ANSI 64REF requires separate phase-residual and neutral-current channels, not a derived residual source.")
+            except (TypeError, ValueError) as exc:
+                raise DomainError(
+                    code="PROTECTION_PARTIAL_FUNCTION_CONFIGURATION_INVALID",
+                    message=f"ANSI {code} configuration is invalid.",
+                    details={"element_id": configuration.element_id, "diagnostic": str(exc)},
+                ) from exc
+        else:
+            if spec.status is not ProtectionFunctionStatus.IMPLEMENTED or spec.implementation is None:
+                raise DomainError(code="PROTECTION_FUNCTION_NOT_IMPLEMENTED", message=f"Protection function is not implemented: {configuration.function_code}", details={"function_code": configuration.function_code})
+            ProtectionFactory._build_settings(spec.implementation, configuration.settings)
         for name, channel_id in configuration.input_channel_ids.items():
             if not isinstance(name, str) or not name.strip() or not isinstance(channel_id, str) or not channel_id.strip(): raise ValueError("Protection input channel names and IDs must be non-empty strings.")
         active_channels = channels
         if active_channels is None and self._measurement_channel_provider is not None:
             active_channels = self._measurement_channel_provider()
+        if str(configuration.function_code).strip().upper() == "64REF" and active_channels is None:
+            raise DomainError(
+                code="PROTECTION_64REF_CHANNEL_REGISTRY_UNAVAILABLE",
+                message="ANSI 64REF configuration requires the authoritative MeasurementChannel registry.",
+                details={"element_id": configuration.element_id},
+            )
+        if str(configuration.function_code).strip().upper() in {"24", "32"} and active_channels is None:
+            raise DomainError(
+                code="PROTECTION_GENERATOR_MEASUREMENT_REGISTRY_UNAVAILABLE",
+                message="ANSI 24/32 configuration requires the authoritative MeasurementChannel registry.",
+                details={"element_id": configuration.element_id, "function_code": configuration.function_code},
+            )
         if active_channels is not None:
             for name, channel_id in configuration.input_channel_ids.items():
                 if channel_id not in active_channels:
@@ -281,6 +413,52 @@ class ProtectionConfigurationService:
                     message="Protection input binding violates its declared measurement contract.",
                     details={"element_id": configuration.element_id, "diagnostics": contract_diagnostics},
                 )
+            code = str(configuration.function_code).strip().upper()
+            if code in {"24", "32"}:
+                settings = configuration.settings
+                source_specs = (
+                    (("voltage", "voltage_instrument_id"), ("frequency", "frequency_source_id"))
+                    if code == "24" else (("active_power", "instrument_id"),)
+                )
+                for input_name, instrument_setting in source_specs:
+                    channel_id = configuration.input_channel_ids.get(input_name)
+                    if not isinstance(channel_id, str) or channel_id not in active_channels:
+                        continue
+                    channel = active_channels[channel_id]
+                    expected_instrument = settings.get(instrument_setting)
+                    if channel.source_id != expected_instrument:
+                        raise DomainError(
+                            code="PROTECTION_GENERATOR_SOURCE_MISMATCH",
+                            message=f"ANSI {code} input {input_name!r} is not sourced by its explicitly configured instrument.",
+                            details={"element_id": configuration.element_id, "input_name": input_name,
+                                     "channel_id": channel_id, "expected_instrument_id": expected_instrument,
+                                     "actual_instrument_id": channel.source_id},
+                        )
+                    terminal = channel.source_terminal
+                    if (terminal is None or terminal.equipment_id != settings.get("generator_id")
+                            or terminal.terminal_role != settings.get("terminal_role")
+                            or channel.source_terminal_id != settings.get("terminal_id")):
+                        raise DomainError(
+                            code="PROTECTION_GENERATOR_TERMINAL_MISMATCH",
+                            message=f"ANSI {code} input {input_name!r} is not bound to the configured generator terminal.",
+                            details={"element_id": configuration.element_id, "input_name": input_name,
+                                     "channel_id": channel_id, "expected_generator_id": settings.get("generator_id"),
+                                     "expected_terminal_id": settings.get("terminal_id"),
+                                     "expected_terminal_role": settings.get("terminal_role")},
+                        )
+                    expected_polarity = (
+                        settings.get("voltage_channel_polarity")
+                        if code == "24" and input_name == "voltage"
+                        else settings.get("expected_channel_polarity") if code == "32" else None
+                    )
+                    if expected_polarity is not None and channel.polarity != float(expected_polarity):
+                        raise DomainError(
+                            code="PROTECTION_GENERATOR_POLARITY_MISMATCH",
+                            message=f"ANSI {code} input {input_name!r} channel polarity does not match the explicit setting.",
+                            details={"element_id": configuration.element_id, "input_name": input_name,
+                                     "channel_id": channel_id, "expected_polarity": expected_polarity,
+                                     "actual_polarity": channel.polarity},
+                        )
         active_network = network
         if active_network is None and self._network_provider is not None:
             active_network = self._network_provider()
@@ -393,6 +571,100 @@ class ProtectionConfigurationService:
             configuration,
             f"Protection configuration updated: {configuration.element_id}",
             affected_relay_ids=(previous.relay_id, configuration.relay_id),
+        )
+
+    def commission_measurement_binding(
+        self, *, binding_id: str, commissioning: Any, transaction: Transaction
+    ) -> ApplicationResult[ProtectionMeasurementBinding]:
+        """Persist validated CT/PT/CVT commissioning evidence transactionally.
+
+        The binding remains the canonical persistence owner; instrument and
+        MeasurementChannel objects remain authoritative in Core/measurement.
+        """
+        self._require_transaction(transaction)
+        from core.protection.instrument_commissioning import ProtectionInstrumentCommissioning
+        if not isinstance(commissioning, ProtectionInstrumentCommissioning):
+            raise TypeError("commissioning must be ProtectionInstrumentCommissioning.")
+        if not commissioning.is_qualified:
+            raise DomainError(
+                code="PROTECTION_COMMISSIONING_LEGACY_UNQUALIFIED",
+                message="Schema-v1 commissioning evidence is legacy-unqualified and cannot authorize protection measurements. Recommission with explicitly confirmed canonical units.",
+                details={"binding_id": str(binding_id), "schema_version": commissioning.schema_version},
+            )
+        active = self._require_configuration()
+        try:
+            previous = active.get_measurement_binding(str(binding_id).strip())
+        except KeyError as exc:
+            raise ResourceError(
+                code="PROTECTION_MEASUREMENT_BINDING_NOT_FOUND",
+                message=f"Protection measurement binding not found: {binding_id}",
+                details={"binding_id": binding_id},
+            ) from exc
+        channels = self._measurement_channel_provider() if self._measurement_channel_provider is not None else None
+        if channels is None:
+            raise DomainError(
+                code="PROTECTION_COMMISSIONING_CHANNEL_REGISTRY_UNAVAILABLE",
+                message="Instrument commissioning requires the authoritative MeasurementChannel registry.",
+                details={"binding_id": previous.binding_id},
+            )
+        channel = channels.get(previous.channel_id)
+        if channel is None:
+            raise ResourceError(
+                code="PROTECTION_CHANNEL_NOT_FOUND",
+                message=f"Measurement channel not found: {previous.channel_id}",
+                details={"binding_id": previous.binding_id, "channel_id": previous.channel_id},
+            )
+        network = self._network_provider() if self._network_provider is not None else None
+        if network is None:
+            raise DomainError(
+                code="PROTECTION_COMMISSIONING_NETWORK_UNAVAILABLE",
+                message="Instrument commissioning requires the authoritative Core Network.",
+                details={"binding_id": previous.binding_id, "instrument_id": commissioning.instrument_id},
+            )
+        try:
+            instrument = network.get_by_identity(commissioning.instrument_id)
+        except (KeyError, ValueError) as exc:
+            raise ResourceError(
+                code="PROTECTION_COMMISSIONING_INSTRUMENT_NOT_FOUND",
+                message=f"Commissioned instrument not found: {commissioning.instrument_id}",
+                details={"binding_id": previous.binding_id, "instrument_id": commissioning.instrument_id},
+            ) from exc
+        expected_type = {
+            "CT": CurrentTransformer,
+            "PT": PT,
+            "CVT": CVT,
+        }[commissioning.instrument_type]
+        if not isinstance(instrument, expected_type):
+            raise DomainError(
+                code="PROTECTION_COMMISSIONING_INSTRUMENT_TYPE_MISMATCH",
+                message="Commissioning instrument type does not match authoritative Core equipment.",
+                details={"binding_id": previous.binding_id, "instrument_id": commissioning.instrument_id,
+                         "expected_type": commissioning.instrument_type,
+                         "actual_type": type(instrument).__name__},
+            )
+        diagnostics = commissioning.validate_binding(previous, channel)
+        if diagnostics:
+            raise DomainError(
+                code="PROTECTION_INSTRUMENT_COMMISSIONING_INVALID",
+                message="Commissioning evidence does not match the configured protection binding and channel.",
+                details={"binding_id": previous.binding_id, "diagnostics": diagnostics},
+            )
+        # Build and validate the complete immutable replacement before touching
+        # the aggregate. Retain the exact prior binding as the sole inverse.
+        updated = previous.with_commissioning(commissioning)
+        active.replace_measurement_binding(updated)
+        try:
+            transaction.record_undo(
+                lambda previous=previous: active.replace_measurement_binding(previous)
+            )
+        except BaseException:
+            # If the transaction journal refuses the inverse, compensate
+            # immediately so no unjournaled commissioning snapshot survives.
+            active.replace_measurement_binding(previous)
+            raise
+        return self._success(
+            updated,
+            f"Protection instrument commissioning recorded: {previous.binding_id}",
         )
 
     def bind_measurement(self, *, element_id: str, input_name: str, channel_id: str,
@@ -565,7 +837,7 @@ class ProtectionConfigurationService:
                 else frozenset((residual.direct_binding_id,))
             )
         is_residual_source = (
-            element.function_code in {"50N", "51N"}
+            element.function_code in {"50N", "51N", "64"}
             and binding.relay_input_id == "residual_current"
             and binding.binding_id in residual_binding_ids
         )
@@ -984,6 +1256,176 @@ class ProtectionConfigurationService:
             },
         )
 
+    @staticmethod
+    def _network_identity_set(items: Any) -> frozenset[str]:
+        identities = set()
+        for item in tuple(items or ()):
+            value = getattr(item, "id", None)
+            if not isinstance(value, str) or not value.strip():
+                value = getattr(item, "object_id", None)
+            if isinstance(value, str) and value.strip():
+                identities.add(value.strip())
+        return frozenset(identities)
+
+    def _validate_protection_zone_target(
+        self, zone: ProtectionZoneConfiguration
+    ) -> None:
+        active = self._require_configuration()
+        if zone.project_id != active.project_id:
+            raise DomainError(
+                code="PROTECTION_ZONE_PROJECT_MISMATCH",
+                message="Protection zone belongs to a different active project.",
+                details={"zone_id": zone.zone_id, "zone_project_id": zone.project_id,
+                         "active_project_id": active.project_id},
+            )
+        network = self._network_provider() if self._network_provider is not None else None
+        if network is None:
+            raise DomainError(
+                code="PROTECTION_ZONE_NETWORK_UNAVAILABLE",
+                message="Protection zone authoring requires the authoritative Core Network.",
+                details={"zone_id": zone.zone_id},
+            )
+        try:
+            protected_object = network.get_by_identity(zone.protected_object_id)
+        except (KeyError, LookupError, ValueError) as exc:
+            raise ResourceError(
+                code="PROTECTION_ZONE_TARGET_NOT_FOUND",
+                message="Protection zone protected object is not present in the active Core Network.",
+                details={"zone_id": zone.zone_id, "protected_object_id": zone.protected_object_id},
+            ) from exc
+        actual_type = str(
+            getattr(protected_object, "TYPE", getattr(protected_object, "element_type", ""))
+        ).strip().lower()
+        accepted_types = {actual_type} if actual_type else set()
+        # Branch is the Core abstraction for line/cable equipment. Preserve
+        # its generic protected-object identity even when a concrete subclass
+        # exposes a more specific TYPE (or no TYPE field at all).
+        if isinstance(protected_object, Bus):
+            accepted_types.add("bus")
+        if isinstance(protected_object, Branch):
+            accepted_types.add("branch")
+        if zone.protected_object_type not in accepted_types:
+            raise DomainError(
+                code="PROTECTION_ZONE_TARGET_TYPE_MISMATCH",
+                message="Protection zone target type does not match the authoritative Core object.",
+                details={"zone_id": zone.zone_id, "expected_type": zone.protected_object_type,
+                         "actual_types": tuple(sorted(item for item in accepted_types if item))},
+            )
+        relay_ids = self._network_identity_set(getattr(network, "relays", ()))
+        missing_relays = tuple(sorted(set(zone.relay_ids) - relay_ids))
+        if missing_relays:
+            raise ResourceError(
+                code="PROTECTION_ZONE_RELAY_NOT_FOUND",
+                message="Protection zone references Relay equipment absent from the active Core Network.",
+                details={"zone_id": zone.zone_id, "missing_relay_ids": missing_relays},
+            )
+        breaker_ids = self._network_identity_set(getattr(network, "breakers", ()))
+        missing_trip_targets = tuple(sorted(set(zone.trip_target_ids) - breaker_ids))
+        if missing_trip_targets:
+            raise ResourceError(
+                code="PROTECTION_ZONE_TRIP_TARGET_NOT_FOUND",
+                message="Protection zone trip targets must resolve to active Core Breakers.",
+                details={"zone_id": zone.zone_id, "missing_trip_target_ids": missing_trip_targets},
+            )
+
+    @staticmethod
+    def _protection_zone_result(
+        zone: ProtectionZoneConfiguration, message: str
+    ) -> ApplicationResult[ProtectionZoneConfiguration]:
+        return ApplicationResult.success_result(
+            value=zone,
+            message=message,
+            metadata={
+                "object_type": "protection_zone",
+                "object_id": zone.zone_id,
+                "zone_id": zone.zone_id,
+                "protected_object_type": zone.protected_object_type,
+                "protected_object_id": zone.protected_object_id,
+                "relay_ids": zone.relay_ids,
+                "trip_target_ids": zone.trip_target_ids,
+            },
+        )
+
+    def create_protection_zone(
+        self, *, zone: ProtectionZoneConfiguration, transaction: Transaction
+    ) -> ApplicationResult[ProtectionZoneConfiguration]:
+        self._require_transaction(transaction)
+        if not isinstance(zone, ProtectionZoneConfiguration):
+            raise TypeError("zone must be ProtectionZoneConfiguration.")
+        active = self._require_configuration()
+        try:
+            active.get_zone(zone.zone_id)
+        except KeyError:
+            pass
+        else:
+            raise ResourceError(
+                code="PROTECTION_ZONE_ALREADY_EXISTS",
+                message=f"Protection zone already exists: {zone.zone_id}",
+                details={"zone_id": zone.zone_id},
+            )
+        self._validate_protection_zone_target(zone)
+        try:
+            active.add_zone(zone)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DomainError(
+                code="PROTECTION_ZONE_MEMBERSHIP_INVALID",
+                message=f"Protection zone membership is invalid: {exc}",
+                details={"zone_id": zone.zone_id},
+            ) from exc
+        transaction.record_undo(lambda: active.remove_zone(zone.zone_id))
+        return self._protection_zone_result(
+            zone, f"Protection zone created: {zone.zone_id}"
+        )
+
+    def update_protection_zone(
+        self, *, zone: ProtectionZoneConfiguration, transaction: Transaction
+    ) -> ApplicationResult[ProtectionZoneConfiguration]:
+        self._require_transaction(transaction)
+        if not isinstance(zone, ProtectionZoneConfiguration):
+            raise TypeError("zone must be ProtectionZoneConfiguration.")
+        active = self._require_configuration()
+        try:
+            previous = active.get_zone(zone.zone_id)
+        except KeyError as exc:
+            raise ResourceError(
+                code="PROTECTION_ZONE_NOT_FOUND",
+                message=f"Protection zone not found: {zone.zone_id}",
+                details={"zone_id": zone.zone_id},
+            ) from exc
+        self._validate_protection_zone_target(zone)
+        try:
+            active.replace_zone(zone)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DomainError(
+                code="PROTECTION_ZONE_MEMBERSHIP_INVALID",
+                message=f"Protection zone membership is invalid: {exc}",
+                details={"zone_id": zone.zone_id},
+            ) from exc
+        transaction.record_undo(lambda previous=previous: active.replace_zone(previous))
+        return self._protection_zone_result(
+            zone, f"Protection zone updated: {zone.zone_id}"
+        )
+
+    def delete_protection_zone(
+        self, *, zone_id: str, transaction: Transaction
+    ) -> ApplicationResult[ProtectionZoneConfiguration]:
+        self._require_transaction(transaction)
+        if not isinstance(zone_id, str) or not zone_id.strip():
+            raise ValueError("zone_id must be a non-empty string.")
+        active = self._require_configuration()
+        try:
+            previous = active.remove_zone(zone_id.strip())
+        except KeyError as exc:
+            raise ResourceError(
+                code="PROTECTION_ZONE_NOT_FOUND",
+                message=f"Protection zone not found: {zone_id}",
+                details={"zone_id": zone_id},
+            ) from exc
+        transaction.record_undo(lambda: active.add_zone(previous))
+        return self._protection_zone_result(
+            previous, f"Protection zone deleted: {previous.zone_id}"
+        )
+
     def create_differential_scheme(
         self,
         *,
@@ -1076,6 +1518,164 @@ class ProtectionConfigurationService:
                 "object_id": scheme.scheme_id,
                 "protection_element_id": scheme.protection_element_id,
             },
+        )
+
+    def evaluate_differential_scheme(
+        self, *, scheme_id: str, samples: Mapping[str, DifferentialCurrentSample]
+    ) -> DifferentialProtectionEvaluationReport:
+        """Evaluate ANSI 87 from a coherent, explicitly commissioned CT sample set.
+
+        The method is read-only: it produces an engineering report and never
+        operates a breaker or writes relay/output state.
+        """
+        if not isinstance(scheme_id, str) or not scheme_id.strip():
+            raise ValueError("scheme_id must be a non-empty string.")
+        if not isinstance(samples, Mapping):
+            raise TypeError("samples must be keyed by explicit differential measurement binding ID.")
+        active = self._require_configuration()
+        try:
+            scheme = active.get_differential_scheme(scheme_id.strip())
+        except KeyError as exc:
+            raise ResourceError(
+                code="PROTECTION_DIFFERENTIAL_SCHEME_NOT_FOUND",
+                message=f"Differential protection scheme not found: {scheme_id}",
+                details={"scheme_id": scheme_id},
+            ) from exc
+        self._validate_differential_scheme_ownership(active, scheme)
+        network = self._network_provider() if self._network_provider is not None else None
+        channels = self._measurement_channel_provider() if self._measurement_channel_provider is not None else None
+        if network is None or channels is None:
+            raise DomainError(
+                code="PROTECTION_DIFFERENTIAL_CONTEXT_UNAVAILABLE",
+                message="ANSI 87 evaluation requires the active Core Network and authoritative MeasurementChannel registry.",
+                details={"scheme_id": scheme.scheme_id},
+            )
+        topology_diagnostics = self.validate_measurement_binding_associations(network)
+        if topology_diagnostics:
+            raise DomainError(
+                code="PROTECTION_DIFFERENTIAL_CT_TOPOLOGY_INVALID",
+                message="ANSI 87 CT primary-side topology associations require explicit reconciliation.",
+                details={"scheme_id": scheme.scheme_id, "diagnostics": topology_diagnostics},
+            )
+        scenario_ids = set()
+        topology_revisions = set()
+        sample_timestamps = set()
+        instrument_ids = []
+        channel_ids = []
+        for binding_id in scheme.measurement_binding_ids:
+            binding = active.get_measurement_binding(binding_id)
+            sample = samples.get(binding_id)
+            if not isinstance(sample, DifferentialCurrentSample):
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_SAMPLE_MISSING",
+                    message="Every configured CT member requires a typed differential sample.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id},
+                )
+            if binding.measurement_type.strip().lower() != "current":
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_MEMBER_NOT_CURRENT",
+                    message="ANSI 87 members must be current bindings.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id},
+                )
+            try:
+                instrument = network.get_by_identity(binding.instrument_id)
+            except (KeyError, ValueError) as exc:
+                raise ResourceError(
+                    code="PROTECTION_DIFFERENTIAL_CT_NOT_FOUND",
+                    message=f"Differential CT not found: {binding.instrument_id}",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id},
+                ) from exc
+            if not isinstance(instrument, CurrentTransformer):
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_INSTRUMENT_NOT_CT",
+                    message="ANSI 87 member binding must reference an authoritative CurrentTransformer.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "instrument_id": binding.instrument_id, "actual_type": type(instrument).__name__},
+                )
+            channel = channels.get(binding.channel_id)
+            if channel is None:
+                raise ResourceError(
+                    code="PROTECTION_DIFFERENTIAL_CHANNEL_NOT_FOUND",
+                    message=f"Differential MeasurementChannel not found: {binding.channel_id}",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "channel_id": binding.channel_id},
+                )
+            if (
+                channel.source_id != binding.instrument_id
+                or channel.signal_type is not MeasurementSignalType.CURRENT
+                or channel.phase is not MeasurementPhase.THREE_PHASE
+                or channel.unit != "A"
+                or not channel.available
+                or channel.quality is not MeasurementQuality.GOOD
+            ):
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_CHANNEL_CONTRACT_INVALID",
+                    message="ANSI 87 channel must be the bound CT's three-phase current channel in amperes.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "channel_id": binding.channel_id, "source_id": channel.source_id,
+                             "signal_type": str(channel.signal_type), "phase": str(channel.phase),
+                             "unit": channel.unit},
+                )
+            commissioning = binding.commissioning_record
+            if commissioning is None or commissioning.instrument_type != "CT":
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_CT_NOT_COMMISSIONED",
+                    message="ANSI 87 requires explicit CT commissioning evidence for every scheme member.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "instrument_id": binding.instrument_id},
+                )
+            commissioning_diagnostics = commissioning.validate_binding(binding, channel)
+            if commissioning_diagnostics:
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_CT_COMMISSIONING_INVALID",
+                    message="ANSI 87 CT commissioning evidence does not match the live binding/channel.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "diagnostics": commissioning_diagnostics},
+                )
+            if (
+                sample.instrument_id != binding.instrument_id
+                or sample.channel_id != binding.channel_id
+                or sample.primary_current_normalized is not True
+                or sample.reference_basis_id != "PRIMARY_AMPS"
+                or sample.quality != "GOOD"
+                or sample.scenario_id is None
+                or sample.topology_revision is None
+                or sample.sample_timestamp is None
+            ):
+                raise DomainError(
+                    code="PROTECTION_DIFFERENTIAL_SAMPLE_PROVENANCE_INVALID",
+                    message="ANSI 87 sample requires exact instrument/channel identity, GOOD quality, coherent time/topology and verified primary-amp normalization.",
+                    details={"scheme_id": scheme.scheme_id, "binding_id": binding_id,
+                             "reference_basis_id": sample.reference_basis_id,
+                             "instrument_id": sample.instrument_id, "channel_id": sample.channel_id,
+                             "quality": sample.quality, "primary_current_normalized": sample.primary_current_normalized},
+                )
+            scenario_ids.add(sample.scenario_id)
+            topology_revisions.add(sample.topology_revision)
+            sample_timestamps.add(sample.sample_timestamp)
+            instrument_ids.append(binding.instrument_id)
+            channel_ids.append(binding.channel_id)
+        if len(scenario_ids) != 1 or len(topology_revisions) != 1 or len(sample_timestamps) != 1:
+            raise DomainError(
+                code="PROTECTION_DIFFERENTIAL_SAMPLE_COHERENCE_INVALID",
+                message="ANSI 87 CT samples must share one scenario, topology revision and sample timestamp.",
+                details={"scheme_id": scheme.scheme_id, "scenario_ids": sorted(scenario_ids),
+                         "topology_revisions": sorted(topology_revisions),
+                         "sample_timestamps": sorted(sample_timestamps)},
+            )
+        result = evaluate_differential_scheme(scheme, samples=samples)
+        return DifferentialProtectionEvaluationReport(
+            scheme_id=scheme.scheme_id,
+            protection_element_id=scheme.protection_element_id,
+            protected_object_type=scheme.protected_object_type,
+            protected_object_id=scheme.protected_object_id,
+            scenario_id=next(iter(scenario_ids)),
+            topology_revision=next(iter(topology_revisions)),
+            sample_timestamp=next(iter(sample_timestamps)),
+            input_binding_ids=scheme.measurement_binding_ids,
+            instrument_ids=tuple(instrument_ids),
+            channel_ids=tuple(channel_ids),
+            result=result,
         )
 
     def delete_differential_scheme(

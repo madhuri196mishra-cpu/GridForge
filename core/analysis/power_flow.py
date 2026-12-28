@@ -11,6 +11,7 @@ Author: Subhendu Mishra
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Optional
 
 from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
@@ -87,9 +88,9 @@ class PowerFlowAnalysis:
             )
         return cls.from_prepared(prepared, options)
 
-    def solve(self) -> PowerFlowResult:
+    def solve(self, *, should_cancel: Callable[[], bool] | None = None) -> PowerFlowResult:
         """Execute the numerical study and retain the numerical PU result."""
-        self._result = self.solver.solve()
+        self._result = self.solver.solve(should_cancel=should_cancel)
         return self._result
 
     def to_engineering_result(self) -> EngineeringPowerFlowResult:
@@ -103,6 +104,7 @@ class PowerFlowAnalysis:
             self.prepared.input.bus_ids,
             self.prepared.bus_voltage_bases,
             expected_snapshot_id=self.prepared.input.snapshot_id,
+            prepared=self.prepared,
         )
 
     @property

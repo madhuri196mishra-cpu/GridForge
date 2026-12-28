@@ -306,7 +306,7 @@ class ProtectionRuntime:
                     ) from exc
                 relay_inputs[name] = RelayInput(name, channel)
 
-            if item.function_code in {"50N", "51N"}:
+            if item.function_code in {"50N", "51N", "64"}:
                 if item.residual_current_input is None:
                     raise ValueError(
                         f"ANSI {item.function_code} element '{item.element_id}' requires an explicit residual_current_input configuration."

@@ -11,8 +11,10 @@ from dataclasses import dataclass, field
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ui.styling import resolve_style_tokens
 from ui.core.qt import QVBoxLayout, QPushButton, QLabel, QWidget
 from ui.tools.tool_definition import ToolDefinition
+from core.control.component_capabilities import CONTROL_COMPONENT_CAPABILITIES
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,22 +81,20 @@ class ControlToolRegistry:
 
     @staticmethod
     def _candidates() -> tuple[ControlToolDescriptor, ...]:
-        return (
-            ControlToolDescriptor("contact.no", "Normally Open Contact", "Contacts", "", "control.add_component", "normally_open_contact"),
-            ControlToolDescriptor("contact.nc", "Normally Closed Contact", "Contacts", "", "control.add_component", "normally_closed_contact"),
-            ControlToolDescriptor("coil", "Coil", "Coils", "", "control.add_component", "coil"),
-            ControlToolDescriptor("set", "Set Coil", "Coils", "", "control.add_component", "set_coil"),
-            ControlToolDescriptor("reset", "Reset Coil", "Coils", "", "control.add_component", "reset_coil"),
-            ControlToolDescriptor("timer.ton", "TON Timer", "Timers", "", "control.add_component", "ton_timer"),
-            ControlToolDescriptor("timer.tof", "TOF Timer", "Timers", "", "control.add_component", "tof_timer"),
-            ControlToolDescriptor("timer.tp", "TP Timer", "Timers", "", "control.add_component", "tp_timer"),
-            ControlToolDescriptor("latch", "Latch / SR", "Memory", "", "control.add_component", "latch"),
-            ControlToolDescriptor("and", "AND", "Logic", "", "control.add_component", "and_gate"),
-            ControlToolDescriptor("or", "OR", "Logic", "", "control.add_component", "or_gate"),
-            ControlToolDescriptor("not", "NOT", "Logic", "", "control.add_component", "not_gate"),
-            ControlToolDescriptor("xor", "XOR", "Logic", "", "control.add_component", "xor_gate"),
-            ControlToolDescriptor("logic.interlock", "Interlock", "Protection / Interlock", "", "control.add_component", "interlock"),
-            ControlToolDescriptor("comparator.undervoltage", "Undervoltage Comparator", "Comparators", "", "control.add_component", "undervoltage_comparator", {"pickup": 0.0, "pickup_unit": "V"}),
+        component_tools = tuple(
+            ControlToolDescriptor(
+                capability.tool_id,
+                capability.display_name,
+                capability.category,
+                capability.icon,
+                "control.add_component",
+                capability.component_type,
+                capability.default_configuration,
+            )
+            for capability in CONTROL_COMPONENT_CAPABILITIES.values()
+            if capability.palette_available
+        )
+        workflow_tools = (
             ControlToolDescriptor("control.interlock", "Control Interlock", "Control", "", "control.add_interlock"),
             ControlToolDescriptor("signal.connect", "Connect Signal", "Control", "", "control.connect_signals"),
             ControlToolDescriptor("signal.disconnect", "Disconnect Signal", "Control", "", "control.disconnect_signals"),
@@ -102,6 +102,8 @@ class ControlToolRegistry:
             ControlToolDescriptor("component.move", "Move Component", "Control", "", "control.move_element"),
             ControlToolDescriptor("component.remove", "Remove Component", "Control", "", "control.remove_component"),
         )
+        return component_tools + workflow_tools
+
 
 
 class ControlToolPalette(QWidget):
@@ -117,23 +119,42 @@ class ControlToolPalette(QWidget):
         self._application = application
         self._on_selected = on_selected
         self._buttons: dict[str, QPushButton] = {}
+        self.setAccessibleName("Control engineering tool palette")
+        self.setAccessibleDescription(
+            "Select a Control engineering tool to place or edit the corresponding Ladder component. "
+            "Tools are grouped by engineering category."
+        )
         self._registry = ControlToolRegistry.create_default(application=application)
         self._descriptors = self._registry.descriptors()
+        tokens = resolve_style_tokens()
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Control Tools", self))
         categories: dict[str, list[ControlToolDescriptor]] = {}
         for descriptor in self._descriptors:
             categories.setdefault(descriptor.category, []).append(descriptor)
+        focus_buttons: list[QPushButton] = []
         for category, descriptors in categories.items():
-            layout.addWidget(QLabel(category, self))
+            heading = QLabel(category, self)
+            heading.setAccessibleName(f"{category} Control tool category")
+            heading.setAccessibleDescription(f"Control engineering tools in the {category} category.")
+            layout.addWidget(heading)
             for descriptor in descriptors:
                 button = QPushButton(descriptor.display_name, self)
                 button.setObjectName("ControlToolButton")
-                button.setMinimumHeight(30)
+                button.setMinimumHeight(tokens.control_height_px)
                 button.setToolTip(f"{descriptor.display_name} ({descriptor.icon})")
+                button.setAccessibleName(f"{descriptor.display_name} Control tool")
+                button.setAccessibleDescription(
+                    f"Select the {descriptor.display_name} tool in the {category} category. "
+                    f"Tool identity: {descriptor.tool_id}. Activates the existing Control tool selection workflow."
+                )
+                button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
                 button.clicked.connect(lambda _checked=False, d=descriptor: self._on_selected(d))
                 layout.addWidget(button)
                 self._buttons[descriptor.tool_id] = button
+                focus_buttons.append(button)
+        for previous, current in zip(focus_buttons, focus_buttons[1:]):
+            QWidget.setTabOrder(previous, current)
         layout.addStretch(1)
 
     @property

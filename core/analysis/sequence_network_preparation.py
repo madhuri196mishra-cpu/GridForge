@@ -30,18 +30,73 @@ class SequenceNetworkPreparation:
             raise ValueError("base_mva must be finite and greater than zero.")
         self.network = network
         self.base_mva = None if base_mva is None else float(base_mva)
-        self.topology_snapshot = topology_snapshot
-        if self.topology_snapshot is None:
+        if topology_snapshot is None:
             self.network.rebuild_topology()
-            self.topology_snapshot = self.network.topology_snapshot
-            if self.topology_snapshot is None:
-                raise ValueError('Sequence preparation requires a canonical TopologySnapshot.')
+            topology_snapshot = self.network.topology_snapshot
+            if topology_snapshot is None:
+                raise ValueError("Sequence preparation requires a canonical TopologySnapshot.")
+        self.topology_snapshot = self._validate_topology_snapshot(network, topology_snapshot)
+
+    @staticmethod
+    def _validate_topology_snapshot(network: Any, supplied: TopologySnapshot) -> TopologySnapshot:
+        """Require supplied topology to match the captured Network's current canonical view."""
+        if not isinstance(supplied, TopologySnapshot):
+            raise TypeError("topology_snapshot must be a Core TopologySnapshot.")
+        if getattr(network, "topology_dirty", True):
+            raise ValueError(
+                "Sequence preparation cannot use a supplied topology snapshot while the Network topology is dirty; "
+                "rebuild the captured Network topology first."
+            )
+        canonical = getattr(network, "topology_snapshot", None)
+        if not isinstance(canonical, TopologySnapshot):
+            raise ValueError(
+                "Sequence preparation requires the captured Network's canonical TopologySnapshot; "
+                "the Network has no valid current topology."
+            )
+        provenance_fields = (
+            ("project_id", supplied.project_id, canonical.project_id),
+            ("activation_generation", supplied.activation_generation, canonical.activation_generation),
+            ("topology_revision", supplied.topology_revision, canonical.topology_revision),
+        )
+        for name, actual, expected in provenance_fields:
+            if actual != expected:
+                raise ValueError(
+                    f"Sequence preparation topology provenance mismatch for {name}: "
+                    f"supplied={actual!r}, Network={expected!r}."
+                )
+        content_fields = (
+            ("bus_ids", supplied.bus_ids, canonical.bus_ids),
+            ("bus_adjacency", dict(supplied.bus_adjacency), dict(canonical.bus_adjacency)),
+            ("equipment_bus_attachments", supplied.equipment_bus_attachments, canonical.equipment_bus_attachments),
+            ("conductive_edges", supplied.conductive_edges, canonical.conductive_edges),
+            ("instrument_primary_paths", supplied.instrument_primary_paths, canonical.instrument_primary_paths),
+            ("islands", supplied.islands, canonical.islands),
+        )
+        for name, actual, expected in content_fields:
+            if actual != expected:
+                raise ValueError(
+                    f"Sequence preparation topology content mismatch for {name}; "
+                    "the supplied snapshot does not describe the captured Network."
+                )
+        return canonical
 
     def prepare(self, sequences: Iterable[str] = ("positive", "negative", "zero")) -> SequenceNetwork:
         """Prepare the requested sequence networks without mutating Core."""
         requested = tuple(self._normalize_sequence(value) for value in sequences)
         if not requested:
             raise ValueError("At least one sequence is required.")
+        instrument_paths = tuple(self.topology_snapshot.instrument_primary_paths)
+        if instrument_paths:
+            omitted = tuple(
+                f"{item.equipment_type.upper()}:{item.equipment_id}"
+                for item in instrument_paths
+            )
+            raise ValueError(
+                "Sequence-network preparation cannot proceed while active "
+                "CT/PT/CVT primary paths lack explicit sequence-network "
+                f"equivalents: {', '.join(omitted)}. Refusing to omit "
+                "instrument primary impedance or measurement shunt behavior."
+            )
         bus_ids = tuple(self.topology_snapshot.bus_ids)
         if not bus_ids:
             raise ValueError("TopologySnapshot must contain at least one Bus for sequence preparation.")

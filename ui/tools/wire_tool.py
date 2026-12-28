@@ -114,6 +114,15 @@ class WireTool(ToolBase):
             return False
 
         if self._preview.source_endpoint is None:
+            presentation = getattr(self.application, "presentation", None)
+            document_id = getattr(presentation, "document_id", None)
+            if not isinstance(document_id, str) or not document_id.strip():
+                self._report_feedback("Simple Wire requires an active SLD document. Open or activate an SLD document, then start the wire again.")
+                return False
+            # Bind the first endpoint to the document that owns this gesture.
+            # Waiting until target preflight would allow a document switch
+            # between clicks to silently combine identities from two SLDs.
+            self._preflight_document_id = document_id.strip()
             self._failure_reason = ""
             self._preview.begin(endpoint)
             self._route_points = ()
@@ -157,7 +166,7 @@ class WireTool(ToolBase):
                 valid=False,
                 reason=reason,
             )
-            self._report_feedback(reason)
+            self._report_targeted_feedback(reason, snap_result)
             self._show_preview()
             return False
         preflight = self._preflight_connection_candidate(endpoint_pair[0], endpoint_pair[1])
@@ -166,14 +175,14 @@ class WireTool(ToolBase):
             self._failure_reason = reason
             self._preview.update_target(endpoint_pair[1], valid=False, reason=reason)
             self._update_terminal_marker_feedback(self._start_snap, snap_result, target_state="invalid_target")
-            self._report_feedback(reason)
+            self._report_targeted_feedback(reason, snap_result)
             self._show_preview()
             return False
 
         if not self._calculate_auto_route(position, snap_result):
             self._preview.update_target(endpoint_pair[1], valid=False, reason=self._failure_reason)
             self._update_terminal_marker_feedback(self._start_snap, snap_result, target_state="invalid_target")
-            self._report_feedback(self._failure_reason)
+            self._report_targeted_feedback(self._failure_reason, snap_result)
             self._show_preview()
             return False
         presentation_route = self._route_payload_from_points(self._route_points)
@@ -191,17 +200,11 @@ class WireTool(ToolBase):
             # in the canvas instead of re-raising through Qt's event handler.
             self._last_command_result = exc
             detail = str(getattr(exc, "message", "") or exc).strip()
-            self._failure_reason = f"Connection was not created: {detail}"
-            self._preview.update_target(
+            self._report_connection_rejection(
+                f"Connection was not created: {detail}",
                 endpoint_pair[1],
-                valid=False,
-                reason=self._failure_reason,
+                snap_result,
             )
-            self._update_terminal_marker_feedback(
-                self._start_snap, snap_result, target_state="invalid_target"
-            )
-            self._report_feedback(self._failure_reason)
-            self._show_preview()
             return False
 
         self._last_command_result = result
@@ -211,16 +214,11 @@ class WireTool(ToolBase):
             reason = str(getattr(result, "message", "") or "").strip()
             if not reason:
                 reason = "The Application rejected the connection command."
-            self._failure_reason = f"Connection was not created: {reason}"
-            self._preview.update_target(
+            self._report_connection_rejection(
+                f"Connection was not created: {reason}",
                 endpoint_pair[1],
-                valid=False,
-                reason=self._failure_reason,
+                snap_result,
             )
-            self._update_terminal_marker_feedback(
-                self._start_snap, snap_result, target_state="invalid_target"
-            )
-            self._show_preview()
             return False
         self._clear_state()
         return True
@@ -380,6 +378,30 @@ class WireTool(ToolBase):
                         attachment_id=presentation_hit.attachment_id,
                         object_tolerance=tolerance,
                     )
+                # An explicit terminal marker is a semantic hit, not a hint
+                # for nearest-point acquisition. Terminal blocks/points and
+                # unknown terminal kinds are not Simple Wire endpoints; never
+                # downgrade them to a generic snap that could select a nearby
+                # breaker terminal or Bus attachment by distance.
+                return None
+            if (
+                presentation_hit.kind is CanvasHitKind.NODE
+                and getattr(presentation_hit, "node_kind", None) == "bus"
+            ):
+                bus_id = presentation_hit.object_id
+                if not isinstance(bus_id, str) or not bus_id.strip():
+                    return None
+                exact_bus_snap = getattr(snap_system, "snap_bus_attachment", None)
+                if not callable(exact_bus_snap):
+                    raise TypeError("SnapSystem must resolve an explicitly selected Bus attachment.")
+                # A Bus body hit is constrained to that Bus. If none of its
+                # canonical attachments is within tolerance, reject the hit;
+                # never acquire a different nearby Bus/equipment terminal.
+                return exact_bus_snap(
+                    scene_position,
+                    bus_id=bus_id,
+                    object_tolerance=getattr(event, "endpoint_snap_tolerance_scene", None),
+                )
         snap = getattr(snap_system, "snap", None)
         if not callable(snap):
             raise TypeError("SnapSystem must provide snap().")
@@ -439,7 +461,6 @@ class WireTool(ToolBase):
         target_snap: Any,
         presentation_route: dict | None = None,
     ) -> Any:
-        del source_snap, target_snap
         if endpoint_from is None or endpoint_to is None:
             raise ValueError("WireTool requires two canonical electrical endpoint references.")
         if endpoint_from == endpoint_to:
@@ -461,8 +482,13 @@ class WireTool(ToolBase):
                     reason=f"These endpoints are already connected by {existing_id}.",
                 )
                 self._show_preview()
-                self._report_feedback(
-                    f"Wire not created: these endpoints are already connected ({existing_id})."
+                # The duplicate is an existing draft connection, but the
+                # user gesture is anchored to the exact target snap. Navigate
+                # to that terminal through the existing diagnostic locator;
+                # do not invent a connection-selection identity for drafts.
+                self._report_targeted_feedback(
+                    f"Wire not created: these endpoints are already connected ({existing_id}).",
+                    target_snap,
                 )
                 return None
             from uuid import uuid4
@@ -768,6 +794,53 @@ class WireTool(ToolBase):
         # Keep both endpoint entries even when they coincide at wire start;
         # PreviewLayer safely omits zero-length graphics segments.
         return tuple(points)
+
+    def _report_connection_rejection(
+        self,
+        message: str,
+        endpoint: Any,
+        snap_result: Any,
+    ) -> None:
+        """Keep command failures on one targeted, non-mutating feedback path."""
+        detail = str(message).strip() or "The Application rejected the connection command."
+        self._failure_reason = detail
+        self._preview.update_target(endpoint, valid=False, reason=detail)
+        self._update_terminal_marker_feedback(
+            self._start_snap, snap_result, target_state="invalid_target"
+        )
+        self._report_targeted_feedback(detail, snap_result)
+        self._show_preview()
+
+    def _report_targeted_feedback(self, message: str, snap_result: Any = None) -> None:
+        """Target a rejected wire gesture at its exact terminal or equipment node."""
+        identity = None
+        domain = "node"
+        if snap_result is not None:
+            source = getattr(snap_result, "source", None)
+            object_id = getattr(snap_result, "object_id", None)
+            if object_id is None:
+                object_id = getattr(source, "object_id", None)
+            normalized_id = str(object_id).strip() if object_id is not None else ""
+            terminal_role = getattr(snap_result, "terminal_name", None)
+            draft_id = getattr(snap_result, "draft_id", None)
+            if draft_id is not None:
+                normalized_id = str(draft_id).strip()
+                terminal_role = getattr(snap_result, "draft_terminal_role", None)
+                if normalized_id and isinstance(terminal_role, str) and terminal_role.strip():
+                    identity = (normalized_id, "DRAFT_TERMINAL", terminal_role.strip())
+                    domain = "terminal"
+            elif normalized_id and isinstance(terminal_role, str) and terminal_role.strip():
+                # Committed EquipmentTerminalMarkerItem.object_id is the
+                # canonical (equipment_id, terminal_role) selection identity.
+                identity = (normalized_id, terminal_role.strip())
+                domain = "terminal"
+            elif normalized_id:
+                identity = normalized_id
+        reporter = getattr(self.controller, "show_targeted_diagnostic", None)
+        if identity is not None and callable(reporter):
+            reporter(message, identity, domain)
+            return
+        self._report_feedback(message)
 
     def _report_feedback(self, message: str) -> None:
         for name in ("show_status_message", "set_status_message", "notify_user"):

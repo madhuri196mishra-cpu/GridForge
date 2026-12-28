@@ -154,6 +154,15 @@ class EndpointIdentityAdapter:
         ):
             raise ValueError("Optional presentation terminal_id must be a non-empty string when supplied.")
 
+        if not isinstance(source, EquipmentItem):
+            raise ValueError(
+                "Committed terminal snaps must originate from a canonical EquipmentItem."
+            )
+        if str(getattr(source, "object_id", "")) != str(object_id):
+            raise ValueError(
+                "Equipment snap object identity does not match its registered presentation source."
+            )
+
         endpoint_reference = getattr(source, "endpoint_reference", None)
         if endpoint_reference is not None:
             # A presentation source may already carry the canonical immutable
@@ -205,9 +214,6 @@ class EndpointIdentityAdapter:
                 f"matches={len(matches)}."
             )
 
-        if endpoint_reference is not None:
-            return endpoint_reference
-
         canonical_type = next(
             (
                 candidate
@@ -220,6 +226,14 @@ class EndpointIdentityAdapter:
             raise ValueError(
                 f"Unsupported snapped equipment type: {equipment_type!r}"
             )
+        if endpoint_reference is not None:
+            if endpoint_reference.equipment_type is not canonical_type:
+                raise ValueError(
+                    "Presentation EndpointReference equipment type does not match "
+                    "the snapped equipment read model."
+                )
+            return endpoint_reference
+
         return EndpointReference.terminal(
             equipment_type=canonical_type,
             equipment_id=str(object_id),

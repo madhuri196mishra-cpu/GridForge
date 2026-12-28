@@ -31,7 +31,7 @@ from uuid import UUID, uuid4
 import numpy as np
 
 from core.application.revision import ProjectRevision
-from core.application.study import StudyResult
+from core.application.study import StudyExecutionManifest, StudyResult
 from core.analysis.transient_scenario import (
     PowerFlowOperatingPointSnapshot,
     TransientEventScenarioItem,
@@ -55,7 +55,7 @@ from core.solver.short_circuit.result import (
 
 
 ARCHIVE_FORMAT = "GridForgeStudyResult"
-ARCHIVE_SCHEMA_VERSION = 9
+ARCHIVE_SCHEMA_VERSION = 11
 
 
 class StudyResultArchiveError(RuntimeError):
@@ -118,10 +118,24 @@ class StudyResultArchiveVerification:
     scanned_count: int
     valid_record_ids: tuple[UUID, ...]
     invalid_records: tuple[tuple[str, str], ...]
+    archive_present: bool = True
+    scope_present: bool = True
 
     @property
     def is_valid(self) -> bool:
-        return not self.invalid_records
+        """Missing and partially corrupt scopes are not integrity-valid."""
+        return self.status in {"empty", "verified"}
+
+    @property
+    def status(self) -> str:
+        """Stable lifecycle classification for the Reports integrity indicator."""
+        if not self.archive_present or not self.scope_present:
+            return "missing"
+        if self.invalid_records:
+            return "partial"
+        if self.scanned_count == 0:
+            return "empty"
+        return "verified"
 
 
 def _qualified_name(value: Any) -> str:
@@ -707,6 +721,22 @@ class StudyResultArchive:
             "draft_document_id": result.draft_document_id,
             "draft_snapshot_id": result.draft_snapshot_id,
             "draft_revision": result.draft_revision,
+            "execution_manifest": (None if result.execution_manifest is None else {
+                "manifest_version": result.execution_manifest.manifest_version,
+                "study_id": str(result.execution_manifest.study_id),
+                "project_id": result.execution_manifest.project_id,
+                "activation_generation": result.execution_manifest.activation_generation,
+                "study_type": result.execution_manifest.study_type,
+                "source_revision": cls._revision_payload(result.execution_manifest.source_revision),
+                "topology_revision": result.execution_manifest.topology_revision,
+                "solver_provenance_status": result.execution_manifest.solver_provenance_status,
+                "solver_resolutions": _encode_value(result.execution_manifest.solver_resolutions),
+                "draft_document_id": result.execution_manifest.draft_document_id,
+                "draft_snapshot_id": result.execution_manifest.draft_snapshot_id,
+                "draft_revision": result.execution_manifest.draft_revision,
+                "case_revision": result.execution_manifest.case_revision,
+                "case_fingerprint": result.execution_manifest.case_fingerprint,
+            }),
         }
 
     def save(self, result: StudyResult) -> ArchivedStudyResult:
@@ -798,6 +828,8 @@ class StudyResultArchive:
                 if schema_version < 5
                 else legacy_payload_fields | {"draft_document_id", "draft_snapshot_id", "draft_revision"}
             )
+            if schema_version >= 10:
+                expected_payload_fields = expected_payload_fields | {"execution_manifest"}
             if set(payload) != expected_payload_fields:
                 raise StudyResultArchiveError("Study Result archive payload contains missing or unknown fields.")
             unsigned = {key: envelope[key] for key in ("format", "schema_version", "record_id", "saved_at", "payload")}
@@ -866,6 +898,73 @@ class StudyResultArchive:
             metadata = _decode_value(payload.get("metadata", {}), schema_version=schema_version)
             if not isinstance(metadata, Mapping):
                 raise StudyResultArchiveError("Restored Study Result metadata must be an object.")
+            manifest = None
+            if schema_version >= 10 and payload.get("execution_manifest") is not None:
+                manifest_data = payload["execution_manifest"]
+                manifest_base_fields = {
+                    "manifest_version", "study_id", "project_id", "activation_generation",
+                    "study_type", "source_revision", "topology_revision",
+                    "solver_provenance_status", "solver_resolutions",
+                    "draft_document_id", "draft_snapshot_id", "draft_revision",
+                }
+                manifest_case_fields = {"case_revision", "case_fingerprint"}
+                if not isinstance(manifest_data, Mapping):
+                    raise StudyResultArchiveError("Persisted StudyExecutionManifest must be an object.")
+                supplied_manifest_fields = set(manifest_data)
+                legacy_manifest_fields = manifest_base_fields
+                current_manifest_fields = manifest_base_fields | manifest_case_fields
+                if schema_version >= 11:
+                    valid_manifest_fields = supplied_manifest_fields == current_manifest_fields
+                else:
+                    # Schema 10 was emitted both before and after Study Case
+                    # provenance was added to the writer. Accept either exact
+                    # shape so existing records remain readable, but never
+                    # accept a partial case_revision/case_fingerprint pair.
+                    valid_manifest_fields = frozenset(supplied_manifest_fields) in {
+                        frozenset(legacy_manifest_fields),
+                        frozenset(current_manifest_fields),
+                    }
+                if not valid_manifest_fields:
+                    raise StudyResultArchiveError("Persisted StudyExecutionManifest has missing or unknown fields.")
+                manifest_revision_data = manifest_data["source_revision"]
+                manifest_revision_fields = {
+                    "model_revision", "topology_revision", "presentation_revision",
+                    "persisted_revision", "instrumentation_revision",
+                    "protection_equipment_revision", "protection_configuration_revision",
+                }
+                if not isinstance(manifest_revision_data, Mapping) or set(manifest_revision_data) != manifest_revision_fields:
+                    raise StudyResultArchiveError("Persisted StudyExecutionManifest revision has missing or unknown fields.")
+                try:
+                    manifest_revision = ProjectRevision(
+                        model_revision=manifest_revision_data["model_revision"],
+                        topology_revision=manifest_revision_data["topology_revision"],
+                        presentation_revision=manifest_revision_data["presentation_revision"],
+                        persisted_revision=manifest_revision_data["persisted_revision"],
+                        instrumentation_revision=manifest_revision_data["instrumentation_revision"],
+                        protection_equipment_revision=manifest_revision_data["protection_equipment_revision"],
+                        protection_configuration_revision=manifest_revision_data["protection_configuration_revision"],
+                    )
+                    raw_resolutions = _decode_value(manifest_data["solver_resolutions"], schema_version=schema_version)
+                    if not isinstance(raw_resolutions, tuple) or any(not isinstance(item, Mapping) for item in raw_resolutions):
+                        raise ValueError("solver_resolutions must be a sequence of objects")
+                    manifest = StudyExecutionManifest(
+                        manifest_version=manifest_data["manifest_version"],
+                        study_id=UUID(str(manifest_data["study_id"])),
+                        project_id=manifest_data["project_id"],
+                        activation_generation=manifest_data["activation_generation"],
+                        study_type=manifest_data["study_type"],
+                        source_revision=manifest_revision,
+                        topology_revision=manifest_data["topology_revision"],
+                        solver_provenance_status=manifest_data["solver_provenance_status"],
+                        solver_resolutions=raw_resolutions,
+                        draft_document_id=manifest_data["draft_document_id"],
+                        draft_snapshot_id=manifest_data["draft_snapshot_id"],
+                        draft_revision=manifest_data["draft_revision"],
+                        case_revision=manifest_data.get("case_revision"),
+                        case_fingerprint=manifest_data.get("case_fingerprint"),
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise StudyResultArchiveError(f"Persisted StudyExecutionManifest is invalid: {exc}") from exc
             result = StudyResult(
                 study_id=study_id,
                 project_id=project_id,
@@ -879,6 +978,7 @@ class StudyResultArchive:
                 draft_document_id=payload.get("draft_document_id"),
                 draft_snapshot_id=payload.get("draft_snapshot_id"),
                 draft_revision=payload.get("draft_revision"),
+                execution_manifest=manifest,
             )
             record_id = UUID(str(envelope["record_id"]))
             if path.name != f"{result.study_id}.{record_id}.json":
@@ -901,7 +1001,16 @@ class StudyResultArchive:
         *,
         activation_generation: int | None = None,
         study_id: UUID | None = None,
+        skip_invalid_records: bool = False,
     ) -> tuple[ArchivedStudyResult, ...]:
+        """Load scoped records; optionally omit corrupt entries for diagnostic listings.
+
+        Exact-record retrieval remains strict. Diagnostic callers must pair a
+        tolerant listing with verify() so omitted records remain visible as
+        integrity findings rather than being silently treated as absent.
+        """
+        if not isinstance(skip_invalid_records, bool):
+            raise TypeError("skip_invalid_records must be a bool.")
         project_id = project_id.strip() if isinstance(project_id, str) else project_id
         project_dir = self._root / self._project_key(project_id)
         if activation_generation is not None and (
@@ -912,25 +1021,166 @@ class StudyResultArchive:
             raise ValueError("activation_generation must be a positive integer.")
         if study_id is not None and not isinstance(study_id, UUID):
             raise TypeError("study_id must be a UUID or None.")
+        if project_dir.is_symlink():
+            raise StudyResultArchiveError(
+                "Study Result archive project scope is a symbolic link; retrieval refuses to follow it."
+            )
         if not project_dir.exists():
             return ()
+        if not project_dir.is_dir():
+            raise StudyResultArchiveError(
+                "Study Result archive project scope exists but is not a directory."
+            )
         if activation_generation is None:
-            generation_dirs = tuple(item for item in project_dir.iterdir() if item.is_dir())
+            try:
+                with os.scandir(project_dir) as entries:
+                    generation_dirs = tuple(
+                        Path(item.path) for item in entries
+                        if item.is_dir(follow_symlinks=False)
+                    )
+            except OSError as exc:
+                raise StudyResultArchiveError(
+                    f"Unable to enumerate Study Result archive generations: {exc}"
+                ) from exc
         else:
-            generation_dirs = (project_dir / str(activation_generation),)
+            generation_dir = project_dir / str(activation_generation)
+            if generation_dir.is_symlink():
+                raise StudyResultArchiveError(
+                    "Study Result archive generation scope is a symbolic link; retrieval refuses to follow it."
+                )
+            generation_dirs = (generation_dir,)
         prefix = f"{study_id}." if study_id is not None else ""
         records: list[ArchivedStudyResult] = []
         for directory in generation_dirs:
             if not directory.exists():
                 continue
+            if directory.is_symlink():
+                if skip_invalid_records:
+                    continue
+                raise StudyResultArchiveError(
+                    f"Study Result archive generation {directory.name} is a symbolic link; retrieval refuses to follow it."
+                )
+            if not directory.exists():
+                continue
+            if not directory.is_dir():
+                if skip_invalid_records:
+                    continue
+                raise StudyResultArchiveError(
+                    f"Study Result archive generation {directory.name} exists but is not a directory."
+                )
             for path in directory.glob(f"{prefix}*.json"):
-                record = self._read(path, expected_project_id=project_id)
-                if activation_generation is not None and record.result.activation_generation != activation_generation:
-                    raise StudyResultArchiveError("Study Result archive activation-generation path mismatch.")
-                if study_id is not None and record.result.study_id != study_id:
-                    raise StudyResultArchiveError("Study Result archive study identity path mismatch.")
+                try:
+                    if path.is_symlink():
+                        raise StudyResultArchiveError(
+                            f"Study Result archive record {path.name} is a symbolic link; retrieval refuses to follow it."
+                        )
+                    record = self._read(path, expected_project_id=project_id)
+                    if activation_generation is not None and record.result.activation_generation != activation_generation:
+                        raise StudyResultArchiveError("Study Result archive activation-generation path mismatch.")
+                    if study_id is not None and record.result.study_id != study_id:
+                        raise StudyResultArchiveError("Study Result archive study identity path mismatch.")
+                except StudyResultArchiveError:
+                    if not skip_invalid_records:
+                        raise
+                    continue
                 records.append(record)
         return tuple(sorted(records, key=lambda item: (item.saved_at, str(item.record_id))))
+
+    def load_record(
+        self,
+        project_id: str,
+        record_id: UUID,
+        *,
+        activation_generation: int | None = None,
+    ) -> ArchivedStudyResult | None:
+        """Retrieve one execution record by its archive UUID after full provenance validation.
+
+        The lookup is project-scoped and rejects ambiguous duplicate identities.
+        When a generation is supplied, records outside that generation are not
+        considered. A missing record returns None; a corrupt matching record
+        raises StudyResultArchiveError rather than being silently skipped.
+        """
+        project_id = project_id.strip() if isinstance(project_id, str) else project_id
+        project_dir = self._root / self._project_key(project_id)
+        if not isinstance(record_id, UUID):
+            raise TypeError("record_id must be a UUID.")
+        if activation_generation is not None and (
+            isinstance(activation_generation, bool)
+            or not isinstance(activation_generation, int)
+            or activation_generation < 1
+        ):
+            raise ValueError("activation_generation must be a positive integer.")
+
+        if project_dir.is_symlink():
+            raise StudyResultArchiveError(
+                "Study Result archive project scope is a symbolic link; retrieval refuses to follow it."
+            )
+        if not project_dir.exists():
+            return None
+        if not project_dir.is_dir():
+            raise StudyResultArchiveError(
+                "Study Result archive project scope exists but is not a directory."
+            )
+        if activation_generation is None:
+            try:
+                with os.scandir(project_dir) as entries:
+                    generation_dirs = tuple(
+                        Path(entry.path) for entry in entries
+                        if entry.is_dir(follow_symlinks=False)
+                    )
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                raise StudyResultArchiveError(
+                    f"Unable to enumerate Study Result archive project scope: {exc}"
+                ) from exc
+        else:
+            generation_dir = project_dir / str(activation_generation)
+            if generation_dir.is_symlink():
+                raise StudyResultArchiveError(
+                    "Study Result archive generation scope is a symbolic link; retrieval refuses to follow it."
+                )
+            generation_dirs = (generation_dir,)
+
+        matches: list[Path] = []
+        for directory in generation_dirs:
+            try:
+                with os.scandir(directory) as entries:
+                    matches.extend(
+                        Path(entry.path) for entry in entries
+                        if entry.name.endswith(f".{record_id}.json")
+                        and entry.is_file(follow_symlinks=False)
+                    )
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise StudyResultArchiveError(
+                    f"Unable to enumerate Study Result archive generation {directory.name}: {exc}"
+                ) from exc
+
+        if not matches:
+            return None
+        if len(matches) > 1:
+            locations = ", ".join(
+                sorted(f"{path.parent.name}/{path.name}" for path in matches)
+            )
+            raise StudyResultArchiveError(
+                f"Study Result archive record identity {record_id} is ambiguous; "
+                f"multiple archive files match: {locations}."
+            )
+
+        record = self._read(matches[0], expected_project_id=project_id)
+        if record.record_id != record_id:
+            raise StudyResultArchiveError(
+                "Study Result archive filename does not match the requested record identity."
+            )
+        if activation_generation is not None and (
+            record.result.activation_generation != activation_generation
+        ):
+            raise StudyResultArchiveError(
+                "Study Result archive activation-generation path mismatch."
+            )
+        return record
 
     def load_latest(
         self, project_id: str, activation_generation: int, study_id: UUID
@@ -951,33 +1201,172 @@ class StudyResultArchive:
             or activation_generation < 1
         ):
             raise ValueError("activation_generation must be a positive integer.")
-        if not project_dir.exists():
-            return StudyResultArchiveVerification(project_id, 0, (), ())
-        directories = (
-            (project_dir / str(activation_generation),)
-            if activation_generation is not None
-            else tuple(item for item in project_dir.iterdir() if item.is_dir())
-        )
-        valid: list[UUID] = []
+
         invalid: list[tuple[str, str]] = []
         scanned = 0
+        # Archive scopes are user-controlled filesystem state. Never follow a
+        # symlink at the project boundary: doing so could make a verification
+        # request for one project inspect records outside its hashed scope.
+        if project_dir.is_symlink():
+            invalid.append((
+                "[project directory]",
+                "Archive project scope is a symbolic link; verification refuses to follow it.",
+            ))
+            return StudyResultArchiveVerification(
+                project_id, 0, (), tuple(invalid), archive_present=True, scope_present=True
+            )
+        if not project_dir.exists():
+            return StudyResultArchiveVerification(
+                project_id, 0, (), (), archive_present=False, scope_present=False
+            )
+        if not project_dir.is_dir():
+            invalid.append((
+                "[project directory]",
+                "Archive project scope exists but is not a directory.",
+            ))
+            return StudyResultArchiveVerification(
+                project_id, 0, (), tuple(invalid), archive_present=True, scope_present=True
+            )
+        if activation_generation is not None:
+            generation_dir = project_dir / str(activation_generation)
+            if generation_dir.is_symlink():
+                invalid.append((
+                    f"[generation directory] {generation_dir}",
+                    "Archive activation-generation scope is a symbolic link; verification refuses to follow it.",
+                ))
+                return StudyResultArchiveVerification(
+                    project_id, 0, (), tuple(invalid), archive_present=True, scope_present=True
+                )
+            try:
+                generation_dir.stat()
+            except FileNotFoundError:
+                return StudyResultArchiveVerification(
+                    project_id, 0, (), (), archive_present=True, scope_present=False
+                )
+            except OSError as exc:
+                invalid.append((
+                    f"[generation directory] {generation_dir}",
+                    f"Unable to inspect archive generation directory: {exc}",
+                ))
+                return StudyResultArchiveVerification(
+                    project_id, 0, (), tuple(invalid), archive_present=True
+                )
+            if not generation_dir.is_dir():
+                invalid.append((
+                    f"[generation directory] {generation_dir}",
+                    "Archive activation-generation path exists but is not a directory.",
+                ))
+                return StudyResultArchiveVerification(
+                    project_id, 0, (), tuple(invalid), archive_present=True
+                )
+            directories = (generation_dir,)
+        else:
+            try:
+                with os.scandir(project_dir) as entries:
+                    directories = tuple(
+                        Path(entry.path) for entry in entries
+                        if entry.is_dir(follow_symlinks=False)
+                    )
+            except FileNotFoundError:
+                return StudyResultArchiveVerification(
+                    project_id, 0, (), (), archive_present=False, scope_present=False
+                )
+            except OSError as exc:
+                invalid.append((
+                    f"[project directory] {project_dir}",
+                    f"Unable to enumerate archive project directory: {exc}",
+                ))
+                return StudyResultArchiveVerification(project_id, 0, (), tuple(invalid))
+
+        # Keep every successfully decoded path until the complete scope has
+        # been scanned. A duplicate UUID invalidates all copies, not just the
+        # later file encountered during directory iteration.
+        record_paths_by_id: dict[UUID, list[Path]] = {}
         for directory in directories:
-            if not directory.exists():
+            try:
+                directory_generation = int(directory.name)
+            except ValueError:
+                invalid.append((
+                    f"[generation directory] {directory}",
+                    "Archive generation directory name is not a positive integer.",
+                ))
                 continue
-            for path in sorted(directory.glob("*.json")):
+            if directory_generation < 1:
+                invalid.append((
+                    f"[generation directory] {directory}",
+                    "Archive generation directory name is not a positive integer.",
+                ))
+                continue
+            try:
+                with os.scandir(directory) as entries:
+                    json_entries = sorted(
+                        (entry for entry in entries if entry.name.endswith(".json")),
+                        key=lambda item: item.name,
+                    )
+                    paths = []
+                    for entry in json_entries:
+                        if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                            scanned += 1
+                            kind = "symbolic link" if entry.is_symlink() else "not a regular file"
+                            invalid.append((
+                                entry.name,
+                                f"Archive record path is {kind}; verification refuses to follow or decode it.",
+                            ))
+                            continue
+                        paths.append(Path(entry.path))
+            except FileNotFoundError:
+                if activation_generation is not None:
+                    return StudyResultArchiveVerification(
+                        project_id, scanned, (), tuple(invalid),
+                        archive_present=True, scope_present=False,
+                    )
+                continue
+            except OSError as exc:
+                invalid.append((
+                    f"[generation directory] {directory}",
+                    f"Unable to enumerate archive generation directory: {exc}",
+                ))
+                continue
+
+            for path in paths:
                 scanned += 1
                 try:
                     record = self._read(path, expected_project_id=project_id)
-                    if activation_generation is not None and record.result.activation_generation != activation_generation:
-                        raise StudyResultArchiveError("Study Result archive activation-generation path mismatch.")
-                    valid.append(record.record_id)
+                    if record.result.activation_generation != directory_generation:
+                        raise StudyResultArchiveError(
+                            "Study Result archive directory does not match activation provenance."
+                        )
+                    record_paths_by_id.setdefault(record.record_id, []).append(path)
                 except StudyResultArchiveError as exc:
-                    invalid.append((path.name, str(exc)))
+                    # Preserve filename identity even when the envelope is corrupt.
+                    record_id_text = path.stem.rsplit(".", 1)[-1]
+                    try:
+                        record_id = UUID(record_id_text)
+                    except (ValueError, AttributeError):
+                        identity = "archive record ID unavailable from filename"
+                    else:
+                        identity = f"archive record ID {record_id}"
+                    invalid.append((path.name, f"{identity}: {exc}"))
+
+        valid: list[UUID] = []
+        for record_id, paths in record_paths_by_id.items():
+            if len(paths) == 1:
+                valid.append(record_id)
+                continue
+            for path in paths:
+                invalid.append((
+                    path.name,
+                    f"archive record ID {record_id}: duplicate execution identity "
+                    f"appears in {len(paths)} archive files; every copy is invalid",
+                ))
+
         return StudyResultArchiveVerification(
             project_id=project_id,
             scanned_count=scanned,
-            valid_record_ids=tuple(valid),
+            valid_record_ids=tuple(sorted(valid, key=str)),
             invalid_records=tuple(invalid),
+            archive_present=True,
+            scope_present=True,
         )
 
 

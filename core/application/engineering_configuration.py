@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .command import Command
+from .errors import ValidationError
 from .creation_schema import creation_definition_for
 from core.model.transformer_zero_sequence_contracts import (
     TransformerVectorGroupConfiguration,
@@ -260,11 +261,22 @@ class EngineeringUpdatePreparer:
         if len(values) < 2:
             raise ValueError("Engineering update batch requires at least two typed intents.")
         commands: list[Command] = []
-        for intent in values:
+        for index, intent in enumerate(values):
             element_type = str(getattr(intent, "element_type", "")).strip().lower()
             element_id = str(getattr(intent, "element_id", "")).strip()
             try:
                 commands.append(cls.prepare(intent))
+            except ValidationError as exc:
+                details = dict(exc.details or {})
+                details["batch_index"] = index
+                raise ValidationError(
+                    code=exc.code,
+                    message=(
+                        f"Engineering batch item {index + 1} ({element_type} {element_id}) "
+                        f"was rejected: {exc.message}"
+                    ),
+                    details=details,
+                ) from exc
             except Exception as exc:
                 raise ValueError(
                     f"Engineering batch validation failed for {element_type} {element_id}: {exc}"
@@ -296,9 +308,26 @@ class EngineeringUpdatePreparer:
                 parameter_updates[parameter.parameter_id] = values[parameter.parameter_id]
         validation_errors = creation_definition.validate_updates(parameter_updates)
         if validation_errors:
-            raise ValueError(
-                f"{element_type}: engineering update violates the canonical parameter contract: "
-                + "; ".join(validation_errors)
+            invalid_parameter_ids = tuple(
+                parameter_id
+                for parameter_id, value in parameter_updates.items()
+                if creation_definition.validate_updates({parameter_id: value})
+            )
+            details = {
+                "equipment_id": element_id,
+                "object_id": element_id,
+                "equipment_type": creation_type,
+                "parameter_ids": invalid_parameter_ids,
+            }
+            if len(invalid_parameter_ids) == 1:
+                details["parameter_id"] = invalid_parameter_ids[0]
+            raise ValidationError(
+                code="INVALID_ENGINEERING_UPDATE_PARAMETERS",
+                message=(
+                    f"{element_type}: engineering update violates the canonical parameter contract: "
+                    + "; ".join(validation_errors)
+                ),
+                details=details,
             )
         if element_type in {"transformer", "transformers"}:
             values = _prepare_transformer_values(values)

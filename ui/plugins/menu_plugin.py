@@ -62,6 +62,7 @@ class MenuPlugin(QObject):
         self._menu_bar: QMenuBar | None = None
         self._menus: dict[str, QMenu] = {}
         self._actions: dict[str, QAction] = {}
+        self._shortcut_owners: dict[tuple[str, str], str] = {}
         self._initialized = False
 
     @property
@@ -89,6 +90,8 @@ class MenuPlugin(QObject):
 
         menu_bar = QMenuBar(main_window)
         menu_bar.setObjectName("GridForgeMenuBar")
+        menu_bar.setAccessibleName("GridForge application menu")
+        menu_bar.setAccessibleDescription("Application commands grouped by project, editing, view, tools and help.")
         main_window.setMenuBar(menu_bar)
         self._context = context
         self._menu_bar = menu_bar
@@ -96,6 +99,8 @@ class MenuPlugin(QObject):
             for spec in default_menus():
                 menu = menu_bar.addMenu(spec.title)
                 menu.setObjectName(f"menu.{spec.menu_id}")
+                menu.setAccessibleName(spec.title)
+                menu.setAccessibleDescription(f"{spec.title} commands")
                 self._menus[spec.menu_id] = menu
                 if spec.menu_id == "tools":
                     self._populate_tool_menu(menu, router)
@@ -123,6 +128,8 @@ class MenuPlugin(QObject):
                     raise ValueError(f"Duplicate menu ID: {item.menu_id!r}")
                 submenu = menu.addMenu(item.title)
                 submenu.setObjectName(f"menu.{item.menu_id}")
+                submenu.setAccessibleName(item.title)
+                submenu.setAccessibleDescription(f"{item.title} commands")
                 self._menus[item.menu_id] = submenu
                 if item.menu_id == "view.panels":
                     submenu.aboutToShow.connect(self.refresh_enabled_states)
@@ -145,12 +152,26 @@ class MenuPlugin(QObject):
                 action.setChecked(router.is_checked(item.action_id))
             shortcut = item.shortcut or definition.shortcut
             if shortcut:
+                editor_type = definition.metadata.get("editor_type")
+                shortcut_context = (
+                    "sld-widget"
+                    if definition.scope == "sld" or editor_type == "sld"
+                    else "window"
+                )
+                shortcut_identity = self._normalize_shortcut(shortcut)
+                shortcut_key = (shortcut_context, shortcut_identity)
+                previous_owner = self._shortcut_owners.get(shortcut_key)
+                if previous_owner is not None and previous_owner != item.action_id:
+                    raise ValueError(
+                        f"Shortcut conflict for {shortcut!r} in {shortcut_context}: "
+                        f"{previous_owner!r} and {item.action_id!r}."
+                    )
+                self._shortcut_owners[shortcut_key] = item.action_id
                 action.setShortcut(shortcut)
                 # SLD shortcuts are installed on the focused SLD canvas. Keep
-                # their menu QAction visible for discoverability without
-                # competing for the same keystroke at MainWindow scope.
-                editor_type = definition.metadata.get("editor_type")
-                if definition.scope == "sld" or editor_type == "sld":
+                # their menu QAction in the SLD widget context rather than
+                # competing with application-window shortcuts.
+                if shortcut_context == "sld-widget":
                     action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
             action.triggered.connect(
                 lambda _checked=False, action_id=item.action_id: self._dispatch_action(action_id)
@@ -217,6 +238,22 @@ class MenuPlugin(QObject):
         self._populate_menu(menu, tuple(editor_items), router)
 
     @staticmethod
+    def _normalize_shortcut(shortcut: str) -> str:
+        """Normalize modifier order and case for deterministic collision checks."""
+        aliases = {"control": "ctrl", "cmd": "meta"}
+        parts = [
+            aliases.get(part.strip().casefold(), part.strip().casefold())
+            for part in shortcut.split("+")
+            if part.strip()
+        ]
+        if not parts:
+            raise ValueError("Menu shortcuts must contain a key.")
+        modifier_order = ("ctrl", "alt", "shift", "meta")
+        supplied = set(parts[:-1])
+        normalized_modifiers = [name for name in modifier_order if name in supplied]
+        return "+".join((*normalized_modifiers, parts[-1]))
+
+    @staticmethod
     def _menu_slug(value: str) -> str:
         """Create a stable menu ID fragment from a human-readable category."""
         normalized = "".join(character.lower() if character.isalnum() else "_" for character in value)
@@ -228,6 +265,7 @@ class MenuPlugin(QObject):
             self._menu_bar.deleteLater()
         self._actions.clear()
         self._menus.clear()
+        self._shortcut_owners.clear()
         self._menu_bar = None
         self._context = None
         self._initialized = False
@@ -333,6 +371,7 @@ def default_menus() -> tuple[MenuSpec, ...]:
             a("view.control_workspace", "Control Workspace"),
             a("view.protection_workspace", "Protection Workspace"),
             a("view.study_workspace", "Study Workspace"),
+            a("view.libraries_workspace", "Libraries", separator_before=True),
             a("view.topology", "Network Topology", separator_before=True),
             a("view.map", "Geographic / Layout Map"),
             a("view.reports", "Study Reports"),

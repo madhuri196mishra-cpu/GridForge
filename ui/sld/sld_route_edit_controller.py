@@ -188,6 +188,12 @@ class SLDRouteEditController:
             ))
             if not getattr(result, "success", False):
                 raise RuntimeError(getattr(result, "message", "Draft route update was rejected."))
+            # DraftNetwork route edits update the authoritative draft snapshot,
+            # but the canvas is a projection and must be explicitly reconciled
+            # after the command succeeds. Without this refresh the accepted
+            # bend is persisted while the visible route remains stale until an
+            # unrelated document refresh occurs.
+            self._refresh_after_edit()
             return
         # Persistent SLD route geometry remains separate from DraftNetwork
         # route metadata. The Core ID verifies the existing SLD binding.
@@ -236,6 +242,11 @@ class SLDRouteEditController:
                 routing_mode=self._routing_mode,
                 core_connection_id=self._core_connection_id,
             )
+            # set_connection_route persists and marks the document dirty; it
+            # does not itself rebuild the canvas projection. Refresh only after
+            # the Application command has succeeded, so rejected edits leave
+            # the last accepted graphics snapshot untouched.
+            self._refresh_after_edit()
         finally:
             # Proposed route state is interaction-local.  It must not survive
             # either acceptance or rejection of the command.

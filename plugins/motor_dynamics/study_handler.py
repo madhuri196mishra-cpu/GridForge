@@ -196,6 +196,7 @@ class MotorTransientResultPublisher:
                 accepted = envelope.result.publish_to(
                     self._read_models, envelope.parameters, envelope.electrical_frequency_hz,
                     envelope.load_torque_nm, study_id=study_id, study_order=study_order,
+                    project_id=project_id, activation_generation=generation,
                 )
             if not accepted:
                 self.last_error = "stale_study_result_ignored"

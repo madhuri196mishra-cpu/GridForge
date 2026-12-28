@@ -184,7 +184,7 @@ def test_draft_reconnect_rejects_duplicate_endpoint_pair_without_mutation():
     handler = DraftCommandHandlers(lambda document_id: draft).handlers()["draft.reconnect_connection"]
 
     try:
-        handler(command, SimpleNamespace(network=None), Transaction())
+        handler(command, SimpleNamespace(network=_core_network()), Transaction())
     except ValueError as exc:
         assert "duplicate endpoint pair" in str(exc)
     else:
@@ -265,7 +265,7 @@ def test_draft_reconnect_can_replace_source_and_preserve_target_and_route():
     )
     transaction = Transaction()
     handler = DraftCommandHandlers(lambda document_id: draft).handlers()["draft.reconnect_connection"]
-    result = handler(command, SimpleNamespace(network=None), transaction)
+    result = handler(command, SimpleNamespace(network=_core_network()), transaction)
 
     assert result.success
     updated = draft.connections[0]

@@ -14,6 +14,7 @@ from ui.core.qt import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame
 from ui.core.action_router import UIActionRouter
 from ui.tools.tool_definition import ToolDefinition
 from ui.tools.tool_settings import ToolSettings
+from ui.styling.presentation_style import resolve_style_tokens
 
 _LOG = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ class ToolShelf(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        tokens = resolve_style_tokens()
         self._activate = activate
         self._action_router = action_router
         self._editor_type = editor_type
@@ -43,7 +45,22 @@ class ToolShelf(QWidget):
         self._definitions: dict[str, ToolDefinition] = {}
         self._buttons: dict[str, QToolButton] = {}
         self.setObjectName("GridForgeToolShelf")
-        self.setMinimumWidth(44 if self._compact_mode else 132)
+        # The search control must remain usable even when tool buttons are
+        # rendered in compact icon-only mode. Keep the shelf wide enough for
+        # a visible search affordance; compact mode applies to tool buttons,
+        # not to the engineering command/equipment search field.
+        self.setMinimumWidth(tokens.tool_shelf_min_width_px)
+        # Search filters the canonical definitions only; it never creates or
+        # owns tool identities and never bypasses UIActionRouter activation.
+        self._search_edit = QLineEdit(self)
+        self._search_edit.setObjectName("GridForgeToolShelfSearch")
+        self._search_edit.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._search_edit.setPlaceholderText("Search tools and symbols")
+        self._search_edit.setMinimumWidth(tokens.tool_shelf_search_min_width_px)
+        self._search_edit.setToolTip("Filter the canonical engineering tools and electrical symbols.")
+        self._search_edit.setAccessibleName("Search electrical symbols and engineering tools")
+        self._search_edit.setClearButtonEnabled(True)
+        self._search_edit.textChanged.connect(self._rebuild)
         self._scroll_area = QScrollArea(self)
         self._scroll_area.setObjectName("GridForgeToolShelfScrollArea")
         self._scroll_area.setWidgetResizable(True)
@@ -53,13 +70,19 @@ class ToolShelf(QWidget):
         self._content_widget = QWidget(self._scroll_area)
         self._content_widget.setObjectName("GridForgeToolShelfContent")
         self._layout = QVBoxLayout(self._content_widget)
-        self._layout.setContentsMargins(2, 2, 2, 2)
-        self._layout.setSpacing(2)
+        self._layout.setContentsMargins(
+            tokens.space_xs_px,
+            tokens.space_xs_px,
+            tokens.space_xs_px,
+            tokens.space_xs_px,
+        )
+        self._layout.setSpacing(tokens.space_xs_px)
         self._scroll_area.setWidget(self._content_widget)
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
-        root_layout.setSpacing(0)
-        root_layout.addWidget(self._scroll_area)
+        root_layout.setSpacing(tokens.space_xs_px)
+        root_layout.addWidget(self._search_edit)
+        root_layout.addWidget(self._scroll_area, 1)
         self.set_action_router(action_router)
         self.set_definitions(definitions)
 
@@ -128,8 +151,19 @@ class ToolShelf(QWidget):
             if widget is not None:
                 widget.deleteLater()
         self._buttons.clear()
+        query = self._search_edit.text().strip().casefold()
+        definitions = tuple(
+            definition
+            for definition in self._definitions.values()
+            if not query or self._matches_search(definition, query)
+        )
+        if not definitions:
+            empty = QLabel("No matching symbols or tools", self._content_widget)
+            empty.setObjectName("GridForgeToolShelfEmpty")
+            empty.setWordWrap(True)
+            self._layout.addWidget(empty)
         previous_category = None
-        for definition in self._definitions.values():
+        for definition in definitions:
             if definition.category != previous_category:
                 if previous_category is not None:
                     separator = QFrame(self._content_widget)
@@ -144,6 +178,13 @@ class ToolShelf(QWidget):
 
             button = QToolButton(self._content_widget)
             button.setObjectName(f"GridForgeTool_{definition.tool_id}")
+            button.setAccessibleName(definition.display_name)
+            shortcut_text = ", ".join(definition.shortcuts)
+            accessible_description = f"{definition.category}. {definition.description}".strip()
+            if shortcut_text:
+                accessible_description = f"{accessible_description} Keyboard shortcut: {shortcut_text}."
+            button.setAccessibleDescription(accessible_description)
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             button.setToolTip(
                 f"{definition.display_name}"
                 + (f"  [{definition.shortcuts[0]}]" if definition.shortcuts else "")
@@ -196,6 +237,21 @@ class ToolShelf(QWidget):
         self.refresh_runtime_state()
 
     @staticmethod
+    def _matches_search(definition: ToolDefinition, query: str) -> bool:
+        """Match every query token against canonical tool metadata."""
+        searchable_text = " ".join(
+            (
+                definition.display_name,
+                definition.tool_id,
+                definition.category,
+                definition.description,
+                *definition.shortcuts,
+                *definition.capabilities,
+            )
+        ).casefold()
+        return all(token in searchable_text for token in query.split())
+
+    @staticmethod
     def _fallback_glyph(definition: ToolDefinition) -> str:
         """Return a legible, tool-specific fallback without inventing artwork."""
         value = definition.tool_id.replace("_", " ").replace(".", " ").strip()
@@ -232,7 +288,10 @@ class ToolShelf(QWidget):
         if self._compact_mode == compact:
             return
         self._compact_mode = compact
-        self.setMinimumWidth(44 if compact else 132)
+        # Compact mode changes button presentation only. The search field
+        # remains fully visible and usable in the narrowest supported shelf.
+        tokens = resolve_style_tokens()
+        self.setMinimumWidth(tokens.tool_shelf_compact_min_width_px)
         self._rebuild()
 
     def set_active_tool(self, tool_id: str | None) -> None:

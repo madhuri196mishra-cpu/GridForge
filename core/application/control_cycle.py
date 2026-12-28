@@ -6,14 +6,19 @@ Author: Subhendu Mishra
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any, Mapping
+from threading import Event
+from uuid import UUID
 
 from core.control.context import ControlExecutionContext
 from core.control.engine import ControlEngine, ControlEvaluationResult
+from core.control.logic.engine import LogicEvaluationCancelled
 
 from .control_execution import ControlExecutionResult, ControlExecutionService
 from .control_signal_mapping import ControlSignalMapping
 from .read_service import ReadService
+from .revision import ProjectRevision
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +28,10 @@ class ControlDiagnostic:
     stage: str
     message: str
     control_id: str | None = None
+    interlock_id: str | None = None
+    input_names: tuple[str, ...] = ()
+    quality: str | None = None
+    source_identities: tuple[tuple[str, str, str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.stage not in {"evaluation", "blocked", "execution"}:
@@ -31,6 +40,18 @@ class ControlDiagnostic:
             raise ValueError("message must not be empty.")
         if self.control_id is not None and not self.control_id:
             raise ValueError("control_id must not be empty when provided.")
+        if self.interlock_id is not None and not self.interlock_id:
+            raise ValueError("interlock_id must be non-empty when provided.")
+        names = tuple(str(name).strip() for name in self.input_names)
+        if any(not name for name in names) or len(set(names)) != len(names):
+            raise ValueError("input_names must contain unique non-empty names.")
+        object.__setattr__(self, "input_names", names)
+        if self.quality is not None and not str(self.quality).strip():
+            raise ValueError("quality must be non-empty when provided.")
+        identities = tuple(tuple(str(part).strip() for part in item) for item in self.source_identities)
+        if any(len(item) != 4 or any(not part for part in item) for item in identities):
+            raise ValueError("source_identities must contain four-part non-empty source identities.")
+        object.__setattr__(self, "source_identities", identities)
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,8 +60,52 @@ class ControlCycleResult:
 
     evaluation: ControlEvaluationResult
     execution: ControlExecutionResult
+    project_id: str | None = None
+    activation_generation: int | None = None
+    feedback_not_before: float | None = None
+    feedback_timestamp_domain: str | None = None
+    control_runtime_generation: int | None = None
+    source_revision: ProjectRevision | None = None
+    cycle_id: UUID | None = None
 
     def __post_init__(self) -> None:
+        if (self.project_id is None) != (self.activation_generation is None):
+            raise ValueError("Control cycle project_id and activation_generation must be provided together.")
+        if self.project_id is not None and (
+            not isinstance(self.project_id, str) or not self.project_id.strip()
+            or self.project_id != self.project_id.strip()
+        ):
+            raise ValueError("Control cycle project_id must be a canonical non-empty string.")
+        if self.activation_generation is not None and (
+            isinstance(self.activation_generation, bool)
+            or not isinstance(self.activation_generation, int)
+            or self.activation_generation < 1
+        ):
+            raise ValueError("Control cycle activation_generation must be a positive integer.")
+        if (self.feedback_not_before is None) != (self.feedback_timestamp_domain is None):
+            raise ValueError("Control feedback time fence and timestamp domain must be provided together.")
+        if self.feedback_not_before is not None and (
+            isinstance(self.feedback_not_before, bool)
+            or not isinstance(self.feedback_not_before, (int, float))
+            or not isfinite(self.feedback_not_before)
+        ):
+            raise ValueError("Control feedback time fence must be finite.")
+        if self.feedback_timestamp_domain is not None and (
+            not isinstance(self.feedback_timestamp_domain, str)
+            or not self.feedback_timestamp_domain.strip()
+            or self.feedback_timestamp_domain != self.feedback_timestamp_domain.strip()
+        ):
+            raise ValueError("Control feedback timestamp domain must be canonical.")
+        if self.control_runtime_generation is not None and (
+            isinstance(self.control_runtime_generation, bool)
+            or not isinstance(self.control_runtime_generation, int)
+            or self.control_runtime_generation < 1
+        ):
+            raise ValueError("control_runtime_generation must be a positive integer or None.")
+        if self.cycle_id is not None and not isinstance(self.cycle_id, UUID):
+            raise TypeError("cycle_id must be a UUID or None.")
+        if self.source_revision is not None and not isinstance(self.source_revision, ProjectRevision):
+            raise TypeError("source_revision must be a ProjectRevision or None.")
         if not isinstance(self.evaluation, ControlEvaluationResult):
             raise TypeError("evaluation must be a ControlEvaluationResult.")
         if not isinstance(self.execution, ControlExecutionResult):
@@ -144,8 +209,17 @@ class ControlCycleResult:
     def diagnostic_records(self) -> tuple[ControlDiagnostic, ...]:
         records = [ControlDiagnostic(stage="evaluation", message=message) for message in self.evaluation.diagnostics]
         records.extend(
-            ControlDiagnostic(stage="blocked", control_id=control_id, message=message)
-            for control_id, message in self.blocked_diagnostics
+            ControlDiagnostic(
+                stage="blocked",
+                control_id=decision.control_id,
+                interlock_id=decision.interlock_id,
+                input_names=decision.interlock_input_names,
+                quality=decision.interlock_quality,
+                source_identities=decision.interlock_sources,
+                message=decision.diagnostic or "Control action blocked.",
+            )
+            for decision in self.execution.blocked_decisions
+            if decision.diagnostic
         )
         records.extend(
             ControlDiagnostic(stage="execution", control_id=control_id, message=message)
@@ -156,6 +230,10 @@ class ControlCycleResult:
     @property
     def diagnostics(self) -> tuple[str, ...]:
         return self.evaluation.diagnostics + self.execution.diagnostics
+
+
+class ControlCycleCancelled(RuntimeError):
+    """Raised when cancellation is observed before the LogicEngine evaluation commit."""
 
 
 class ControlCycleService:
@@ -206,8 +284,11 @@ class ControlCycleService:
         context: ControlExecutionContext | None = None,
         interlock_inputs: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
         timestamp_domain: str | None = None,
+        cancellation_event: Event | None = None,
     ) -> ControlCycleResult:
         """Resolve engineering inputs when configured, then evaluate and execute Control intent."""
+        if cancellation_event is not None and cancellation_event.is_set():
+            raise ControlCycleCancelled("Control cycle cancelled before signal resolution; no equipment commands were issued.")
         if self._signal_mapping is not None:
             if context is not None or external_inputs is not None:
                 raise ValueError("signal_mapping cannot be combined with context or external_inputs.")
@@ -244,19 +325,34 @@ class ControlCycleService:
         if context is not None:
             # Context owns simulation time and ordinary inputs. Do not pass
             # mutually exclusive legacy arguments alongside it.
-            evaluation = self._control_engine.evaluate(
-                context=context,
-                interlock_inputs=interlock_inputs,
-            )
+            try:
+                evaluation = self._control_engine.evaluate(
+                    context=context,
+                    interlock_inputs=interlock_inputs,
+                    cancellation_event=cancellation_event,
+                )
+            except LogicEvaluationCancelled as exc:
+                raise ControlCycleCancelled(
+                    "Control cycle cancelled during logic evaluation; no equipment commands were issued."
+                ) from exc
         else:
             # Preserve the legacy path for callers without an explicit context.
-            evaluation = self._control_engine.evaluate(
-                simulation_time=simulation_time,
-                external_inputs=external_inputs,
-                interlock_inputs=interlock_inputs,
-            )
+            try:
+                evaluation = self._control_engine.evaluate(
+                    simulation_time=simulation_time,
+                    external_inputs=external_inputs,
+                    interlock_inputs=interlock_inputs,
+                    cancellation_event=cancellation_event,
+                )
+            except LogicEvaluationCancelled as exc:
+                raise ControlCycleCancelled(
+                    "Control cycle cancelled during logic evaluation; no equipment commands were issued."
+                ) from exc
+        # LogicEngine checks cancellation immediately before committing its
+        # evaluation snapshot. Once that boundary has passed, finish this cycle's
+        # command dispatch atomically; a later Stop applies to the next cycle.
         execution = self._execution_service.execute(evaluation)
         return ControlCycleResult(evaluation=evaluation, execution=execution)
 
 
-__all__ = ["ControlDiagnostic", "ControlCycleResult", "ControlCycleService"]
+__all__ = ["ControlDiagnostic", "ControlCycleResult", "ControlCycleService", "ControlCycleCancelled"]

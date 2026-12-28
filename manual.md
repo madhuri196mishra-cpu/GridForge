@@ -897,7 +897,8 @@ The toolbar is a fast-access row of commands. A tool button changes the active i
 | SLD | Switch to SLD workspace. | Return to electrical drawing work. |
 | Topology | Show topology projection. | Inspect network connectivity. |
 | Map | Show persisted SLD geometry. | Inspect drawing/layout information. |
-| Reports | Open study reports. | Review published results. |
+| Libraries | Open the dedicated Libraries workspace. | Browse equipment definitions, attached model/creation schemas and Project Equipment inventory. |
+| Reports | Open the unified Study Reports presentation. | Review live and archived published results, provenance, comparisons and exports. |
 | Control | Switch to Control workspace. | Work on ladder logic and control configuration. |
 | Protection | Switch to Protection workspace. | Work on protection configuration and analysis. |
 
@@ -905,7 +906,9 @@ The toolbar is a fast-access row of commands. A tool button changes the active i
 
 # 21. Equipment Library — equipment-by-equipment guide
 
-The Equipment Library is a searchable catalogue. The current standard tool factory registry includes the equipment tool identifiers listed below. The actual entries shown to the operator depend on the equipment catalogue and the current Application composition. If a type is absent, do not assume that it can be created by typing its internal identifier.
+The Equipment Library is a searchable catalogue. The dedicated Libraries workspace also provides a Model Library for the canonical engineering creation/model schemas attached to equipment definitions, a Simulation Providers catalogue read from the Application-owned SolverProviderRegistry, and a Project Equipment inventory read from the Application network read model. Simulation Providers are read-only implementation descriptors (plugin identity/version, contract version, supported backends, workloads, precision, coupling, availability and checkpoint/rollback declarations); they are not equipment-model definitions and this view does not instantiate solvers or claim hardware execution. Provider selection and execution remain owned by Application simulation services. The Model Library inspector exposes the complete canonical creation contract: parameter datatypes, units, defaults, choices, bounds and validation metadata; command/identity and parameter/endpoint mappings; terminal and topology requirements; conditional completeness rules; and placement/preview/configuration flags. These schemas are descriptive and read-only; creation remains routed through the registered ToolManager command workflow. Select a project equipment object to hand its stable identity to the canonical SLD Properties Inspector; do not edit the shared type definition or bypass Application commands.
+
+The current standard tool factory registry includes the equipment tool identifiers listed below. The actual entries shown to the operator depend on the equipment catalogue and the current Application composition. If a type is absent, do not assume that it can be created by typing its internal identifier.
 
 ## 21.1 Search and select an equipment type
 

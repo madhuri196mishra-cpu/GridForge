@@ -220,6 +220,141 @@ class PhaseDomainFaultConnection:
         object.__setattr__(self, "impedance_ohm", z)
 
 
+def _validate_transformer_multiport_terminal_binding(primitive: PhaseDomainTransformerMultiport, graph: PhaseDomainConductorNetwork) -> None:
+    """Bind every declared matrix port to its explicit Core winding node."""
+    terminal_nodes = tuple(graph.node(node_id) for node_id in primitive.node_ids)
+    if any(node.kind is not PhaseDomainNodeKind.EQUIPMENT_TERMINAL or node.equipment_id != primitive.transformer_id for node in terminal_nodes):
+        raise ValueError(f"Transformer {primitive.transformer_id!r} multiport nodes must be its own equipment-terminal nodes.")
+    # The public typed solver case can be constructed without going
+    # through ShortCircuitPreparation. Bind each matrix port label to
+    # the actual graph conductor role and require a complete explicit
+    # two-winding A/B/C inventory (plus only declared N ports).
+    inventory: dict[str, set[str]] = {"HV": set(), "LV": set()}
+    terminal_role_by_winding: dict[str, str] = {}
+    for label, node in zip(primitive.terminal_labels, terminal_nodes):
+        winding, separator, conductor_role = label.partition(":")
+        winding = winding.upper()
+        conductor_role = conductor_role.upper()
+        if (
+            not separator
+            or winding not in inventory
+            or conductor_role not in {"A", "B", "C", "N"}
+            or node.conductor_role != conductor_role
+        ):
+            raise ValueError(
+                f"Transformer {primitive.transformer_id!r} multiport label {label!r} "
+                "does not bind to its graph conductor role."
+            )
+        if conductor_role in inventory[winding]:
+            raise ValueError(
+                f"Transformer {primitive.transformer_id!r} has duplicate {winding} "
+                f"multiport conductor role {conductor_role!r}."
+            )
+        inventory[winding].add(conductor_role)
+        terminal_role = node.terminal_role.casefold()
+        previous_terminal = terminal_role_by_winding.get(winding)
+        if previous_terminal is not None and previous_terminal != terminal_role:
+            raise ValueError(
+                f"Transformer {primitive.transformer_id!r} {winding} multiport ports "
+                "must resolve to one explicit Core winding terminal role."
+            )
+        terminal_role_by_winding[winding] = terminal_role
+    required_phases = {"A", "B", "C"}
+    if any(not required_phases.issubset(roles) or roles - required_phases - {"N"} for roles in inventory.values()):
+        raise ValueError(
+            f"Transformer {primitive.transformer_id!r} multiport requires complete "
+            "HV/LV A/B/C inventories with optional explicitly modeled neutral ports."
+        )
+
+    # Neutral grounding is transformer-owned: a generic electrode or an
+    # unrelated earth-return path must never satisfy this winding's port.
+    neutral_ports = tuple(
+        (label, node)
+        for label, node in zip(primitive.terminal_labels, terminal_nodes)
+        if label.partition(":")[2].upper() == "N"
+    )
+    if neutral_ports:
+        by_node = {node.node_id: node for node in graph.nodes}
+        active_connections = tuple(edge for edge in graph.connections if edge.in_service)
+        references = {
+            node.node_id for node in graph.nodes
+            if node.kind is PhaseDomainNodeKind.EARTH_REFERENCE
+        }
+        neutral_earth_nodes: set[str] = set()
+        for label, neutral_node in neutral_ports:
+            winding = label.partition(":")[0].upper()
+            electrode_edges = tuple(
+                edge for edge in active_connections
+                if edge.kind is PhaseDomainConnectionKind.GROUND_ELECTRODE
+                and edge.source_reference == primitive.transformer_id
+                and neutral_node.node_id in {edge.from_node_id, edge.to_node_id}
+            )
+            if len(electrode_edges) != 1:
+                raise ValueError(
+                    f"Transformer {primitive.transformer_id!r} {winding} neutral "
+                    "requires exactly one transformer-owned GROUND_ELECTRODE connection."
+                )
+            electrode = electrode_edges[0]
+            earth_node_id = (
+                electrode.to_node_id
+                if electrode.from_node_id == neutral_node.node_id
+                else electrode.from_node_id
+            )
+            if by_node[earth_node_id].kind is not PhaseDomainNodeKind.EARTH_NODE:
+                raise ValueError(
+                    f"Transformer {primitive.transformer_id!r} {winding} neutral "
+                    "GROUND_ELECTRODE must terminate at a local EARTH_NODE."
+                )
+            if earth_node_id in neutral_earth_nodes:
+                raise ValueError(
+                    f"Transformer {primitive.transformer_id!r} neutral windings "
+                    "must have distinct local EARTH_NODE identities."
+                )
+            neutral_earth_nodes.add(earth_node_id)
+            return_reference = f"TRANSFORMER-EARTH-RETURN:{primitive.transformer_id}:{winding}"
+            earth_adjacency: dict[str, set[str]] = {}
+            for edge in active_connections:
+                if (
+                    edge.kind is PhaseDomainConnectionKind.EARTH_RETURN
+                    and edge.source_reference == return_reference
+                ):
+                    earth_adjacency.setdefault(edge.from_node_id, set()).add(edge.to_node_id)
+                    earth_adjacency.setdefault(edge.to_node_id, set()).add(edge.from_node_id)
+            reachable = {earth_node_id}
+            frontier = [earth_node_id]
+            while frontier:
+                current = frontier.pop()
+                if current in references:
+                    break
+                for neighbor in earth_adjacency.get(current, ()):
+                    if neighbor not in reachable:
+                        reachable.add(neighbor)
+                        frontier.append(neighbor)
+            if not (reachable & references):
+                raise ValueError(
+                    f"Transformer {primitive.transformer_id!r} {winding} neutral "
+                    "requires its own explicit EARTH_RETURN path to EARTH_REFERENCE."
+                )
+            foreign_edges = tuple(
+                edge for edge in active_connections
+                if edge.kind is PhaseDomainConnectionKind.EARTH_RETURN
+                and edge.source_reference != return_reference
+                and ({edge.from_node_id, edge.to_node_id} & reachable)
+            )
+            if foreign_edges:
+                raise ValueError(
+                    f"Transformer {primitive.transformer_id!r} {winding} neutral "
+                    "earth-return network is shared with another winding provenance."
+                )
+    if (
+        set(terminal_role_by_winding) != {"HV", "LV"}
+        or terminal_role_by_winding["HV"] == terminal_role_by_winding["LV"]
+    ):
+        raise ValueError(
+            f"Transformer {primitive.transformer_id!r} HV/LV multiport ports "
+            "must resolve to distinct Core terminal roles."
+        )
+    
 @dataclass(frozen=True, slots=True)
 class PhaseDomainShortCircuitCase:
     graph: PhaseDomainConductorNetwork
@@ -256,11 +391,8 @@ class PhaseDomainShortCircuitCase:
         for primitive in transformer_primitives:
             if any(node_id not in known_nodes for node_id in primitive.node_ids):
                 raise ValueError(f"Transformer {primitive.transformer_id!r} references an unknown graph node.")
-            terminal_nodes = tuple(self.graph.node(node_id) for node_id in primitive.node_ids)
-            if any(node.kind is not PhaseDomainNodeKind.EQUIPMENT_TERMINAL or node.equipment_id != primitive.transformer_id for node in terminal_nodes):
-                raise ValueError(f"Transformer {primitive.transformer_id!r} multiport nodes must be its own equipment-terminal nodes.")
-            if len({(node.terminal_role.casefold(), node.conductor_role) for node in terminal_nodes}) != len(terminal_nodes):
-                raise ValueError(f"Transformer {primitive.transformer_id!r} contains duplicate terminal/conductor mappings.")
+            _validate_transformer_multiport_terminal_binding(primitive, self.graph)
+
         if not sources:
             raise ValueError("Phase-domain short-circuit case requires explicit source equivalents.")
         if not faults:
@@ -342,6 +474,7 @@ class PhaseDomainShortCircuitSolution:
     transformer_terminal_currents_a: Mapping[str, Mapping[str, complex]] | None = None
     transformer_delta_loop_currents_a: Mapping[str, Mapping[str, ShortCircuitTransformerDeltaLoopCurrent]] | None = None
     transformer_delta_loop_reconciliation: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None
+    transformer_earth_return_reconciliation: Mapping[str, Mapping[str, Any]] | None = None
 
     def __post_init__(self) -> None:
         residual = float(self.kcl_residual_a)
@@ -361,6 +494,8 @@ class PhaseDomainShortCircuitSolution:
         loop_currents = self.transformer_delta_loop_currents_a or {}
         object.__setattr__(self, "transformer_delta_loop_currents_a", MappingProxyType({key: MappingProxyType(dict(value)) for key, value in loop_currents.items()}))
         loop_reconciliation = self.transformer_delta_loop_reconciliation or {}
+        earth_return_reconciliation = self.transformer_earth_return_reconciliation or {}
+        object.__setattr__(self, "transformer_earth_return_reconciliation", MappingProxyType({key: MappingProxyType(dict(value)) for key, value in earth_return_reconciliation.items()}))
         object.__setattr__(
             self,
             "transformer_delta_loop_reconciliation",
@@ -407,6 +542,127 @@ def _reconcile_source_returns(case: PhaseDomainShortCircuitCase, source_currents
             raise ValueError(f"Earth node {node.node_id!r} violates current continuity: {residual:.9g} A.")
         results[f"EARTH_NODE:{node.node_id}"] = {"status": "RECONCILED", "net_outgoing_current_a": net, "residual_a": residual, "tolerance_a": tolerance, "incident_connection_ids": tuple(edge.connection_id for edge in edges)}
     return results
+
+
+def _reconcile_transformer_earth_return(
+    case: PhaseDomainShortCircuitCase,
+    transformer_id: str,
+    winding: str,
+    earth_node_id: str,
+    electrode_current_leaving_neutral_a: complex,
+    connection_currents: Mapping[str, complex],
+    node_voltages: Mapping[str, complex],
+    tolerance: float,
+) -> dict[str, Any]:
+    """Reconcile and report one transformer-owned series earth-return path."""
+    provenance = f"TRANSFORMER-EARTH-RETURN:{transformer_id}:{winding}"
+    edges = tuple(
+        edge for edge in case.graph.connections
+        if edge.in_service
+        and edge.kind is PhaseDomainConnectionKind.EARTH_RETURN
+        and edge.source_reference == provenance
+    )
+    references = {
+        node.node_id for node in case.graph.nodes
+        if node.kind is PhaseDomainNodeKind.EARTH_REFERENCE
+    }
+    adjacency: dict[str, list[Any]] = {}
+    for edge in edges:
+        adjacency.setdefault(edge.from_node_id, []).append(edge)
+        adjacency.setdefault(edge.to_node_id, []).append(edge)
+    if len(adjacency.get(earth_node_id, ())) != 1:
+        raise ValueError(
+            f"Transformer {transformer_id!r} {winding} neutral requires one unbranched "
+            "owned EARTH_RETURN path from its local earth node."
+        )
+    paths: list[tuple[Any, ...]] = []
+    def walk(node_id: str, previous_edge_id: str | None, path: tuple[Any, ...]) -> None:
+        if node_id in references:
+            paths.append(path)
+            return
+        candidates = [
+            edge for edge in adjacency.get(node_id, ())
+            if edge.connection_id != previous_edge_id
+        ]
+        if len(candidates) != 1:
+            raise ValueError(
+                f"Transformer {transformer_id!r} {winding} earth-return path is branched "
+                "or disconnected before EARTH_REFERENCE."
+            )
+        edge = candidates[0]
+        if edge.impedance_ohm == 0j or edge.connection_id not in connection_currents:
+            raise ValueError(
+                f"Transformer {transformer_id!r} {winding} earth-return path has "
+                "an ideal or unresolved connection current."
+            )
+        next_node = edge.to_node_id if edge.from_node_id == node_id else edge.from_node_id
+        if next_node in {item.from_node_id for item in path} | {item.to_node_id for item in path}:
+            raise ValueError("Transformer earth-return path contains a cycle.")
+        walk(next_node, edge.connection_id, path + (edge,))
+    walk(earth_node_id, None, ())
+    if len(paths) != 1 or not paths[0]:
+        raise ValueError(
+            f"Transformer {transformer_id!r} {winding} neutral requires exactly one "
+            "owned EARTH_RETURN path to EARTH_REFERENCE."
+        )
+    path = paths[0]
+    path_nodes = {earth_node_id}
+    for edge in path:
+        path_nodes.update((edge.from_node_id, edge.to_node_id))
+    foreign_segments = tuple(
+        edge for edge in case.graph.connections
+        if edge.in_service
+        and edge.kind is PhaseDomainConnectionKind.EARTH_RETURN
+        and edge.source_reference != provenance
+        and ({edge.from_node_id, edge.to_node_id} & path_nodes)
+    )
+    if foreign_segments:
+        raise ValueError(
+            f"Transformer {transformer_id!r} {winding} earth-return path is "
+            "electrically shared with another return provenance."
+        )
+    signed_currents = []
+    segment_records = []
+    current_node = earth_node_id
+    for edge in path:
+        raw = connection_currents[edge.connection_id]
+        next_node = edge.to_node_id if edge.from_node_id == current_node else edge.from_node_id
+        signed = raw if edge.from_node_id == current_node else -raw
+        voltage_drop = complex(node_voltages[current_node]) - complex(node_voltages[next_node])
+        impedance_drop = signed * edge.impedance_ohm
+        signed_currents.append(signed)
+        segment_records.append({
+            "connection_id": edge.connection_id,
+            "from_node_id": current_node,
+            "to_node_id": next_node,
+            "source_reference": edge.source_reference,
+            "impedance_ohm": edge.impedance_ohm,
+            "current_a": signed,
+            "voltage_drop_v": voltage_drop,
+            "impedance_drop_v": impedance_drop,
+            "voltage_drop_residual_v": abs(voltage_drop - impedance_drop),
+        })
+        current_node = next_node
+    for edge, signed in zip(path, signed_currents):
+        residual = abs(signed - electrode_current_leaving_neutral_a)
+        if residual > tolerance:
+            raise ValueError(
+                f"Transformer {transformer_id!r} {winding} electrode/earth-return "
+                f"current mismatch on {edge.connection_id!r}: {residual:.9g} A."
+            )
+    return {
+        "status": "RECONCILED",
+        "provenance": provenance,
+        "earth_return_connection_ids": tuple(edge.connection_id for edge in path),
+        "earth_return_segment_currents_a": tuple(signed_currents),
+        "earth_return_segments": tuple(segment_records),
+        "electrode_current_leaving_neutral_a": electrode_current_leaving_neutral_a,
+        "residual_a": max((abs(value - electrode_current_leaving_neutral_a) for value in signed_currents), default=0.0),
+        "tolerance_a": tolerance,
+        "voltage_drop_v": sum((item["voltage_drop_v"] for item in segment_records), 0j),
+        "impedance_drop_v": sum((item["impedance_drop_v"] for item in segment_records), 0j),
+        "voltage_drop_residual_v": abs(sum((item["voltage_drop_v"] - item["impedance_drop_v"] for item in segment_records), 0j)),
+    }
 
 class PhaseDomainShortCircuitSolver:
     """Solve one phase-domain fault using explicit source and fault primitives."""
@@ -855,6 +1111,7 @@ class PhaseDomainShortCircuitSolver:
             default=0.0,
         )
         return_tolerance = 1.0e-8 * max(return_scale, 1.0e-9)
+        transformer_earth_return_reconciliation: dict[str, dict[str, Any]] = {}
         for primitive in case.transformer_primitives:
             terminal_map = transformer_terminal_currents[primitive.transformer_id]
             for label, terminal_current in terminal_map.items():
@@ -890,6 +1147,48 @@ class PhaseDomainShortCircuitSolver:
                         f"Transformer {primitive.transformer_id!r} neutral/electrode current "
                         f"mismatch at {label!r}: {residual:.9g} A."
                     )
+                winding = label.split(":", 1)[0]
+                earth_node_id = (
+                    edge.to_node_id if edge.from_node_id == neutral_node
+                    else edge.from_node_id
+                )
+                earth_return = _reconcile_transformer_earth_return(
+                    case,
+                    primitive.transformer_id,
+                    winding,
+                    earth_node_id,
+                    leaving_neutral,
+                    connection_currents,
+                    voltage_by_node,
+                    return_tolerance,
+                )
+                electrode_voltage_drop = complex(voltage_by_node[neutral_node]) - complex(voltage_by_node[earth_node_id])
+                electrode_impedance_drop = leaving_neutral * edge.impedance_ohm
+                transformer_earth_return_reconciliation[f"{primitive.transformer_id}:{winding}"] = {
+                    "status": "RECONCILED",
+                    "transformer_id": primitive.transformer_id,
+                    "winding": winding,
+                    "neutral_terminal_label": label,
+                    "neutral_node_id": neutral_node,
+                    "earth_node_id": earth_node_id,
+                    "neutral_terminal_current_into_transformer_a": complex(terminal_current),
+                    "electrode_current_leaving_neutral_a": leaving_neutral,
+                    "earth_node_kcl": dict(source_return_reconciliation.get(f"EARTH_NODE:{earth_node_id}", {})),
+                    "electrode": {
+                        "connection_id": edge.connection_id,
+                        "source_reference": edge.source_reference,
+                        "impedance_ohm": edge.impedance_ohm,
+                        "current_leaving_neutral_a": leaving_neutral,
+                        "voltage_drop_v": electrode_voltage_drop,
+                        "impedance_drop_v": electrode_impedance_drop,
+                        "voltage_drop_residual_v": abs(electrode_voltage_drop - electrode_impedance_drop),
+                    },
+                    "earth_return": earth_return,
+                    "neutral_electrode_residual_a": residual,
+                    "earth_return_current_residual_a": earth_return["residual_a"],
+                    "current_reconciliation_residual_a": max(residual, earth_return["residual_a"]),
+                    "tolerance_a": return_tolerance,
+                }
                 source_return_reconciliation[
                     f"TRANSFORMER:{primitive.transformer_id}:{label}"
                 ] = {
@@ -897,7 +1196,9 @@ class PhaseDomainShortCircuitSolver:
                     "terminal_current_into_transformer_a": complex(terminal_current),
                     "electrode_current_leaving_neutral_a": leaving_neutral,
                     "electrode_connection_id": edge.connection_id,
-                    "residual_a": residual,
+                    "neutral_electrode_residual_a": residual,
+                    "earth_return": earth_return,
+                    "residual_a": max(residual, earth_return["residual_a"]),
                     "tolerance_a": return_tolerance,
                 }
 
@@ -914,6 +1215,7 @@ class PhaseDomainShortCircuitSolver:
             transformer_terminal_currents_a=transformer_terminal_currents,
             transformer_delta_loop_currents_a=transformer_delta_loop_currents,
             transformer_delta_loop_reconciliation=transformer_delta_loop_reconciliation,
+            transformer_earth_return_reconciliation=transformer_earth_return_reconciliation,
         )
 
 

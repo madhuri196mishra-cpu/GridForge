@@ -28,6 +28,8 @@ class SimulationSummary:
     channels: tuple[str, ...]
     fault: str | None = None
     diagnostics: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    project_id: str | None = None
+    activation_generation: int | None = None
 
 
 class MotorSimulationReadModelStore:
@@ -37,7 +39,7 @@ class MotorSimulationReadModelStore:
         self._channels: dict[tuple[str, str], np.ndarray] = {}
         self._study_motor_ids: dict[str, str] = {}
         self._study_orders_by_motor: dict[str, int] = {}
-    def publish(self, motor_id: str, channels: Mapping[str, Any], sample_period_s: float, status: str = "completed", fault: str | None = None, *, study_id: str | None = None, study_order: int | None = None, diagnostics: Mapping[str, Any] | None = None) -> bool:
+    def publish(self, motor_id: str, channels: Mapping[str, Any], sample_period_s: float, status: str = "completed", fault: str | None = None, *, study_id: str | None = None, study_order: int | None = None, diagnostics: Mapping[str, Any] | None = None, project_id: str | None = None, activation_generation: int | None = None) -> bool:
         if not isinstance(motor_id, str) or not motor_id.strip():
             raise ValueError("motor_id must be a non-empty string")
         motor_id = motor_id.strip()
@@ -66,6 +68,14 @@ class MotorSimulationReadModelStore:
             isinstance(study_order, bool) or not isinstance(study_order, int) or study_order < 1
         ):
             raise ValueError("study_order must be a positive integer when provided")
+        if project_id is not None and (not isinstance(project_id, str) or not project_id.strip()):
+            raise ValueError("project_id must be a non-empty string when provided")
+        if activation_generation is not None and (
+            isinstance(activation_generation, bool) or not isinstance(activation_generation, int) or activation_generation < 1
+        ):
+            raise ValueError("activation_generation must be a positive integer when provided")
+        if (project_id is None) != (activation_generation is None):
+            raise ValueError("project_id and activation_generation must be supplied together")
 
         frozen: dict[tuple[str, str], np.ndarray] = {}
         for name, values in channels.items():
@@ -88,6 +98,8 @@ class MotorSimulationReadModelStore:
             channels=tuple(sorted(name for _, name in frozen)),
             fault=fault,
             diagnostics=frozen_diagnostics,
+            project_id=project_id.strip() if project_id is not None else None,
+            activation_generation=activation_generation,
         )
         with self._lock:
             # Study-start order, not completion order, prevents an older long

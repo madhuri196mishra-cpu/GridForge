@@ -36,6 +36,13 @@ class LadderGeometryPolicy:
         return float(position) * cls.POSITION_WIDTH + cls.COMPONENT_X_OFFSET
 
     @classmethod
+    def rail_width(cls, max_position: int = -1) -> float:
+        """Return a presentation width sized to the furthest placed component."""
+        if max_position < 0:
+            return 480.0
+        return max(480.0, cls.component_x(max_position) + cls.COMPONENT_WIDTH + 80.0)
+
+    @classmethod
     def component_rect(cls, *, order: int, position: int) -> QRectF:
         return QRectF(
             cls.component_x(position),

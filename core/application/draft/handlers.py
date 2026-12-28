@@ -573,6 +573,39 @@ class CommitNetworkHandler:
         return f"{equipment_type}-{draft_id}"
 
     @staticmethod
+    def _order_prepared_equipment_commands(prepared_commands):
+        """Order Core creation by draft endpoint-owner dependencies.
+
+        Creation commands may reference another draft asset's deterministic Core
+        identity (for example, a Line/Cable endpoint referencing a draft Bus).
+        All commands are prepared before mutation, then executed only after their
+        draft-owned endpoint objects have been created. Independent commands retain
+        deterministic draft-ID ordering. Cyclic dependencies fail before mutation.
+        """
+        pending = {
+            draft_id: set(dependencies)
+            for draft_id, (_command, dependencies) in prepared_commands.items()
+        }
+        ordered = []
+        while pending:
+            pending_ids = set(pending)
+            ready = sorted(
+                draft_id
+                for draft_id, dependencies in pending.items()
+                if not (dependencies & pending_ids)
+            )
+            if not ready:
+                cycle_ids = ", ".join(sorted(pending))
+                raise ValueError(
+                    "Draft equipment creation dependencies contain a cycle among: "
+                    f"{cycle_ids}."
+                )
+            for draft_id in ready:
+                ordered.append(prepared_commands[draft_id][0])
+                pending.pop(draft_id)
+        return tuple(ordered)
+
+    @staticmethod
     def _terminal_for_equipment(item, endpoint, semantic_name):
         return (
             endpoint.is_terminal
@@ -744,15 +777,94 @@ class CommitNetworkHandler:
                         corrective_action="Refresh the equipment contract and reconnect this wire.",
                     ))
                     continue
+                canonical_equipment_type = contract.get("equipment_type")
+                if (
+                    not isinstance(canonical_equipment_type, str)
+                    or canonical_equipment_type.strip().lower() != endpoint.equipment_type
+                ):
+                    diagnostics.append(cls._validation_diagnostic(
+                        snapshot,
+                        document_id,
+                        "connection.terminal_contract_equipment_type_mismatch",
+                        f"{connection.connection_id}: trusted terminal contract identity does not match {endpoint.equipment_type!r}.",
+                        connection_id=connection.connection_id,
+                        equipment_id=endpoint.object_id,
+                        endpoint_side=side,
+                        endpoint_scope=endpoint.scope,
+                        endpoint_kind="terminal",
+                        terminal_role=endpoint.terminal_role,
+                        target_kind="connection",
+                        corrective_action="Refresh the canonical equipment contract and reconnect this wire.",
+                    ))
+                    continue
+
+                terminal_contract = contract.get("terminal_contract")
+                if (
+                    not isinstance(terminal_contract, (tuple, list))
+                    or endpoint.terminal_role not in terminal_contract
+                ):
+                    diagnostics.append(cls._validation_diagnostic(
+                        snapshot,
+                        document_id,
+                        "connection.terminal_not_in_contract",
+                        f"{connection.connection_id}: terminal {endpoint.equipment_type}.{endpoint.terminal_role} is absent from the canonical terminal inventory.",
+                        connection_id=connection.connection_id,
+                        equipment_id=endpoint.object_id,
+                        endpoint_side=side,
+                        endpoint_scope=endpoint.scope,
+                        endpoint_kind="terminal",
+                        terminal_role=endpoint.terminal_role,
+                        target_kind="connection",
+                        corrective_action="Choose a terminal exposed by the canonical equipment contract.",
+                    ))
+                    continue
+
                 requirements = contract.get("terminal_requirements", ())
-                requirement = next(
-                    (
-                        record for record in requirements
-                        if record.get("terminal_name") == endpoint.terminal_role
-                    ),
-                    None,
+                if not isinstance(requirements, (tuple, list)) or any(
+                    not isinstance(record, Mapping) for record in requirements
+                ):
+                    diagnostics.append(cls._validation_diagnostic(
+                        snapshot,
+                        document_id,
+                        "connection.terminal_requirements_invalid",
+                        f"{connection.connection_id}: trusted terminal requirements for {endpoint.equipment_type!r} are malformed.",
+                        connection_id=connection.connection_id,
+                        equipment_id=endpoint.object_id,
+                        endpoint_side=side,
+                        endpoint_scope=endpoint.scope,
+                        endpoint_kind="terminal",
+                        terminal_role=endpoint.terminal_role,
+                        target_kind="connection",
+                        corrective_action="Refresh the canonical equipment contract before reconnecting this wire.",
+                    ))
+                    continue
+                requirement_names = tuple(
+                    record.get("terminal_name") for record in requirements
                 )
-                if requirement is None:
+                if (
+                    any(not isinstance(name, str) or not name.strip() for name in requirement_names)
+                    or len(set(requirement_names)) != len(requirement_names)
+                ):
+                    diagnostics.append(cls._validation_diagnostic(
+                        snapshot,
+                        document_id,
+                        "connection.terminal_requirements_invalid",
+                        f"{connection.connection_id}: trusted terminal requirements for {endpoint.equipment_type!r} contain blank or duplicate terminal identities.",
+                        connection_id=connection.connection_id,
+                        equipment_id=endpoint.object_id,
+                        endpoint_side=side,
+                        endpoint_scope=endpoint.scope,
+                        endpoint_kind="terminal",
+                        terminal_role=endpoint.terminal_role,
+                        target_kind="connection",
+                        corrective_action="Refresh the canonical equipment contract before reconnecting this wire.",
+                    ))
+                    continue
+                matching_requirements = tuple(
+                    record for record in requirements
+                    if record.get("terminal_name") == endpoint.terminal_role
+                )
+                if len(matching_requirements) != 1:
                     diagnostics.append(cls._validation_diagnostic(
                         snapshot,
                         document_id,
@@ -768,7 +880,31 @@ class CommitNetworkHandler:
                         corrective_action="Choose a terminal exposed by the canonical equipment contract.",
                     ))
                     continue
-                allowed = set(requirement.get("allowed_connection_types", ()))
+                requirement = matching_requirements[0]
+                allowed_connection_types = requirement.get("allowed_connection_types", ())
+                if (
+                    not isinstance(allowed_connection_types, (tuple, list))
+                    or any(
+                        not isinstance(value, str) or not value.strip()
+                        for value in allowed_connection_types
+                    )
+                ):
+                    diagnostics.append(cls._validation_diagnostic(
+                        snapshot,
+                        document_id,
+                        "connection.terminal_connection_types_invalid",
+                        f"{connection.connection_id}: trusted connection-type permissions for {endpoint.equipment_type}.{endpoint.terminal_role} are malformed.",
+                        connection_id=connection.connection_id,
+                        equipment_id=endpoint.object_id,
+                        endpoint_side=side,
+                        endpoint_scope=endpoint.scope,
+                        endpoint_kind="terminal",
+                        terminal_role=endpoint.terminal_role,
+                        target_kind="terminal",
+                        corrective_action="Refresh the canonical equipment contract before reconnecting this wire.",
+                    ))
+                    continue
+                allowed = set(allowed_connection_types)
                 if not ({"electrical", "simple_wire"} & allowed):
                     diagnostics.append(cls._validation_diagnostic(
                         snapshot,
@@ -967,7 +1103,10 @@ class CommitNetworkHandler:
         # collision before the first Core mutation is permitted.
         core_ids: dict[str, str] = {}
         identity_diagnostics: list[DraftValidationDiagnostic] = []
-        for item in sorted(snapshot.equipment, key=lambda value: value.draft_id):
+        for item in sorted(
+            snapshot.equipment,
+            key=lambda value: (0 if value.equipment_type == "bus" else 1, value.draft_id),
+        ):
             try:
                 core_ids[item.draft_id] = self._core_id_for(item)
             except (TypeError, ValueError) as exc:
@@ -996,8 +1135,30 @@ class CommitNetworkHandler:
             else:
                 reverse_core_ids[core_id] = draft_id
             try:
-                network.get_by_identity(core_id)
+                existing_equipment = network.get_by_identity(core_id)
             except KeyError:
+                continue
+            except Exception as exc:
+                identity_diagnostics.append(self._validation_diagnostic(
+                    snapshot,
+                    document_id,
+                    "equipment.core_identity_lookup_failed",
+                    f"Cannot verify Core identity availability for draft equipment {draft_id!r} ({core_id!r}): {exc}",
+                    equipment_id=draft_id,
+                    target_kind="equipment",
+                    corrective_action="Restore the Core Network identity lookup and retry the SLD commit.",
+                ))
+                continue
+            if existing_equipment is None:
+                identity_diagnostics.append(self._validation_diagnostic(
+                    snapshot,
+                    document_id,
+                    "equipment.core_identity_lookup_invalid",
+                    f"Core Network returned no identity result for {core_id!r} without reporting that the identity is absent.",
+                    equipment_id=draft_id,
+                    target_kind="equipment",
+                    corrective_action="Restore the Core Network identity lookup contract and retry the SLD commit.",
+                ))
                 continue
             identity_diagnostics.append(self._validation_diagnostic(
                 snapshot,
@@ -1014,10 +1175,13 @@ class CommitNetworkHandler:
         # Prepare every Core equipment command before the first transaction
         # mutation. A preparation failure is tied to the exact draft object.
         preparer = CreationCommandPreparer()
-        prepared_commands = []
+        prepared_commands: dict[str, tuple[Any, set[str]]] = {}
         created_elements = []
         preparation_diagnostics: list[DraftValidationDiagnostic] = []
-        for item in sorted(snapshot.equipment, key=lambda value: value.draft_id):
+        for item in sorted(
+            snapshot.equipment,
+            key=lambda value: (0 if value.equipment_type == "bus" else 1, value.draft_id),
+        ):
             try:
                 values = dict(item.engineering_data)
                 if "name" not in values:
@@ -1055,7 +1219,13 @@ class CommitNetworkHandler:
                     corrective_action="Correct the equipment parameters and endpoint mappings before committing.",
                 ))
                 continue
-            prepared_commands.append(prepared)
+            dependencies = {
+                reverse_core_ids[str(endpoint.object_id)]
+                for endpoint in endpoints.values()
+                if getattr(endpoint, "object_id", None) is not None
+                and str(endpoint.object_id) in reverse_core_ids
+            }
+            prepared_commands[item.draft_id] = (prepared, dependencies)
             x, y = item.placement if item.placement is not None else (None, None)
             created_elements.append({
                 "draft_id": item.draft_id,
@@ -1064,7 +1234,11 @@ class CommitNetworkHandler:
                 "x": x,
                 "y": y,
                 "presentation": dict(item.presentation),
-                "sld_node_id": f"sld-core-{core_ids[item.draft_id]}",
+                "sld_node_id": (
+                    f"sld-branch-{core_ids[item.draft_id]}"
+                    if item.equipment_type in {"line", "cable"}
+                    else f"sld-core-{core_ids[item.draft_id]}"
+                ),
                 "command_field_dispositions": {
                     field_name: dict(disposition)
                     for field_name, disposition in canonical_contract.get(
@@ -1074,6 +1248,19 @@ class CommitNetworkHandler:
             })
         if preparation_diagnostics:
             raise DraftNetworkValidationError(preparation_diagnostics)
+        try:
+            ordered_prepared_commands = self._order_prepared_equipment_commands(
+                prepared_commands
+            )
+        except ValueError as exc:
+            raise DraftNetworkValidationError((self._validation_diagnostic(
+                snapshot,
+                document_id,
+                "equipment.creation_dependency_cycle",
+                f"Core equipment creation order is invalid: {exc}",
+                target_kind="equipment",
+                corrective_action="Resolve cyclic draft endpoint dependencies before committing.",
+            ),)) from exc
 
         # Prepare every Simple Wire command before the first Core mutation.
         connection_service = SimpleWireConnectionService()
@@ -1101,12 +1288,20 @@ class CommitNetworkHandler:
                 ))
                 continue
             prepared_connections.append(prepared)
+            route = dict(connection.route)
+            # Draft routes may carry only authored bend points. The committed
+            # SLD projection requires the full canonical presentation contract.
+            # Defaults match SLDRoute's explicit model defaults; they do not
+            # affect Core electrical endpoints or connectivity.
+            route.setdefault("routing_mode", "orthogonal")
+            route.setdefault("ownership", "auto")
+            route.setdefault("points", [])
             committed_connections.append({
                 "connection_id": connection.connection_id,
                 "endpoint_a": dict(source.to_mapping()),
                 "endpoint_b": dict(target.to_mapping()),
                 "connection_kind": connection.connection_kind,
-                "route": dict(connection.route),
+                "route": route,
                 "layer_id": connection.layer_id,
             })
         if connection_diagnostics:
@@ -1119,7 +1314,7 @@ class CommitNetworkHandler:
             lambda snapshot=draft_snapshot, draft=active_draft: draft.restore_snapshot(snapshot)
         )
 
-        for prepared_command in prepared_commands:
+        for prepared_command in ordered_prepared_commands:
             self._command_executor(prepared_command, transaction)
         for prepared_command in prepared_connections:
             self._command_executor(prepared_command, transaction)

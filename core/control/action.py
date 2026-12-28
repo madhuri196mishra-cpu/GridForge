@@ -6,6 +6,7 @@ Author: Subhendu Mishra
 from __future__ import annotations
 
 from dataclasses import dataclass
+from uuid import UUID
 
 from .decision import ControlActionType, ControlDecision, ControlTargetType
 
@@ -22,6 +23,7 @@ class ControlActionBinding:
     reason: str
     target_equipment_type: str = ControlTargetType.BREAKER.value
     interlock_id: str | None = None
+    source_component_instance_id: str | None = None
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -45,6 +47,12 @@ class ControlActionBinding:
             ) from exc
         object.__setattr__(self, "target_equipment_type", target_type)
 
+        if self.source_component_instance_id is not None:
+            try:
+                identity = str(UUID(str(self.source_component_instance_id)))
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError("source_component_instance_id must be a valid UUID.") from exc
+            object.__setattr__(self, "source_component_instance_id", identity)
         if self.interlock_id is not None:
             value = str(self.interlock_id).strip()
             object.__setattr__(self, "interlock_id", value or None)

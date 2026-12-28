@@ -1357,3 +1357,14 @@ Changes to the protection architecture should preserve the invariants and depend
 This package remains headless and authoritative only within its documented domain. UI/SLD code consumes it through the Application boundary and must not create a parallel store here.
 
 Recent electrical insertion work preserves the separation between canonical Terminal endpoint state, Network connectivity, derived topology, and SLD presentation. None of those boundaries are replaced by graphics or by insertion-specific state.
+
+## Protection integration status — 2026-12-18
+
+- **ANSI 24 / ANSI 32:** relay algorithms, catalog settings contracts and Application measurement-source/terminal/polarity validation are integrated. ANSI 32 active-power channels normalize W/kW/MW to watts.
+- **ANSI 87:** explicit differential CT membership and project persistence use DifferentialProtectionSchemeConfiguration; the Application evaluation path validates commissioned CTs and coherent primary-amp samples, then emits a non-actuating DifferentialProtectionEvaluationReport. The percentage-restraint kernel still rejects non-zero phase compensation until an equipment-specific adapter is supplied.
+- **ANSI 64:** partial single-source residual-current foundation with its own input contract; disabled configurations can be persisted with an explicit residual-current source contract.
+- **ANSI 64REF:** partial two-source restricted-earth-fault foundation with separate phase-residual and neutral-CT inputs, distinct authoritative CT source checks, exact phase/unit/quality validation and explicit direction settings. Disabled configurations can be persisted; it is not an alias of ANSI 64.
+- **ANSI 40 / ANSI 78:** remain partial and are not canonical activation-ready.
+- **CT/PT/CVT commissioning:** immutable evidence is persisted in the canonical protection measurement binding and updated through an Application transaction/command. Instrument class, source, phase, ratio, polarity and topology provenance are revalidated.
+
+These statuses describe source implementation, not field-device conformity or production readiness. Targeted automated tests, CI, full numerical acceptance, differential-to-coordination grading, and complete study archive/report acceptance remain required.

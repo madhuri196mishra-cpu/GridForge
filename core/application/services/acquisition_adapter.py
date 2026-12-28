@@ -19,7 +19,11 @@ from typing import Any, Protocol, runtime_checkable
 from core.measurement.measurement_channel import (
     MeasurementQuality, MeasurementValidity,
 )
-from .measurement_channel_service import MeasurementSampleAttestation
+from .measurement_channel_service import (
+    MeasurementSampleAttestation,
+    MeasurementSamplePublication,
+    MeasurementFrameNotificationFailure,
+)
 
 def acquisition_payload_digest(raw_values: Mapping[str, float]) -> str:
     """SHA-256 digest of canonical named raw quantities signed by the edge envelope."""
@@ -329,7 +333,136 @@ class AcquisitionRuntimeService:
             return AcquisitionCycleResult(profile.profile_id, channel_id, False, code, message)
 
     def run_all(self) -> tuple[AcquisitionCycleResult, ...]:
-        return tuple(self.run_profile(profile_id) for profile_id in sorted(self._registry.profiles))
+        """Acquire all configured profiles, then atomically publish each signed frame."""
+        pending: dict[str, list[tuple[Any, MeasurementSamplePublication]]] = {}
+        results: dict[str, AcquisitionCycleResult] = {}
+        for profile_id in sorted(self._registry.profiles):
+            profile = self._registry.require(profile_id)
+            channel_id = profile.channel_id
+            try:
+                with self._lock:
+                    adapter = self._adapters.get(profile.source_id)
+                if adapter is None:
+                    raise LookupError(f"No acquisition adapter registered for source {profile.source_id!r}.")
+                reading = adapter.acquire(profile)
+                if not isinstance(reading, AcquisitionReading):
+                    raise TypeError("Acquisition adapter must return AcquisitionReading.")
+                attestation = reading.attestation
+                if attestation.channel_id != channel_id or attestation.producer_id != profile.source_id:
+                    raise PermissionError("Signed acquisition envelope does not match the profile source/channel identity.")
+                if attestation.acquisition_frame_id is None:
+                    raise PermissionError("Atomic acquisition requires a signed acquisition_frame_id.")
+                channel = self._channels.require(channel_id)
+                if not reading.available:
+                    if reading.quality not in (MeasurementQuality.UNKNOWN, MeasurementQuality.INVALID):
+                        raise ValueError("Unavailable acquisition readings require UNKNOWN or INVALID quality.")
+                    publication_value = channel.raw_value
+                elif profile.profile_kind == "ANALOG":
+                    configuration = profile.configuration
+                    raw_key = configuration.input_id
+                    if set(reading.raw_values) != {raw_key}:
+                        raise ValueError(f"ANALOG payload must contain exactly {raw_key!r}.")
+                    prepared = self._analog.prepare_registered(
+                        registry=self._registry, profile_id=profile_id,
+                        raw_value=reading.raw_values[raw_key], quality=reading.quality,
+                    )
+                    factor = channel.scale * channel.polarity
+                    if not math.isfinite(factor) or abs(factor) < 1e-15:
+                        raise ValueError("Target channel scale/polarity must have a finite non-zero product.")
+                    publication_value = prepared.engineering_value / factor
+                elif profile.profile_kind in ("RTD", "THERMOCOUPLE"):
+                    if self._sensor_resolver is None:
+                        raise RuntimeError("RTD/thermocouple acquisition requires an explicit Core sensor resolver.")
+                    sensor = self._sensor_resolver(profile.configuration.sensor_id)
+                    if profile.profile_kind == "RTD":
+                        if set(reading.raw_values) != {"resistance_ohm"}:
+                            raise ValueError("RTD payload must contain exactly 'resistance_ohm'.")
+                        prepared = self._temperature.prepare_registered_rtd(
+                            registry=self._registry, profile_id=profile_id, sensor=sensor,
+                            resistance_ohm=reading.raw_values["resistance_ohm"], quality=reading.quality,
+                        )
+                    else:
+                        required = {"measured_emf_mv", "cold_junction_temperature_c"}
+                        if set(reading.raw_values) != required:
+                            raise ValueError("Thermocouple payload must contain measured_emf_mv and cold_junction_temperature_c only.")
+                        prepared = self._temperature.prepare_registered_thermocouple(
+                            registry=self._registry, profile_id=profile_id, sensor=sensor,
+                            measured_emf_mv=reading.raw_values["measured_emf_mv"],
+                            cold_junction_temperature_c=reading.raw_values["cold_junction_temperature_c"],
+                            quality=reading.quality,
+                        )
+                    factor = channel.scale * channel.polarity
+                    if not math.isfinite(factor) or abs(factor) < 1e-15:
+                        raise ValueError("Target channel scale/polarity must have a finite non-zero product.")
+                    publication_value = prepared.engineering_value_c / factor
+                else:
+                    raise ValueError(f"Unsupported acquisition profile kind {profile.profile_kind!r}.")
+
+                publication = MeasurementSamplePublication(
+                    channel_id=channel_id, value=publication_value,
+                    attestation=attestation, quality=reading.quality,
+                    available=reading.available,
+                )
+                pending.setdefault(attestation.acquisition_frame_id, []).append((profile, publication))
+                results[profile_id] = AcquisitionCycleResult(profile_id, channel_id, False)
+                if reading.diagnostic_code is not None:
+                    self._health.record_diagnostic(
+                        profile_id=profile_id, channel_id=channel_id,
+                        code=reading.diagnostic_code, message=reading.diagnostic_message or "Adapter diagnostic",
+                        severity="WARNING",
+                    )
+            except Exception as exc:
+                code = "ACQUISITION_CYCLE_FAILED"
+                message = str(exc) or exc.__class__.__name__
+                results[profile_id] = AcquisitionCycleResult(profile_id, channel_id, False, code, message)
+                try:
+                    self._health.record_diagnostic(
+                        profile_id=profile_id, channel_id=channel_id,
+                        code=code, message=message, severity="ERROR",
+                    )
+                except Exception:
+                    pass
+
+        for frame_id, entries in pending.items():
+            try:
+                notifications = self._channels.publish_samples(
+                    tuple(publication for _, publication in entries),
+                    acquisition_frame_id=frame_id,
+                )
+                failures = {
+                    item.channel_id: item
+                    for item in notifications
+                    if isinstance(item, MeasurementFrameNotificationFailure)
+                }
+                for profile, _ in entries:
+                    failure = failures.get(profile.channel_id)
+                    results[profile.profile_id] = AcquisitionCycleResult(
+                        profile.profile_id, profile.channel_id, True,
+                        "PROTECTION_NOTIFICATION_FAILED" if failure else None,
+                        failure.message if failure else None,
+                    )
+                    if failure is not None:
+                        self._health.record_diagnostic(
+                            profile_id=profile.profile_id, channel_id=profile.channel_id,
+                            code="PROTECTION_NOTIFICATION_FAILED", message=failure.message,
+                            severity="ERROR",
+                        )
+            except Exception as exc:
+                code = "ACQUISITION_FRAME_COMMIT_FAILED"
+                message = str(exc) or exc.__class__.__name__
+                for profile, _ in entries:
+                    results[profile.profile_id] = AcquisitionCycleResult(
+                        profile.profile_id, profile.channel_id, False, code, message,
+                    )
+                    try:
+                        self._health.record_diagnostic(
+                            profile_id=profile.profile_id, channel_id=profile.channel_id,
+                            code=code, message=message, severity="ERROR",
+                        )
+                    except Exception:
+                        pass
+        return tuple(results[profile_id] for profile_id in sorted(results))
+
 
 __all__ = [
     "acquisition_payload_digest", "AcquisitionReading", "AcquisitionAdapter",

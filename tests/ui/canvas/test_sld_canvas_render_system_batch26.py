@@ -14,7 +14,7 @@ from ui.equipment.symbol.built_in_symbol_catalogue import register_builtin_symbo
 from ui.equipment.symbol.symbol_registry import SymbolRegistry
 from ui.items.bus_item import BusItem
 from ui.items.equipment_item import EquipmentItem
-from ui.core.qt import QApplication, QGraphicsScene
+from ui.core.qt import QApplication, QGraphicsScene, QGraphicsRectItem, QGraphicsItem, QGraphicsPathItem, QPainterPath, Qt
 import os
 
 
@@ -179,6 +179,37 @@ def test_batch26_renderer_reports_missing_or_invalid_identity_without_fabricatio
     assert diagnostic.category == "presentation_realization"
     assert diagnostic.code in {"MISSING_EQUIPMENT_ID", "EQUIPMENT_READ_MODEL_NOT_FOUND"}
     assert diagnostic.message
+
+
+
+def test_hidden_layer_removes_committed_node_from_canonical_selection(qapp):
+    from ui.core.selection_manager import SelectionManager
+
+    realization, factory, _ = _composition()
+    scene = QGraphicsScene()
+    selection = SelectionManager(scene)
+    selection.select_single("breaker-1")
+    renderer = SLDCanvasRenderSystem(
+        scene, factory, realization, selection_manager=selection
+    )
+    hidden_node = SLDCanvasNode(
+        node_id="sld-hidden-selection-breaker",
+        equipment_id="breaker-1",
+        x=120.0,
+        y=160.0,
+        properties={"element_type": "BREAKER"},
+        layer_id="physical",
+        layer_visible=False,
+    )
+
+    renderer.synchronize(SLDCanvasSnapshot(nodes=(hidden_node,), connections=()))
+
+    assert selection.get_selected_ids() == ()
+    item = renderer._items[hidden_node.node_id][0]
+    assert not item.isVisible()
+    assert not item.isSelected()
+    renderer.dispose()
+
 
 
 def test_batch26_renderer_preserves_committed_position() -> None:
@@ -412,3 +443,77 @@ def test_annotation_projection_priority_prefers_identity_then_type_then_secondar
     assert SLDCanvasProjection._annotation_priority(("parameter:voltage",)) == 20
     assert SLDCanvasProjection._annotation_priority(("label:name",)) == 30
     assert SLDCanvasProjection._annotation_priority(("attribute:rating",)) == 40
+
+
+def test_equipment_selection_outline_ignores_parent_layer_opacity(qapp):
+    path = QPainterPath()
+    path.addRect(0.0, 0.0, 40.0, 24.0)
+    parent = QGraphicsPathItem(path)
+    parent.setOpacity(0.15)
+    scene = QGraphicsScene()
+    scene.addItem(parent)
+
+    renderer = object.__new__(SLDCanvasRenderSystem)
+    renderer._selection_outline_overlays = {}
+    renderer._set_opacity_independent_selection_outline(parent, True)
+    overlay = renderer._selection_outline_overlays[id(parent)]
+
+    assert overlay.parentItem() is parent
+    assert overlay.opacity() == pytest.approx(1.0)
+    assert overlay.effectiveOpacity() == pytest.approx(1.0)
+    assert overlay.flags() & QGraphicsItem.GraphicsItemFlag.ItemIgnoresParentOpacity
+    assert not overlay.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+    assert not overlay.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+    assert overlay.acceptedMouseButtons() == Qt.MouseButton.NoButton
+
+    parent.setVisible(False)
+    assert not overlay.isVisible()
+
+    renderer._set_opacity_independent_selection_outline(parent, False)
+    assert id(parent) not in renderer._selection_outline_overlays
+    assert overlay.scene() is None
+
+
+def test_instrumentation_highlight_overlay_ignores_layer_opacity_and_inherits_visibility(qapp):
+    path = QPainterPath()
+    path.moveTo(0.0, 0.0)
+    path.lineTo(100.0, 0.0)
+    parent = QGraphicsPathItem(path)
+    parent.setOpacity(0.15)
+    scene = QGraphicsScene()
+    scene.addItem(parent)
+
+    overlay = SLDCanvasRenderSystem._create_opacity_independent_highlight_overlay(parent)
+
+    assert isinstance(overlay, QGraphicsPathItem)
+    assert overlay.parentItem() is parent
+    assert overlay.opacity() == pytest.approx(1.0)
+    assert overlay.effectiveOpacity() == pytest.approx(1.0)
+    assert overlay.flags() & QGraphicsItem.GraphicsItemFlag.ItemIgnoresParentOpacity
+    assert not overlay.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+    assert not overlay.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+    assert overlay.acceptedMouseButtons() == Qt.MouseButton.NoButton
+
+    parent.setVisible(False)
+    assert not overlay.isVisible()
+
+
+def test_locked_layer_badge_ignores_parent_opacity_but_inherits_visibility(qapp):
+    parent = QGraphicsRectItem(0.0, 0.0, 100.0, 60.0)
+    parent.setOpacity(0.15)
+
+    SLDCanvasRenderSystem._apply_layer_lock_presentation(
+        parent, "protection", True
+    )
+    badge = parent._gridforge_lock_badge
+
+    assert badge.parentItem() is parent
+    assert badge.opacity() == pytest.approx(1.0)
+    assert badge.effectiveOpacity() == pytest.approx(1.0)
+    assert badge.flags() & QGraphicsItem.GraphicsItemFlag.ItemIgnoresParentOpacity
+    assert not badge.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+    assert not badge.flags() & QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+
+    parent.setVisible(False)
+    assert not badge.isVisible()
+

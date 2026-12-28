@@ -43,6 +43,7 @@ class PreparedBranch:
     b_pu: float
     in_service: bool = True
     conductor_system: BranchConductorSystem | None = None
+    rating_mva: float | None = None
 
     def __post_init__(self) -> None:
         if not self.branch_id or not self.from_bus_id or not self.to_bus_id:
@@ -54,6 +55,11 @@ class PreparedBranch:
             raise ValueError("Prepared branch series impedance cannot be zero.")
         if self.conductor_system is not None and not isinstance(self.conductor_system, BranchConductorSystem):
             raise TypeError("Prepared branch conductor_system must be BranchConductorSystem or None.")
+        if self.rating_mva is not None:
+            rating = float(self.rating_mva)
+            if not math.isfinite(rating) or rating <= 0.0:
+                raise ValueError("Prepared branch rating_mva must be finite and positive when supplied.")
+            object.__setattr__(self, "rating_mva", rating)
         object.__setattr__(self, "r_pu", float(self.r_pu))
         object.__setattr__(self, "x_pu", float(self.x_pu))
         object.__setattr__(self, "b_pu", float(self.b_pu))
@@ -73,6 +79,7 @@ class PreparedTransformer:
     shift: float
     in_service: bool = True
     applicability_manifest: TransformerModelApplicabilityManifest | None = None
+    rating_mva: float | None = None
 
     def __post_init__(self) -> None:
         if not self.branch_id or not self.from_bus_id or not self.to_bus_id:
@@ -88,6 +95,11 @@ class PreparedTransformer:
                 or configuration.get("to_bus_id") != self.to_bus_id
             ):
                 raise ValueError("Prepared transformer applicability endpoint evidence must match its detached branch endpoints.")
+        if self.rating_mva is not None:
+            rating = float(self.rating_mva)
+            if not math.isfinite(rating) or rating <= 0.0:
+                raise ValueError("Prepared transformer rating_mva must be finite and positive when supplied.")
+            object.__setattr__(self, "rating_mva", rating)
         for value, name in ((self.r_pu, "r_pu"), (self.x_pu, "x_pu"), (self.b_pu, "b_pu"), (self.tap, "tap"), (self.shift, "shift")):
             if not math.isfinite(float(value)):
                 raise ValueError(f"Prepared transformer {name} must be finite.")
@@ -370,8 +382,6 @@ class PowerFlowPreparation:
     def _prepare_branches(self, voltage_bases: Mapping[str, float]) -> tuple[PreparedBranch, ...]:
         prepared: list[PreparedBranch] = []
         for branch in getattr(self.network, "lines", ()):
-            if not getattr(branch, "in_service", True):
-                continue
             if self._branch_outside_active_topology(branch):
                 continue
             if not isinstance(branch, Line):
@@ -380,11 +390,9 @@ class PowerFlowPreparation:
             kv = self._common_branch_voltage(from_bus, to_bus, voltage_bases, branch)
             z_pu = self._per_unit.to_pu_impedance(branch.series_impedance, kv)
             b_pu = self._per_unit.to_pu_admittance(complex(0.0, branch.shunt_susceptance_siemens), kv).imag
-            prepared.append(PreparedBranch(str(branch.id), str(from_bus.id), str(to_bus.id), z_pu.real, z_pu.imag, b_pu, True, getattr(branch, 'conductor_system', None)))
+            prepared.append(PreparedBranch(str(branch.id), str(from_bus.id), str(to_bus.id), z_pu.real, z_pu.imag, b_pu, bool(getattr(branch, "in_service", True)), getattr(branch, 'conductor_system', None), getattr(branch, 'rate_mva', None)))
 
         for cable in getattr(self.network, "cables", ()):
-            if not getattr(cable, "in_service", True):
-                continue
             if self._branch_outside_active_topology(cable):
                 continue
             if not isinstance(cable, Cable):
@@ -393,14 +401,12 @@ class PowerFlowPreparation:
             kv = self._common_branch_voltage(from_bus, to_bus, voltage_bases, cable)
             z_pu = self._per_unit.to_pu_impedance(complex(cable.resistance_ohm, cable.reactance_ohm), kv)
             b_pu = self._per_unit.to_pu_admittance(complex(0.0, cable.shunt_susceptance_siemens), kv).imag
-            prepared.append(PreparedBranch(str(cable.id), str(from_bus.id), str(to_bus.id), z_pu.real, z_pu.imag, b_pu, True, getattr(cable, 'conductor_system', None)))
+            prepared.append(PreparedBranch(str(cable.id), str(from_bus.id), str(to_bus.id), z_pu.real, z_pu.imag, b_pu, bool(getattr(cable, "in_service", True)), getattr(cable, 'conductor_system', None), (float(cable.rated_apparent_power_mva) if float(cable.rated_apparent_power_mva) > 0.0 else None)))
         return tuple(prepared)
 
     def _prepare_transformers(self, voltage_bases: Mapping[str, float]) -> tuple[PreparedTransformer, ...]:
         prepared: list[PreparedTransformer] = []
         for transformer in getattr(self.network, "transformers", ()):
-            if not getattr(transformer, "in_service", True):
-                continue
             if self._branch_outside_active_topology(transformer):
                 continue
             if not isinstance(transformer, Transformer):
@@ -455,12 +461,13 @@ class PowerFlowPreparation:
                     b_pu,
                     transformer.tap,
                     transformer.shift,
-                    True,
+                    bool(getattr(transformer, "in_service", True)),
                     TransformerModelApplicabilityManifest.from_transformer(
                         transformer,
                         from_bus_id=str(from_bus.id),
                         to_bus_id=str(to_bus.id),
                     ),
+                    transformer.rated_mva,
                 )
             )
         return tuple(prepared)

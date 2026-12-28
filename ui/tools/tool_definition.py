@@ -32,7 +32,7 @@ GENERIC_TOOL_GLYPHS: Mapping[str, str] = {
     "navigation": "↔", "navigate": "↔", "contact.no": "NO",
     "contact.nc": "NC", "coil": "C", "set": "S", "reset": "R",
     "timer.ton": "TON", "timer.tof": "TOF", "timer.tp": "TP",
-    "latch": "L", "and": "&", "or": "≥1", "not": "¬", "xor": "⊕",
+    "latch": "L", "latch.sr": "SR", "latch.rs": "RS", "and": "&", "or": "≥1", "not": "¬", "xor": "⊕",
     "logic.interlock": "LI", "control.interlock": "CI",
     "comparator.undervoltage": "U<",
     "signal.connect": "SC", "signal.disconnect": "SD",
@@ -191,8 +191,8 @@ def contextual_tool_definitions(tool_ids: tuple[str, ...] | list[str], *, editor
             continue
         seen.add(tool_id)
         shortcut_map = {
-            "select": "S", "move": "M", "pan": "H", "wire": "W", "bus": "B", "orthogonal-routing": "O",
-            "snap": "N", "delete": "Delete", "zoom_in": "Ctrl+=", "zoom_out": "Ctrl+-", "fit": "F",
+            "select": "S", "move": "M", "pan": "H", "wire": "W", "bus": "B", "orthogonal-routing": "Shift+O",
+            "snap": "N", "zoom_in": "Ctrl+=", "zoom_out": "Ctrl+-", "fit": "F",
         }
         generic_tool_ids = GENERIC_TOOL_GLYPHS.keys()
         display_names = {

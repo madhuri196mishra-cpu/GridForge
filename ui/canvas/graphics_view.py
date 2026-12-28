@@ -43,7 +43,7 @@ from time import perf_counter
 from typing import Any, Optional
 
 from ui.core.qt import QAction, QBrush, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QEvent, QFormLayout, QGraphicsScene, QGraphicsView, QLineEdit, QMenu, QPainter, QPointF, QRectF, Qt, Signal, QHBoxLayout, QToolButton, QWidget, QLabel
-from ui.styling.presentation_style import token_color
+from ui.styling.presentation_style import resolve_style_tokens, token_color
 from ui.canvas.interaction_manager import InteractionManager
 from ui.canvas.navigation_controller import NavigationController
 from ui.canvas.mouse_event_adapter import CanvasMouseEvent
@@ -76,6 +76,7 @@ class GraphicsView(QGraphicsView):
             raise ValueError("scene must not be None.")
 
         super().__init__(parent)
+        tokens = resolve_style_tokens()
         self.controller = controller
         self.sld_controller: Any | None = None
         self.tool_manager = tool_manager
@@ -126,15 +127,14 @@ class GraphicsView(QGraphicsView):
         # viewport child and never becomes part of the persistent SLD scene.
         self._contextual_strip = QWidget(self.viewport())
         self._contextual_strip.setObjectName("SLDContextualToolStrip")
-        self._contextual_strip.setStyleSheet(
-            "QWidget#SLDContextualToolStrip { background: #263442; "
-            "border: 1px solid #526579; border-radius: 5px; } "
-            "QToolButton { color: #f2f5f8; padding: 4px 7px; border: 0; } "
-            "QToolButton:hover { background: #40566b; }"
-        )
         strip_layout = QHBoxLayout(self._contextual_strip)
-        strip_layout.setContentsMargins(4, 3, 4, 3)
-        strip_layout.setSpacing(2)
+        strip_layout.setContentsMargins(
+            tokens.space_xs_px,
+            tokens.space_xs_px,
+            tokens.space_xs_px,
+            tokens.space_xs_px,
+        )
+        strip_layout.setSpacing(tokens.space_xs_px)
         self._single_symbol_buttons = []
         for label, tooltip, operation in (
             ("↶", "Rotate selected symbol 90° counter-clockwise (Q)", "rotate_ccw"),
@@ -306,12 +306,13 @@ class GraphicsView(QGraphicsView):
             raise TypeError("action_router must provide is_enabled().")
         if not hasattr(action_router, "definitions"):
             raise TypeError("action_router must expose canonical definitions.")
-        self._action_router = action_router
-        for action in tuple(self._routed_shortcut_actions):
-            self.removeAction(action)
-            action.deleteLater()
-        self._routed_shortcut_actions.clear()
-
+        candidates: list[tuple[Any, str, str]] = []
+        shortcut_owners: dict[str, str] = {}
+        reserved_canvas_shortcuts = {
+            "g": "Toggle grid visibility",
+            "ctrl+g": "Toggle grid snapping",
+            "o": "Toggle object/terminal snapping",
+        }
         for definition in action_router.definitions.values():
             action_id = str(getattr(definition, "action_id", ""))
             shortcut = getattr(definition, "shortcut", None)
@@ -320,6 +321,29 @@ class GraphicsView(QGraphicsView):
             is_sld_action = getattr(definition, "scope", None) == "sld"
             if not shortcut or not (is_sld_tool or is_sld_action):
                 continue
+            identity = self._normalize_shortcut(str(shortcut))
+            reserved_owner = reserved_canvas_shortcuts.get(identity)
+            if reserved_owner is not None:
+                raise ValueError(
+                    f"SLD shortcut {shortcut!r} for {action_id!r} conflicts with "
+                    f"the SLD canvas control {reserved_owner!r}."
+                )
+            previous_owner = shortcut_owners.get(identity)
+            if previous_owner is not None and previous_owner != action_id:
+                raise ValueError(
+                    f"SLD shortcut conflict for {shortcut!r}: "
+                    f"{previous_owner!r} and {action_id!r}."
+                )
+            shortcut_owners[identity] = action_id
+            candidates.append((definition, action_id, str(shortcut)))
+
+        self._action_router = action_router
+        for action in tuple(self._routed_shortcut_actions):
+            self.removeAction(action)
+            action.deleteLater()
+        self._routed_shortcut_actions.clear()
+
+        for definition, action_id, shortcut in candidates:
             action = QAction(str(getattr(definition, "title", action_id)), self)
             action.setObjectName(f"canvas.shortcut.{action_id}")
             action.setShortcut(shortcut)
@@ -330,6 +354,18 @@ class GraphicsView(QGraphicsView):
             )
             self.addAction(action)
             self._routed_shortcut_actions.append(action)
+
+    @staticmethod
+    def _normalize_shortcut(shortcut: str) -> str:
+        """Normalize modifier order and aliases for editor shortcut validation."""
+        aliases = {"control": "ctrl", "cmd": "meta"}
+        parts = [aliases.get(part.strip().casefold(), part.strip().casefold())
+                 for part in shortcut.split("+") if part.strip()]
+        if not parts:
+            raise ValueError("SLD shortcuts must contain a key.")
+        modifier_order = ("ctrl", "alt", "shift", "meta")
+        modifiers = set(parts[:-1])
+        return "+".join((*[name for name in modifier_order if name in modifiers], parts[-1]))
 
     def bind_sld_controller(self, sld_controller: Any) -> None:
         """Bind the canonical SLD document/command capability for contextual edits."""
@@ -789,8 +825,13 @@ class GraphicsView(QGraphicsView):
         kind_dialog = QDialog(self)
         kind_dialog.setWindowTitle("Replace Simple Wire")
         kind_dialog.setModal(True)
+        kind_dialog.setAccessibleName("Replace Simple Wire")
+        kind_dialog.setAccessibleDescription("Choose whether the selected DraftNetwork Simple Wire will be replaced by a Line or Cable.")
         kind_form = QFormLayout(kind_dialog)
         kind_combo = QComboBox(kind_dialog)
+        kind_combo.setAccessibleName("Replacement equipment type")
+        kind_combo.setAccessibleDescription("Choose Line or Cable for the selected draft wire replacement.")
+        kind_combo.setFocusPolicy(Qt.StrongFocus)
         kind_combo.addItem("Line", "line")
         kind_combo.addItem("Cable", "cable")
         kind_form.addRow("Replacement equipment", kind_combo)
@@ -800,7 +841,20 @@ class GraphicsView(QGraphicsView):
         )
         kind_buttons.accepted.connect(kind_dialog.accept)
         kind_buttons.rejected.connect(kind_dialog.reject)
+        kind_buttons.setAccessibleName("Replacement equipment dialog actions")
+        kind_buttons.setAccessibleDescription("Accept the selected replacement equipment type or cancel the replacement.")
+        kind_buttons.setFocusPolicy(Qt.StrongFocus)
         kind_form.addRow(kind_buttons)
+        kind_ok = kind_buttons.button(QDialogButtonBox.StandardButton.Ok)
+        kind_cancel = kind_buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        kind_ok.setAccessibleName("Continue to replacement engineering parameters")
+        kind_ok.setAccessibleDescription("Confirm the selected Line or Cable replacement type and continue to its engineering parameters.")
+        kind_cancel.setAccessibleName("Cancel Simple Wire replacement")
+        kind_cancel.setAccessibleDescription("Close without replacing the selected DraftNetwork Simple Wire.")
+        kind_ok.setFocusPolicy(Qt.StrongFocus)
+        kind_cancel.setFocusPolicy(Qt.StrongFocus)
+        QWidget.setTabOrder(kind_combo, kind_ok)
+        QWidget.setTabOrder(kind_ok, kind_cancel)
         if kind_dialog.exec() != QDialog.DialogCode.Accepted:
             return
         equipment_type = str(kind_combo.currentData())
@@ -809,6 +863,8 @@ class GraphicsView(QGraphicsView):
         parameter_dialog = QDialog(self)
         parameter_dialog.setWindowTitle(f"{equipment_type.title()} Engineering Parameters")
         parameter_dialog.setModal(True)
+        parameter_dialog.setAccessibleName(f"{equipment_type.title()} engineering parameters")
+        parameter_dialog.setAccessibleDescription(f"Configure the canonical creation parameters for the replacement {equipment_type} before the draft interaction begins.")
         parameter_form = QFormLayout(parameter_dialog)
         editors: dict[str, tuple[Any, str]] = {}
         for parameter in definition.parameter_definitions:
@@ -835,6 +891,9 @@ class GraphicsView(QGraphicsView):
                 if parameter.default_value is not None:
                     editor.setText(str(parameter.default_value))
                 editor_kind = datatype
+            editor.setAccessibleName(str(parameter.display_name or parameter.parameter_id))
+            editor.setAccessibleDescription(f"{parameter.parameter_id}; data type {datatype}; units {parameter.unit or 'unspecified'}; {'required' if parameter.required_before_create else 'optional'}.")
+            editor.setFocusPolicy(Qt.StrongFocus)
             parameter_form.addRow(label, editor)
             editors[parameter.parameter_id] = (editor, editor_kind)
 
@@ -844,7 +903,22 @@ class GraphicsView(QGraphicsView):
         )
         parameter_buttons.accepted.connect(parameter_dialog.accept)
         parameter_buttons.rejected.connect(parameter_dialog.reject)
+        parameter_buttons.setAccessibleName("Engineering parameter dialog actions")
+        parameter_buttons.setAccessibleDescription("Accept the replacement engineering parameters or cancel without changing the selected draft wire.")
+        parameter_buttons.setFocusPolicy(Qt.StrongFocus)
         parameter_form.addRow(parameter_buttons)
+        parameter_ok = parameter_buttons.button(QDialogButtonBox.StandardButton.Ok)
+        parameter_cancel = parameter_buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        parameter_ok.setAccessibleName("Accept replacement engineering parameters")
+        parameter_ok.setAccessibleDescription("Accept the configured Line or Cable creation parameters and continue the draft replacement interaction.")
+        parameter_cancel.setAccessibleName("Cancel replacement engineering parameters")
+        parameter_cancel.setAccessibleDescription("Close without changing the selected DraftNetwork Simple Wire.")
+        parameter_ok.setFocusPolicy(Qt.StrongFocus)
+        parameter_cancel.setFocusPolicy(Qt.StrongFocus)
+        parameter_focus_controls = [editor for editor, _kind in editors.values()]
+        parameter_focus_controls.extend((parameter_ok, parameter_cancel))
+        for previous, current in zip(parameter_focus_controls, parameter_focus_controls[1:]):
+            QWidget.setTabOrder(previous, current)
         if parameter_dialog.exec() != QDialog.DialogCode.Accepted:
             return
 
@@ -1088,13 +1162,30 @@ class GraphicsView(QGraphicsView):
         dialog = QDialog(self)
         dialog.setWindowTitle("PT/CVT Primary Connection")
         dialog.setModal(True)
+        dialog.setAccessibleName("PT/CVT primary connection configuration")
+        dialog.setAccessibleDescription("Specify the PT or CVT primary conductor arrangement and exact conductor roles before insertion.")
         form = QFormLayout(dialog)
-        form.addRow(QLabel("Select the measured primary conductors. Phase-to-earth insertion is not yet available."))
+        instruction = QLabel("Select the measured primary conductors. Phase-to-earth insertion is not yet available.", dialog)
+        instruction.setAccessibleName("PT/CVT primary connection instructions")
+        instruction.setAccessibleDescription(
+            "Phase-to-phase and phase-to-neutral primary arrangements are supported by this insertion workflow; "
+            "phase-to-earth insertion is not available here."
+        )
+        form.addRow(instruction)
         arrangement = QComboBox(dialog)
+        arrangement.setAccessibleName("Primary connection arrangement")
+        arrangement.setAccessibleDescription("Select phase-to-phase or phase-to-neutral primary connection.")
+        arrangement.setFocusPolicy(Qt.StrongFocus)
         arrangement.addItem("Phase-to-phase", "PHASE_TO_PHASE")
         arrangement.addItem("Phase-to-neutral", "PHASE_TO_NEUTRAL")
         role_a = QComboBox(dialog)
+        role_a.setAccessibleName("Primary conductor A role")
+        role_a.setAccessibleDescription("Select the exact phase conductor for primary conductor A.")
+        role_a.setFocusPolicy(Qt.StrongFocus)
         role_b = QComboBox(dialog)
+        role_b.setAccessibleName("Primary conductor B role")
+        role_b.setAccessibleDescription("Select the exact phase or neutral conductor for primary conductor B.")
+        role_b.setFocusPolicy(Qt.StrongFocus)
         form.addRow("Primary conductor A", role_a)
         form.addRow("Primary conductor B", role_b)
         form.insertRow(0, "Primary arrangement", arrangement)
@@ -1118,9 +1209,25 @@ class GraphicsView(QGraphicsView):
         role_a.currentIndexChanged.connect(refresh_roles)
         refresh_roles()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, parent=dialog)
+        buttons.setAccessibleName("PT/CVT primary connection dialog actions")
+        buttons.setAccessibleDescription("Accept the explicit primary conductor arrangement or cancel the insertion configuration.")
+        buttons.setFocusPolicy(Qt.StrongFocus)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
+        primary_ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        primary_cancel = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        primary_ok.setAccessibleName("Accept PT/CVT primary conductor configuration")
+        primary_ok.setAccessibleDescription("Confirm the selected primary arrangement and exact conductor roles.")
+        primary_cancel.setAccessibleName("Cancel PT/CVT primary connection configuration")
+        primary_cancel.setAccessibleDescription("Close without starting PT/CVT insertion.")
+        primary_ok.setFocusPolicy(Qt.StrongFocus)
+        primary_cancel.setFocusPolicy(Qt.StrongFocus)
+        for previous, current in zip(
+            (arrangement, role_a, role_b, primary_ok),
+            (role_a, role_b, primary_ok, primary_cancel),
+        ):
+            QWidget.setTabOrder(previous, current)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
         return {

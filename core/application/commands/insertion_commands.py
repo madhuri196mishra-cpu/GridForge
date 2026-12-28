@@ -115,6 +115,9 @@ class InsertEquipmentIntoConnectionCommand(Command):
                 raise ValueError("route_geometry.core_connection_id must match connection_id.")
             if route_geometry.get("route_ownership") not in {"auto", "engineer"}:
                 raise ValueError("route_geometry.route_ownership must be 'auto' or 'engineer'.")
+            routing_mode = route_geometry.get("routing_mode")
+            if routing_mode not in {"direct", "orthogonal", "manual"}:
+                raise ValueError("route_geometry.routing_mode must be direct, orthogonal or manual.")
 
             def normalized_point(value: Any, field: str) -> tuple[float, float]:
                 if not isinstance(value, (tuple, list)) or len(value) != 2:
@@ -148,6 +151,7 @@ class InsertEquipmentIntoConnectionCommand(Command):
                     for index, point in enumerate(raw_points)
                 ),
                 "route_ownership": route_geometry["route_ownership"],
+                "routing_mode": routing_mode,
             }
 
         super().__init__(

@@ -24,6 +24,7 @@ from ui.canvas.preview_layer import PreviewLayer
 from ui.core.controller import Controller
 from ui.core.qt import QComboBox, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget, Qt, QTransform
 from ui.core.selection_manager import SelectionManager
+from ui.styling import resolve_style_tokens
 from ui.core.snap_system import SnapSystem
 from ui.core.tool_manager import ToolManager
 from ui.projection.selection_projection_coordinator import SelectionProjectionCoordinator
@@ -409,11 +410,12 @@ class SLDCanvasSurface(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        tokens = resolve_style_tokens()
         header = QWidget(self)
         header.setObjectName("SLDCanvasHeader")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(8, 5, 8, 5)
-        header_layout.setSpacing(5)
+        header_layout.setContentsMargins(tokens.space_md_px, tokens.space_dense_px, tokens.space_md_px, tokens.space_dense_px)
+        header_layout.setSpacing(tokens.space_dense_px)
 
         title = QLabel("SLD (Main)", header)
         title.setObjectName("SLDDocumentTitle")
@@ -720,6 +722,7 @@ class CanvasComposition:
     sld_inspector: Any = None
     _disposed: bool = False
     _presentation_refresh_callback: Any = None
+    _dispose_pending_steps: list[tuple[str, Any]] | None = None
 
     def __post_init__(self) -> None:
         self.surface.bind_composition(self)
@@ -789,42 +792,71 @@ class CanvasComposition:
         self._clear_project_state(clear_sld_graphics=False)
 
     def dispose(self) -> None:
-        """Idempotently release canvas-owned resources, never shared Application/ToolManager."""
+        """Release owned resources and retain failed cleanup steps for retry."""
         if self._disposed:
             return
-        # Let renderer.dispose() own the one graphics/snap clear on this path;
-        # project-state cleanup still cancels interaction and clears selection
-        # and preview state without invoking renderer.clear() a second time.
-        self._clear_project_state(clear_sld_graphics=False)
-        self.sld_controller.unbind_presentation_refresh_handler(
-            self._presentation_refresh_callback,
-        )
+
+        if self._dispose_pending_steps is None:
+            operations: list[tuple[str, Any]] = []
+            tool_manager = getattr(self.interaction_manager, "tool_manager", None)
+            cancel = getattr(tool_manager, "cancel", None)
+            if callable(cancel):
+                operations.append(("active tool interaction", cancel))
+            operations.extend((
+                ("route edit state", self.route_edit_controller.cancel),
+                ("selection state", self.selection_manager.clear),
+                ("preview graphics", self.preview_layer.clear),
+            ))
+            if self._presentation_refresh_callback is not None:
+                operations.append((
+                    "SLD presentation refresh binding",
+                    lambda: self.sld_controller.unbind_presentation_refresh_handler(
+                        self._presentation_refresh_callback,
+                    ),
+                ))
+            if self.draft_sld_projection is not None:
+                operations.append(("draft SLD projection", self.draft_sld_projection.dispose))
+            unbind_inspector = getattr(self.sld_inspector, "unbind_sld_annotation_runtime", None)
+            if callable(unbind_inspector):
+                operations.append(("SLD inspector selection binding", unbind_inspector))
+            operations.extend((
+                ("renderer subscriptions and graphics", self.sld_canvas_render_system.dispose),
+                ("read-only comparison renderer", self.surface.dispose_comparison_viewport),
+                ("selection projection subscription", self.selection_projection.dispose),
+                ("interaction manager", self.interaction_manager.dispose),
+                ("surface zoom observer", self.surface.detach_navigation_listener),
+                ("navigation controller", self.navigation_controller.dispose),
+                ("preview layer", self.preview_layer.dispose),
+                ("snap system", self.snap_system.dispose),
+                ("graphics view references", self.view.dispose),
+                ("surface document metadata", self.surface.reset_document_state),
+            ))
+            self._dispose_pending_steps = operations
+
         failures: list[tuple[str, BaseException]] = []
-        if self.draft_sld_projection is not None:
-            self._run_cleanup(
-                "draft SLD projection",
-                self.draft_sld_projection.dispose,
-                failures,
+        remaining: list[tuple[str, Any]] = []
+        for label, operation in self._dispose_pending_steps:
+            try:
+                operation()
+            except BaseException as exc:
+                failures.append((label, exc))
+                remaining.append((label, operation))
+                _LOGGER.exception("Canvas composition cleanup failed: %s", label)
+        self._dispose_pending_steps = remaining
+
+        if failures:
+            _LOGGER.warning(
+                "Canvas disposal remains incomplete; %d cleanup step(s) retained for retry: %s",
+                len(failures),
+                ", ".join(label for label, _ in failures),
             )
-        steps = (
-            ("SLD inspector selection binding", getattr(self.sld_inspector, "unbind_sld_annotation_runtime", lambda: None)),
-            ("renderer subscriptions and graphics", self.sld_canvas_render_system.dispose),
-            ("read-only comparison renderer", self.surface.dispose_comparison_viewport),
-            ("selection projection subscription", self.selection_projection.dispose),
-            ("interaction manager", self.interaction_manager.dispose),
-            ("surface zoom observer", self.surface.detach_navigation_listener),
-            ("navigation controller", self.navigation_controller.dispose),
-            ("preview layer", self.preview_layer.dispose),
-            ("snap system", self.snap_system.dispose),
-            ("graphics view references", self.view.dispose),
-        )
-        for label, operation in steps:
-            self._run_cleanup(label, operation, failures)
-        self._run_cleanup("surface document metadata", self.surface.reset_document_state, failures)
+            raise BaseExceptionGroup(
+                "Canvas composition disposal incomplete; failed cleanup steps remain retryable.",
+                [exc for _label, exc in failures],
+            )
+
         self.surface._composition = None
         self._disposed = True
-        if failures:
-            _LOGGER.warning("Canvas disposal completed with %d cleanup failure(s): %s", len(failures), ", ".join(label for label, _ in failures))
 
     @property
     def widget(self) -> QWidget:
@@ -1047,10 +1079,15 @@ class CanvasComposer:
 
         selection_projection = SelectionProjectionCoordinator(
             selection_manager=selection_manager,
-            application=application,
+            application=None,
             properties_panel=properties_panel,
+            auto_bind_selection=False,
         )
+        # Register the projection cleanup owner before acquiring its external
+        # SelectionManager callback or attaching Application read models.
         _cleanup_stack.append(("selection projection subscription", selection_projection.dispose))
+        selection_projection.bind_selection_manager()
+        selection_projection.attach_application(application)
 
         sld_inspector = None
         bind_sld_annotation_runtime = getattr(properties_panel, "bind_sld_annotation_runtime", None)

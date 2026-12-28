@@ -38,10 +38,10 @@ def test_startup_rollback_runs_all_acquired_owners():
         "plugin_manager": plugins,
     })
 
-    assert calls == ["project", "workspace", "boundary", "plugins"]
+    assert calls == ["boundary", "project", "workspace", "plugins"]
 
 
-def test_shutdown_continues_after_failure_and_raises_first_error():
+def test_shutdown_continues_after_failure_and_retains_retryable_errors():
     calls = []
     first_error = RuntimeError("lifecycle failure")
     second_error = RuntimeError("boundary failure")
@@ -59,7 +59,7 @@ def test_shutdown_continues_after_failure_and_raises_first_error():
     plugins = object.__new__(PluginManager)
     _stub(plugins, "shutdown_all", lambda: calls.append("plugins"))
 
-    with pytest.raises(RuntimeError, match="lifecycle failure"):
+    with pytest.raises(BaseExceptionGroup, match="failed operations remain retryable") as captured:
         _shutdown_components(
             ui_lifecycle=lifecycle,
             workspace_controller=workspace,
@@ -68,6 +68,8 @@ def test_shutdown_continues_after_failure_and_raises_first_error():
         )
 
     assert calls == ["workspace", "plugins"]
+    assert first_error in captured.value.exceptions
+    assert second_error in captured.value.exceptions
 
 
 def test_failed_workspace_activation_clears_partial_document_state():
@@ -205,3 +207,51 @@ def test_ui_lifecycle_close_attempts_all_teardown_stages_after_failure():
     assert calls == ["workspace", "cleanup"]
     assert lifecycle.phase is UILifecyclePhase.CLOSED
     assert any("workspace teardown failed" in note for note in getattr(captured.value, "__notes__", ()))
+
+def test_cleanup_queue_retries_only_failed_operations():
+    from main import _run_cleanup_queue
+
+    owner = {}
+    calls = {}
+
+    def operation(name, *, fail_first=False):
+        def run():
+            calls[name] = calls.get(name, 0) + 1
+            if fail_first and calls[name] == 1:
+                raise RuntimeError(f"{name} cleanup failed")
+        return run
+
+    operations = [
+        ("completed-before", operation("completed-before")),
+        ("transient", operation("transient", fail_first=True)),
+        ("completed-after", operation("completed-after")),
+    ]
+
+    first_errors = _run_cleanup_queue(
+        owner,
+        key="cleanup",
+        operations=operations,
+    )
+
+    assert [name for name, _error in first_errors] == ["transient"]
+    assert [name for name, _operation in owner["cleanup"]] == ["transient"]
+    assert calls == {
+        "completed-before": 1,
+        "transient": 1,
+        "completed-after": 1,
+    }
+
+    second_errors = _run_cleanup_queue(
+        owner,
+        key="cleanup",
+        operations=operations,
+    )
+
+    assert second_errors == []
+    assert "cleanup" not in owner
+    assert calls == {
+        "completed-before": 1,
+        "transient": 2,
+        "completed-after": 1,
+    }
+

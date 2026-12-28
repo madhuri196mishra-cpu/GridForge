@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from threading import Event
 from typing import Any, Mapping
 
 from .action import ControlActionBinding
@@ -150,6 +151,14 @@ class ControlEngine:
         """Register one output-to-action binding and validate its source/interlock."""
         if not isinstance(binding, ControlActionBinding):
             raise TypeError("binding must be a ControlActionBinding.")
+        if self._logic_engine is None:
+            raise RuntimeError("Control runtime is inactive; no LogicEngine is configured.")
+        component = self._logic_engine.get(binding.source_component)
+        current_instance_id = self._logic_engine.component_instance_id(binding.source_component)
+        if binding.source_component_instance_id is None:
+            binding = replace(binding, source_component_instance_id=current_instance_id)
+        elif binding.source_component_instance_id != current_instance_id:
+            raise ValueError("Stale Control action binding source: component incarnation identity has changed.")
         if binding in self._bindings:
             return
         existing = next(
@@ -161,9 +170,6 @@ class ControlEngine:
                 f"Control action binding ID '{binding.control_id}' is already bound "
                 "to a different action."
             )
-        if self._logic_engine is None:
-            raise RuntimeError("Control runtime is inactive; no LogicEngine is configured.")
-        component = self._logic_engine.get(binding.source_component)
         if binding.source_output not in set(component.output_names):
             raise ValueError(
                 f"Unknown Control output '{binding.source_component}.{binding.source_output}'."
@@ -172,6 +178,17 @@ class ControlEngine:
             raise ValueError(f"Unknown Control interlock '{binding.interlock_id}'.")
         self._bindings = (*self._bindings, binding)
 
+    def reset(self) -> None:
+        """Restore the active logic program to its initial state.
+
+        The Application owns project scope and execution serialization; this
+        facade keeps access to the underlying LogicEngine behind Control's
+        runtime boundary.
+        """
+        if self._configuration is None or self._logic_engine is None:
+            raise RuntimeError("Control runtime is inactive; no project Control configuration is committed.")
+        self._logic_engine.reset()
+
     def evaluate(
         self,
         *,
@@ -179,6 +196,7 @@ class ControlEngine:
         external_inputs: Mapping[str, Mapping[str, Any]] | None = None,
         context: ControlExecutionContext | None = None,
         interlock_inputs: Mapping[str, Any] | None = None,
+        cancellation_event: Event | None = None,
     ) -> ControlEvaluationResult:
         """Evaluate logic, gate asserted actions, and emit deterministic intents."""
         if self._configuration is None or self._logic_engine is None:
@@ -191,7 +209,11 @@ class ControlEngine:
                 raise ValueError("simulation_time or context is required.")
             context = ControlExecutionContext(simulation_time=simulation_time, external_inputs=external_inputs or {})
 
-        logic_result = self._logic_engine.evaluate(time=context.simulation_time, external_inputs=context.external_inputs)
+        logic_result = self._logic_engine.evaluate(
+            time=context.simulation_time,
+            external_inputs=context.external_inputs,
+            cancellation_event=cancellation_event,
+        )
         candidates: list[ControlDecision] = []
         blocked: list[ControlDecision] = []
         diagnostics: list[str] = []
@@ -222,6 +244,10 @@ class ControlEngine:
                             reason=decision.reason,
                             simulation_time=context.simulation_time,
                             diagnostic=result.diagnostic,
+                            interlock_id=binding.interlock_id,
+                            interlock_input_names=result.input_names,
+                            interlock_quality=result.quality.value,
+                            interlock_sources=result.source_identities,
                         )
                     )
                     diagnostics.append(result.diagnostic)

@@ -34,7 +34,7 @@ class InstrumentationWiringNavigator:
         surface: Any,
         activate_editor: Callable[[str], Any] | None = None,
         refresh_editor: Callable[[str], Any] | None = None,
-        select_object: Callable[[str], Any] | None = None,
+        select_object: Callable[[str, str], Any] | None = None,
     ) -> None:
         if application is None:
             raise ValueError("application is required.")
@@ -315,7 +315,7 @@ class InstrumentationWiringNavigator:
                 self._refresh_editor(expected_editor)
             if self._active_project_identity() != identity:
                 return WiringNavigationResult(False, "The active project changed while refreshing the consumer editor.")
-            self._select_object(expected_object)
+            self._select_object(expected_editor, expected_object)
         except Exception as exc:
             return WiringNavigationResult(False, f"Could not navigate to the signal consumer: {exc}")
         return WiringNavigationResult(

@@ -9,6 +9,7 @@ from core.model.endpoint_reference import is_canonical_bus_attachment_id
 from typing import Mapping
 
 from core.model.endpoint_reference import EquipmentType
+from .topology_endpoint_reference import TopologyEndpointReference
 
 
 _SWITCHING_EQUIPMENT_TYPES = frozenset(
@@ -32,6 +33,27 @@ def _require_string_sequence(values: object, field_name: str) -> tuple[str, ...]
     for value in result:
         _require_non_empty_string(value, field_name)
     return result
+
+
+def _topology_endpoint_identity(reference: TopologyEndpointReference) -> tuple[str, str, str, str]:
+    """Return a stable, discriminator-led identity for a topology endpoint."""
+    if reference.is_terminal:
+        endpoint = reference.terminal_reference
+        return (
+            reference.kind.value,
+            endpoint.equipment_type.value,
+            endpoint.object_id,
+            endpoint.terminal_role,
+        )
+    if reference.is_bus:
+        endpoint = reference.bus_reference
+        return (
+            reference.kind.value,
+            "",
+            endpoint.object_id,
+            endpoint.attachment_id or "",
+        )
+    return (reference.kind.value, "", reference.junction_id, "")
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +138,142 @@ class ConductiveEdge:
 
 
 @dataclass(frozen=True, slots=True)
+class InstrumentPrimaryPath:
+    """Canonical primary-terminal path for an in-service CT, PT or CVT.
+
+    CT primary paths are series boundaries; PT/CVT primary paths are shunt
+    measurement branches. The record preserves both resolved Bus attachment
+    identities and the exact connected topology-endpoint components at each
+    primary terminal. CT endpoints may resolve to an intermediate conductor
+    component without a Bus; PT/CVT shunt endpoints still require Bus identities.
+    Components retain Junction and Bus-attachment identities but do not claim
+    an ordered conductor route or solver equivalent.
+    """
+
+    equipment_id: str
+    equipment_type: str
+    first_terminal_role: str
+    second_terminal_role: str
+    first_bus_id: str | None
+    second_bus_id: str | None
+    first_bus_attachment_id: str | None = None
+    second_bus_attachment_id: str | None = None
+    in_service: bool = True
+    first_attachment_component: tuple[TopologyEndpointReference, ...] = ()
+    second_attachment_component: tuple[TopologyEndpointReference, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in (
+            "equipment_id", "equipment_type", "first_terminal_role",
+            "second_terminal_role",
+        ):
+            _require_non_empty_string(getattr(self, name), name)
+        for name in ("first_bus_id", "second_bus_id"):
+            value = getattr(self, name)
+            if value is not None:
+                _require_non_empty_string(value, name)
+        expected_roles = {
+            "ct": ("P1", "P2"),
+            "pt": ("primary_a", "primary_b"),
+            "cvt": ("H1", "H2"),
+        }
+        if self.equipment_type not in expected_roles:
+            raise ValueError("Instrument primary path supports only CT, PT and CVT.")
+        if (self.first_terminal_role, self.second_terminal_role) != expected_roles[self.equipment_type]:
+            raise ValueError("Instrument primary path must use canonical terminal-role order.")
+        if self.first_bus_id is not None and self.first_bus_id == self.second_bus_id:
+            raise ValueError("Instrument primary path cannot collapse onto the same Bus.")
+        if self.equipment_type in {"pt", "cvt"} and (
+            self.first_bus_id is None or self.second_bus_id is None
+        ):
+            raise ValueError("PT/CVT shunt primary paths require two resolved Bus attachments.")
+        for name in ("first_bus_attachment_id", "second_bus_attachment_id"):
+            value = getattr(self, name)
+            if value is not None:
+                _require_non_empty_string(value, name)
+                if not is_canonical_bus_attachment_id(value):
+                    raise ValueError(f"{name} must be a canonical Bus attachment identity or None.")
+        if type(self.in_service) is not bool or not self.in_service:
+            raise ValueError("Only in-service instrument primary paths belong in the canonical snapshot.")
+        attachment_contracts = (
+            (
+                "first_attachment_component",
+                self.first_bus_id,
+                self.first_bus_attachment_id,
+            ),
+            (
+                "second_attachment_component",
+                self.second_bus_id,
+                self.second_bus_attachment_id,
+            ),
+        )
+        if self.first_attachment_component == self.second_attachment_component:
+            raise ValueError("Instrument primary terminals cannot share one attachment component.")
+        for name, expected_bus_id, expected_attachment_id in attachment_contracts:
+            component = tuple(getattr(self, name))
+            if any(not isinstance(item, TopologyEndpointReference) for item in component):
+                raise TypeError(f"{name} must contain TopologyEndpointReference values.")
+            identities = tuple(_topology_endpoint_identity(item) for item in component)
+            if not component:
+                raise ValueError(f"{name} must retain its primary terminal endpoint.")
+            if len(identities) != len(set(identities)):
+                raise ValueError(f"{name} cannot contain duplicate topology endpoint identities.")
+            if identities != tuple(sorted(identities)):
+                raise ValueError(f"{name} must use deterministic topology endpoint ordering.")
+            expected_role = (
+                self.first_terminal_role
+                if name == "first_attachment_component"
+                else self.second_terminal_role
+            )
+            anchors = tuple(
+                item for item in component
+                if item.is_terminal
+                and item.terminal_reference.object_id == self.equipment_id
+                and item.terminal_reference.terminal_role == expected_role
+            )
+            if len(anchors) != 1:
+                raise ValueError(
+                    f"{name} must contain exactly its canonical instrument terminal anchor."
+                )
+            bus_endpoints = tuple(item for item in component if item.is_bus)
+            if len(bus_endpoints) > 1:
+                raise ValueError(f"{name} cannot resolve through multiple Bus attachment vertices.")
+            if bus_endpoints:
+                actual = bus_endpoints[0].bus_reference
+                if expected_bus_id is None or str(actual.object_id) != expected_bus_id:
+                    raise ValueError(
+                        f"{name} Bus endpoint '{actual.object_id}' contradicts resolved Bus '{expected_bus_id}'."
+                    )
+                if actual.attachment_id != expected_attachment_id:
+                    raise ValueError(
+                        f"{name} Bus attachment '{actual.attachment_id}' contradicts "
+                        f"resolved attachment '{expected_attachment_id}'."
+                    )
+            elif expected_attachment_id is not None:
+                raise ValueError(
+                    f"{name} records Bus attachment '{expected_attachment_id}' "
+                    "without retaining its Bus topology endpoint."
+                )
+            object.__setattr__(self, name, component)
+
+    @property
+    def connection_kind(self) -> str:
+        """Return SERIES for CT primary paths and SHUNT for PT/CVT primaries."""
+        return "SERIES" if self.equipment_type == "ct" else "SHUNT"
+
+    @property
+    def identity(self) -> tuple[object, ...]:
+        return (
+            self.equipment_id, self.equipment_type,
+            self.first_terminal_role, self.second_terminal_role,
+            self.first_bus_id or "", self.second_bus_id or "",
+            self.first_bus_attachment_id or "", self.second_bus_attachment_id or "",
+            tuple(_topology_endpoint_identity(item) for item in self.first_attachment_component),
+            tuple(_topology_endpoint_identity(item) for item in self.second_attachment_component),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class TopologyProvenance:
     project_id: str
     activation_generation: int
@@ -144,6 +302,7 @@ class TopologySnapshot:
     conductive_edges: tuple[ConductiveEdge, ...]
     islands: tuple[tuple[str, ...], ...]
     normalization_status: str = "VALID"
+    instrument_primary_paths: tuple[InstrumentPrimaryPath, ...] = ()
 
     def __post_init__(self) -> None:
         _require_non_empty_string(self.project_id, "project_id")
@@ -234,6 +393,26 @@ class TopologySnapshot:
             raise ValueError("conductive_edges must use deterministic ordering.")
         object.__setattr__(self, "conductive_edges", edges)
 
+        instrument_paths = tuple(self.instrument_primary_paths)
+        if any(not isinstance(item, InstrumentPrimaryPath) for item in instrument_paths):
+            raise TypeError("instrument_primary_paths must contain InstrumentPrimaryPath values.")
+        if any(
+            (item.first_bus_id is not None and item.first_bus_id not in bus_set)
+            or (item.second_bus_id is not None and item.second_bus_id not in bus_set)
+            for item in instrument_paths
+        ):
+            raise ValueError("instrument_primary_paths references an unknown Bus.")
+        path_ids = [item.identity for item in instrument_paths]
+        if len(path_ids) != len(set(path_ids)):
+            raise ValueError("instrument_primary_paths contains duplicate instrument paths.")
+        path_order = tuple(sorted(instrument_paths, key=lambda item: item.identity))
+        if instrument_paths != path_order:
+            raise ValueError("instrument_primary_paths must use deterministic ordering.")
+        equipment_ids = [item.equipment_id for item in instrument_paths]
+        if len(equipment_ids) != len(set(equipment_ids)):
+            raise ValueError("An instrument may contribute only one canonical primary path.")
+        object.__setattr__(self, "instrument_primary_paths", instrument_paths)
+
         raw_islands = tuple(self.islands)
         normalized_islands: list[tuple[str, ...]] = []
         seen_buses: set[str] = set()
@@ -269,7 +448,7 @@ class TopologySnapshot:
     def structural_fingerprint(self) -> str:
         """Return a revision-independent digest of canonical topology structure."""
         payload = {
-            "schema_version": 1,
+            "schema_version": 4,
             "bus_ids": self.bus_ids,
             "bus_adjacency": tuple(
                 (bus_id, self.bus_adjacency[bus_id])
@@ -286,6 +465,7 @@ class TopologySnapshot:
                 for item in self.equipment_bus_attachments
             ),
             "conductive_edges": tuple(edge.edge_identity for edge in self.conductive_edges),
+            "instrument_primary_paths": tuple(item.identity for item in self.instrument_primary_paths),
             "islands": self.islands,
         }
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -306,6 +486,7 @@ class TopologySnapshot:
 __all__ = [
     "ConductiveEdge",
     "EquipmentBusAttachment",
+    "InstrumentPrimaryPath",
     "TopologyProvenance",
     "TopologySnapshot",
 ]

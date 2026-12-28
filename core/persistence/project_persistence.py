@@ -17,10 +17,12 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from uuid import uuid4
 
 from core.analysis.dynamic_model_association import DynamicMachineModelAssociation
 from core.application.project import ProjectContext
 from core.application.configuration_review import ConfigurationReviewRecord
+from core.application.ct_commissioning import CTCommissioningEvidence
 from core.application.revision import ProjectRevision
 from core.application.study import StudyCaseDefinition
 from core.analysis.power_flow_configuration import PowerFlowStudyConfiguration
@@ -33,6 +35,7 @@ from core.application.draft import DraftNetwork, DraftNetworkCollection
 from core.control.configuration import ControlConfiguration
 from core.network import Network
 from core.protection.project_configuration import ProtectionProjectConfiguration, ProtectionProjectConfigurationSnapshot
+from core.application.protection_runtime_state import ProtectionRuntimeStateSnapshot
 from core.application.services.validation_service import ValidationService, ValidationSeverity
 
 from .network_serializer import deserialize_network, serialize_network
@@ -50,6 +53,7 @@ from .acquisition_profile_serializer import (
 )
 from core.model.temperature_instrument import TemperatureInstrumentInventory
 from core.model.instrument_wiring import InstrumentationWiringInventory
+from core.measurement.ct_saturation import CTExcitationPoint, CTTransientModel
 from .migration import ProjectPersistenceMigration, ProjectMigrationError, SLDMigrationError, validate_canonical_sld
 from .project_package import (
     MANIFEST_NAME,
@@ -85,6 +89,9 @@ class LoadedProject:
     temperature_instruments: TemperatureInstrumentInventory = TemperatureInstrumentInventory()
     configuration_reviews: tuple[ConfigurationReviewRecord, ...] = ()
     acquisition_profiles: tuple[Mapping[str, Any], ...] = ()
+    ct_transient_models: tuple[CTTransientModel, ...] = ()
+    ct_commissioning_evidence: tuple[CTCommissioningEvidence, ...] = ()
+    protection_runtime_state: tuple[Mapping[str, Any], ...] = ()
 
 
 def _reject_duplicate_json_object_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -210,12 +217,42 @@ class ProjectPersistenceService:
 
         protection_data = project.get("protection")
         protection_presentation = project.get("protection_presentation")
+        runtime_state_data = project.get("protection_runtime_state", ())
+        if not isinstance(runtime_state_data, Sequence) or isinstance(runtime_state_data, (str, bytes)):
+            raise ProjectPersistenceError("Protection runtime state must be an array of typed snapshots.")
+        try:
+            protection_runtime_state = tuple(
+                ProtectionRuntimeStateSnapshot.from_dict(item).to_dict()
+                for item in runtime_state_data
+            )
+            if any(item["identity"]["project_id"] != project_id for item in protection_runtime_state):
+                raise ValueError("Protection runtime snapshot belongs to a different project.")
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid Protection runtime state: {exc}") from exc
         protection_configuration = None
         if protection_data is not None:
             try:
                 protection_configuration = ProtectionProjectConfiguration.from_dict(protection_data)
             except (TypeError, ValueError, KeyError) as exc:
                 raise ProjectPersistenceError(f"Invalid protection configuration: {exc}") from exc
+
+        if protection_runtime_state:
+            if protection_configuration is None:
+                raise ProjectPersistenceError("Protection runtime state cannot be loaded without its Protection configuration.")
+            configured_elements = {item.element_id: item for item in protection_configuration.elements}
+            for snapshot_data in protection_runtime_state:
+                identity = ProtectionRuntimeStateSnapshot.from_dict(snapshot_data).identity
+                configured = configured_elements.get(identity.element_id)
+                expected_revision = protection_configuration.create_snapshot(identity.activation_generation).content_identity
+                settings = configured.settings if configured is not None else {}
+                if (
+                    identity.configuration_revision != expected_revision
+                    or configured is None
+                    or configured.relay_id != identity.relay_id
+                    or configured.function_code != identity.function_code
+                    or settings.get("generator_id") != identity.generator_id
+                ):
+                    raise ProjectPersistenceError("Protection runtime snapshot identity does not match the persisted Protection configuration.")
 
         try:
             study_cases = tuple(
@@ -283,7 +320,156 @@ class ProjectPersistenceService:
             temperature_instruments=temperature_instruments,
             configuration_reviews=configuration_reviews,
             acquisition_profiles=tuple(dict(item) for item in acquisition_profile_data["profiles"]),
+            ct_transient_models=self._deserialize_ct_transient_models(
+                project.get("ct_transient_models", [])
+            ),
+            ct_commissioning_evidence=self._deserialize_ct_commissioning_evidence(
+                project.get("ct_commissioning_evidence", []), project_id
+            ),
+            protection_runtime_state=protection_runtime_state,
         )
+
+    def duplicate_project(
+        self,
+        source_path: str | Path,
+        target_path: str | Path,
+        *,
+        mode: str = "clone",
+        name: str | None = None,
+        project_id: str | None = None,
+    ) -> ProjectContext:
+        """Create a detached, validated project-package clone or independent fork.
+
+        A clone preserves Control component incarnation UUIDs. A fork delegates
+        one atomic Control-owned UUID remap to ControlConfiguration.fork_for_project.
+        All explicit project_id provenance in the canonical package is rebound to
+        the new project identity. The source package is never modified and an
+        existing destination is never overwritten.
+        """
+        if mode not in {"clone", "fork"}:
+            raise ValueError("mode must be 'clone' or 'fork'.")
+        source = normalize_package_path(source_path)
+        target = normalize_package_path(target_path)
+        if source == target or source in target.parents:
+            raise ProjectPersistenceError("Project duplication target must be outside the source package.")
+        if target.exists():
+            raise ProjectPersistenceError(f"Project duplication target already exists: {target}")
+
+        loaded = self.load(source)
+        new_project_id = str(uuid4() if project_id is None else project_id).strip()
+        if not new_project_id or new_project_id == loaded.context.project_id:
+            raise ValueError("A duplicated project requires a distinct non-empty project_id.")
+        new_name = str(name if name is not None else f"{loaded.context.name} Copy").strip()
+        if not new_name:
+            raise ValueError("Duplicated project name must be non-empty.")
+
+        canonical = self._migration.migrate_project(self._read_json(project_path(source)))
+        self._validate_canonical_project_data(canonical)
+        control_data = canonical.get("control")
+        control_copy = None
+        if control_data is not None:
+            try:
+                source_control = ControlConfiguration.from_dict(control_data)
+                control_copy = (
+                    source_control.clone_for_project(new_project_id)
+                    if mode == "clone"
+                    else source_control.fork_for_project(new_project_id)
+                )
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ProjectPersistenceError(f"Unable to duplicate Control configuration: {exc}") from exc
+
+        def rebind_project_identity(value: Any) -> Any:
+            if isinstance(value, Mapping):
+                return {
+                    str(key): (
+                        new_project_id if str(key) == "project_id"
+                        else rebind_project_identity(item)
+                    )
+                    for key, item in value.items()
+                }
+            if isinstance(value, list):
+                return [rebind_project_identity(item) for item in value]
+            if isinstance(value, tuple):
+                return [rebind_project_identity(item) for item in value]
+            return value
+
+        duplicated = rebind_project_identity(canonical)
+        duplicated["project"]["project_id"] = new_project_id
+        duplicated["project"]["name"] = new_name
+        # Protection timer snapshots are bound to the source project's
+        # configuration digest and acquisition incarnation. They are runtime
+        # state, not reusable engineering configuration, so a clone/fork must
+        # reinitialize them rather than carry source-project execution identity.
+        duplicated.pop("protection_runtime_state", None)
+        # Dynamic model associations are authored model bindings, but their
+        # activation_generation is a lifecycle fencing token. A duplicated
+        # package starts a new project-local activation epoch; never inherit
+        # the source project runtime generation.
+        for association in duplicated.get("dynamic_models", ()):
+            if not isinstance(association, dict):
+                raise ProjectPersistenceError(
+                    "Duplicated dynamic model associations must be canonical objects."
+                )
+            association["activation_generation"] = 1
+        # Study Cases retain authored inputs, but their source revision belongs
+        # to the source project revision namespace. Rebind the case to the
+        # new project initial revision rather than carrying stale freshness
+        # provenance across the project identity boundary.
+        # Pending DraftNetwork content is authored project work, but its
+        # activation_generation is a runtime fence and validation_state is a
+        # cached projection of the source Core Network. Rebase every document
+        # snapshot to the new project's initial activation and force validation
+        # to be recomputed against the duplicated Network.
+        draft_collection = duplicated.get("draft_networks")
+        if draft_collection is not None:
+            if not isinstance(draft_collection, dict):
+                raise ProjectPersistenceError("Duplicated DraftNetworkCollection must be a canonical object.")
+            draft_documents = draft_collection.get("documents")
+            if not isinstance(draft_documents, list):
+                raise ProjectPersistenceError("Duplicated DraftNetworkCollection documents must be an array.")
+            draft_collection["activation_generation"] = 1
+            for entry in draft_documents:
+                if not isinstance(entry, dict):
+                    raise ProjectPersistenceError("Duplicated DraftNetworkCollection entries must be objects.")
+                draft_network = entry.get("draft_network")
+                if not isinstance(draft_network, dict):
+                    raise ProjectPersistenceError("Duplicated DraftNetwork entry must contain a canonical snapshot.")
+                draft_network["activation_generation"] = 1
+                draft_network["validation_state"] = {}
+
+        for study_case in duplicated.get("study_cases", ()):
+            if not isinstance(study_case, dict):
+                raise ProjectPersistenceError("Duplicated Study Cases must be canonical objects.")
+            revision = study_case.get("source_revision")
+            if not isinstance(revision, dict):
+                raise ProjectPersistenceError("Duplicated Study Case source_revision must be an object.")
+            for revision_name in (
+                "model_revision", "topology_revision", "presentation_revision",
+                "persisted_revision", "instrumentation_revision",
+                "protection_equipment_revision", "protection_configuration_revision",
+            ):
+                revision[revision_name] = 0
+        if control_copy is not None:
+            duplicated["control"] = control_copy.to_dict()
+        self._validate_canonical_project_data(duplicated)
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary: Path | None = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
+        try:
+            self._write_json(temporary / MANIFEST_NAME, {
+                "format": "GridForgeProject",
+                "package_version": PACKAGE_VERSION,
+            })
+            self._write_json(temporary / "project.json", duplicated)
+            if target.exists():
+                raise ProjectPersistenceError(f"Project duplication target already exists: {target}")
+            os.replace(temporary, target)
+            temporary = None
+        except Exception:
+            if temporary is not None and temporary.exists():
+                shutil.rmtree(temporary, ignore_errors=True)
+            raise
+        return ProjectContext(project_id=new_project_id, name=new_name, path=target)
 
     def save(self, context: ProjectContext, network: Network,
              presentation: Mapping[str, Any] | str | Path | None = None,
@@ -301,7 +487,10 @@ class ProjectPersistenceService:
              instrumentation_wiring: InstrumentationWiringInventory | None = None,
              temperature_instruments: TemperatureInstrumentInventory | None = None,
              configuration_reviews: Sequence[ConfigurationReviewRecord] = (),
-             acquisition_profiles: Sequence[Mapping[str, Any]] = ()) -> None:
+             acquisition_profiles: Sequence[Mapping[str, Any]] = (),
+             ct_transient_models: Sequence[CTTransientModel] = (),
+             ct_commissioning_evidence: Sequence[CTCommissioningEvidence] = (),
+             protection_runtime_state: Sequence[Mapping[str, Any]] = ()) -> None:
         if path is None:
             path = presentation
             presentation = None
@@ -333,6 +522,15 @@ class ProjectPersistenceService:
         review_element_ids = [item.element_id for item in configuration_reviews]
         if len(review_record_ids) != len(set(review_record_ids)) or len(review_element_ids) != len(set(review_element_ids)):
             raise ProjectPersistenceError("configuration_reviews contains duplicate record or element identities.")
+        if not isinstance(ct_commissioning_evidence, Sequence) or isinstance(ct_commissioning_evidence, (str, bytes)) or any(
+            not isinstance(item, CTCommissioningEvidence) for item in ct_commissioning_evidence
+        ):
+            raise TypeError("ct_commissioning_evidence must be a sequence of CTCommissioningEvidence values.")
+        if any(item.project_id != context.project_id for item in ct_commissioning_evidence):
+            raise ProjectPersistenceError("ct_commissioning_evidence contains evidence for a different project.")
+        evidence_ids = [item.evidence_id for item in ct_commissioning_evidence]
+        if len(evidence_ids) != len(set(evidence_ids)):
+            raise ProjectPersistenceError("ct_commissioning_evidence contains duplicate evidence identities.")
         if presentation is not None and not isinstance(presentation, Mapping):
             raise TypeError("presentation must be a mapping or None.")
         if presentation_collection is not None and not isinstance(presentation_collection, Mapping):
@@ -359,10 +557,35 @@ class ProjectPersistenceService:
                 protection_configuration = ProtectionProjectConfiguration.from_dict(protection_snapshot.to_dict())
             except (TypeError, ValueError, KeyError) as exc:
                 raise ProjectPersistenceError(f"Invalid Protection snapshot payload: {exc}") from exc
+        if canonical_protection_runtime_state:
+            if protection_configuration is None:
+                raise ProjectPersistenceError("Protection runtime state cannot be saved without its Protection configuration.")
+            configured_elements = {item.element_id: item for item in protection_configuration.elements}
+            for snapshot_data in canonical_protection_runtime_state:
+                identity = ProtectionRuntimeStateSnapshot.from_dict(snapshot_data).identity
+                configured = configured_elements.get(identity.element_id)
+                expected_revision = protection_configuration.create_snapshot(identity.activation_generation).content_identity
+                settings = configured.settings if configured is not None else {}
+                if (
+                    identity.configuration_revision != expected_revision
+                    or configured is None
+                    or configured.relay_id != identity.relay_id
+                    or configured.function_code != identity.function_code
+                    or settings.get("generator_id") != identity.generator_id
+                ):
+                    raise ProjectPersistenceError("Protection runtime snapshot identity does not match the saved Protection configuration.")
         if not isinstance(measurement_definitions, Sequence) or any(
             not isinstance(item, Mapping) for item in measurement_definitions
         ):
             raise TypeError("measurement_definitions must be a sequence of mappings.")
+        if not isinstance(protection_runtime_state, Sequence) or isinstance(protection_runtime_state, (str, bytes)):
+            raise TypeError("protection_runtime_state must be a sequence of typed snapshot mappings.")
+        canonical_protection_runtime_state = tuple(
+            ProtectionRuntimeStateSnapshot.from_dict(item).to_dict()
+            for item in protection_runtime_state
+        )
+        if any(item["identity"]["project_id"] != context.project_id for item in canonical_protection_runtime_state):
+            raise ProjectPersistenceError("Protection runtime state contains a snapshot for another project.")
         if control_configuration is not None:
             if not isinstance(control_configuration, ControlConfiguration):
                 raise TypeError("control_configuration must be ControlConfiguration or None.")
@@ -475,9 +698,15 @@ class ProjectPersistenceService:
             "temperature_instruments": serialize_temperature_instruments(temperature_instruments),
             "acquisition_profiles": acquisition_profile_data,
             "configuration_reviews": [item.to_dict() for item in configuration_reviews],
+            "ct_transient_models": self._serialize_ct_transient_models(ct_transient_models),
+            "ct_commissioning_evidence": [
+                item.to_dict() for item in sorted(ct_commissioning_evidence, key=lambda item: item.evidence_id)
+            ],
         }
         if protection_snapshot is not None:
             project["protection"] = protection_snapshot.to_dict()
+        if canonical_protection_runtime_state:
+            project["protection_runtime_state"] = [dict(item) for item in canonical_protection_runtime_state]
         if protection_presentation is not None:
             project["protection_presentation"] = dict(protection_presentation)
         if control_configuration is not None:
@@ -642,7 +871,211 @@ class ProjectPersistenceService:
         )
 
     @classmethod
+    def _serialize_short_circuit_study_configuration(
+        cls, configuration: ShortCircuitStudyConfiguration
+    ) -> dict[str, Any]:
+        return {
+            "fault_type": configuration.fault_type.value,
+            "fault_bus_id": configuration.fault_bus_id,
+            "fault_impedance": cls._json_safe_study_value(configuration.fault_impedance),
+            "element_ids": list(configuration.element_ids),
+            "metadata": cls._json_safe_study_value(configuration.metadata),
+            "base_mva": configuration.base_mva,
+        }
+
+    @staticmethod
+    def _deserialize_short_circuit_study_configuration(
+        payload: Mapping[str, Any]
+    ) -> ShortCircuitStudyConfiguration:
+        impedance = payload.get("fault_impedance", {"__complex__": [0.0, 0.0]})
+        if isinstance(impedance, Mapping) and "__complex__" in impedance:
+            impedance = complex(*impedance["__complex__"])
+        return ShortCircuitStudyConfiguration(
+            fault_type=FaultType.from_value(payload["fault_type"]),
+            fault_bus_id=str(payload["fault_bus_id"]),
+            fault_impedance=complex(impedance),
+            element_ids=tuple(payload.get("element_ids", ())),
+            metadata=ProjectPersistenceService._restore_study_value(payload.get("metadata", {})),
+            base_mva=payload.get("base_mva"),
+        )
+
+    @classmethod
+    def _serialize_protection_study_configuration(cls, configuration: Any) -> dict[str, Any]:
+        from core.application.protection_study import ProtectionStudyConfiguration
+        if not isinstance(configuration, ProtectionStudyConfiguration):
+            raise TypeError("configuration must be ProtectionStudyConfiguration.")
+        scenarios = []
+        for scenario in configuration.fault_scenarios:
+            scenarios.append({
+                "scenario_id": scenario.scenario_id,
+                "configuration": cls._serialize_short_circuit_study_configuration(scenario.configuration),
+                "coordination_timing_envelopes": [
+                    {
+                        "function_id": item.function_id,
+                        "current_a": item.current_a,
+                        "minimum_time_s": item.minimum_time_s,
+                        "maximum_time_s": item.maximum_time_s,
+                        "evidence_reference": item.evidence_reference,
+                    }
+                    for item in scenario.coordination_timing_envelopes
+                ],
+                "transient_event_id": scenario.transient_event_id,
+                "transient_current_traces": [
+                    {
+                        "function_id": trace.function_id,
+                        "measurement_binding_id": trace.measurement_binding_id,
+                        "samples": [
+                            {"time_s": sample.time_s, "current_a": sample.current_a}
+                            for sample in trace.samples
+                        ],
+                        "normalized_progress_model_confirmed": trace.normalized_progress_model_confirmed,
+                    }
+                    for trace in scenario.transient_current_traces
+                ],
+                "transient_dynamic_evidence": [
+                    {
+                        "function_id": evidence.function_id,
+                        "reset_memory_curves": [
+                            {
+                                "pre_dropout_current_multiple": curve.pre_dropout_current_multiple,
+                                "points": [
+                                    {
+                                        "interruption_duration_s": point.interruption_duration_s,
+                                        "retained_fraction": point.retained_fraction,
+                                    }
+                                    for point in curve.points
+                                ],
+                                "evidence_reference": curve.evidence_reference,
+                            }
+                            for curve in evidence.reset_memory_curves
+                        ],
+                        "overshoot_envelopes": [
+                            {
+                                "current_multiple": item.current_multiple,
+                                "minimum_overshoot_time_s": item.minimum_overshoot_time_s,
+                                "maximum_overshoot_time_s": item.maximum_overshoot_time_s,
+                                "evidence_reference": item.evidence_reference,
+                            }
+                            for item in evidence.overshoot_envelopes
+                        ],
+                    }
+                    for evidence in scenario.transient_dynamic_evidence
+                ],
+            })
+        return {
+            "evaluation_time": configuration.evaluation_time,
+            "timestep": configuration.timestep,
+            "event_id": configuration.event_id,
+            "event_type": configuration.event_type,
+            "scenario_id": configuration.scenario_id,
+            "protection_configuration": cls._json_safe_study_value(configuration.protection_configuration),
+            "supervision": cls._json_safe_study_value(configuration.supervision),
+            "metadata": cls._json_safe_study_value(configuration.metadata),
+            "fault_scenarios": scenarios,
+            "coordination_pairs": [
+                {
+                    "downstream_element_id": pair.downstream_element_id,
+                    "upstream_element_id": pair.upstream_element_id,
+                    "downstream_binding_id": pair.downstream_binding_id,
+                    "upstream_binding_id": pair.upstream_binding_id,
+                    "downstream_breaker_clearing_time_s": pair.downstream_breaker_clearing_time_s,
+                    "required_cti_s": pair.required_cti_s,
+                    "downstream_breaker_clearing_time_max_s": pair.downstream_breaker_clearing_time_max_s,
+                }
+                for pair in configuration.coordination_pairs
+            ],
+        }
+
+    @classmethod
+    def _deserialize_protection_study_configuration(cls, payload: Mapping[str, Any]) -> Any:
+        from core.application.protection_study import (
+            ProtectionCoordinationPairConfiguration,
+            ProtectionCoordinationTimingEnvelopeConfiguration,
+            ProtectionFaultScenario,
+            ProtectionStudyConfiguration,
+            ProtectionTransientCurrentTraceConfiguration,
+        )
+        from core.protection.relay_dynamic_characteristics import (
+            RelayDynamicEvidence,
+            RelayOvershootEnvelope,
+            RelayResetMemoryCurve,
+            RelayResetMemoryPoint,
+        )
+        from core.protection.transient_coordination import RelayCurrentSample
+
+        if not isinstance(payload.get("protection_configuration"), Mapping):
+            raise TypeError("Protection Study project configuration snapshot must be an object.")
+        scenarios = []
+        raw_scenarios = payload.get("fault_scenarios", ())
+        if not isinstance(raw_scenarios, (list, tuple)):
+            raise TypeError("Protection Study fault_scenarios must be an array.")
+        for raw in raw_scenarios:
+            if not isinstance(raw, Mapping) or not isinstance(raw.get("configuration"), Mapping):
+                raise TypeError("Protection fault scenario payload must contain a typed short-circuit configuration.")
+            envelopes = tuple(
+                ProtectionCoordinationTimingEnvelopeConfiguration(**item)
+                for item in raw.get("coordination_timing_envelopes", ())
+            )
+            traces = []
+            for trace in raw.get("transient_current_traces", ()):
+                if not isinstance(trace, Mapping):
+                    raise TypeError("Protection transient current trace must be an object.")
+                traces.append(ProtectionTransientCurrentTraceConfiguration(
+                    function_id=str(trace["function_id"]),
+                    measurement_binding_id=str(trace["measurement_binding_id"]),
+                    samples=tuple(RelayCurrentSample(**sample) for sample in trace.get("samples", ())),
+                    normalized_progress_model_confirmed=trace.get("normalized_progress_model_confirmed", False),
+                ))
+            dynamic_evidence = []
+            for evidence in raw.get("transient_dynamic_evidence", ()):
+                if not isinstance(evidence, Mapping):
+                    raise TypeError("Protection transient dynamic evidence must be an object.")
+                curves = tuple(
+                    RelayResetMemoryCurve(
+                        pre_dropout_current_multiple=item["pre_dropout_current_multiple"],
+                        points=tuple(RelayResetMemoryPoint(**point) for point in item.get("points", ())),
+                        evidence_reference=item["evidence_reference"],
+                    )
+                    for item in evidence.get("reset_memory_curves", ())
+                )
+                overshoots = tuple(
+                    RelayOvershootEnvelope(**item)
+                    for item in evidence.get("overshoot_envelopes", ())
+                )
+                dynamic_evidence.append(RelayDynamicEvidence(
+                    function_id=str(evidence["function_id"]),
+                    reset_memory_curves=curves,
+                    overshoot_envelopes=overshoots,
+                ))
+            scenarios.append(ProtectionFaultScenario(
+                scenario_id=str(raw["scenario_id"]),
+                configuration=cls._deserialize_short_circuit_study_configuration(raw["configuration"]),
+                coordination_timing_envelopes=envelopes,
+                transient_event_id=raw.get("transient_event_id"),
+                transient_current_traces=tuple(traces),
+                transient_dynamic_evidence=tuple(dynamic_evidence),
+            ))
+        pairs = tuple(
+            ProtectionCoordinationPairConfiguration(**item)
+            for item in payload.get("coordination_pairs", ())
+        )
+        return ProtectionStudyConfiguration(
+            evaluation_time=payload["evaluation_time"],
+            timestep=payload.get("timestep"),
+            event_id=payload.get("event_id"),
+            event_type=payload.get("event_type", "STUDY"),
+            scenario_id=payload.get("scenario_id"),
+            protection_configuration=cls._restore_study_value(payload["protection_configuration"]),
+            supervision=cls._restore_study_value(payload.get("supervision", {})),
+            metadata=cls._restore_study_value(payload.get("metadata", {})),
+            fault_scenarios=tuple(scenarios),
+            coordination_pairs=pairs,
+        )
+
+    @classmethod
     def _serialize_study_case(cls, case: StudyCaseDefinition) -> dict[str, Any]:
+        from core.application.protection_study import ProtectionStudyConfiguration
+
         configuration = case.configuration.get("configuration")
         if isinstance(configuration, PowerFlowStudyConfiguration):
             typed = {
@@ -658,6 +1091,11 @@ class ProjectPersistenceService:
                 "element_ids": list(configuration.element_ids),
                 "metadata": cls._json_safe_study_value(configuration.metadata),
                 "base_mva": configuration.base_mva,
+            }
+        elif isinstance(configuration, ProtectionStudyConfiguration):
+            typed = {
+                "kind": "protection",
+                **cls._serialize_protection_study_configuration(configuration),
             }
         elif isinstance(configuration, TransientStabilityStudyConfiguration):
             typed = {
@@ -700,11 +1138,15 @@ class ProjectPersistenceService:
             "study_id": str(case.study_id),
             "study_type": case.study_type,
             "display_name": case.display_name,
+            "case_revision": case.case_revision,
             "source_revision": {
                 "model_revision": revision.model_revision,
                 "topology_revision": revision.topology_revision,
                 "presentation_revision": revision.presentation_revision,
                 "persisted_revision": revision.persisted_revision,
+                "instrumentation_revision": revision.instrumentation_revision,
+                "protection_equipment_revision": revision.protection_equipment_revision,
+                "protection_configuration_revision": revision.protection_configuration_revision,
             },
             "configuration": typed,
             "options": extras,
@@ -738,6 +1180,10 @@ class ProjectPersistenceService:
                     metadata=payload.get("metadata", {}),
                     base_mva=payload.get("base_mva"),
                 )
+            elif kind == "protection":
+                typed = cls._deserialize_protection_study_configuration(payload)
+                if study_type != "protection":
+                    raise ProjectPersistenceError("Protection Study configuration kind does not match its Study Case type.")
             elif kind == "transient_stability":
                 initial_power_flow = payload.get("power_flow_configuration")
                 if initial_power_flow is not None and not isinstance(initial_power_flow, Mapping):
@@ -761,6 +1207,9 @@ class ProjectPersistenceService:
                 topology_revision=revision_data.get("topology_revision", 0),
                 presentation_revision=revision_data.get("presentation_revision", 0),
                 persisted_revision=revision_data.get("persisted_revision", 0),
+                instrumentation_revision=revision_data.get("instrumentation_revision", 0),
+                protection_equipment_revision=revision_data.get("protection_equipment_revision", 0),
+                protection_configuration_revision=revision_data.get("protection_configuration_revision", 0),
             )
             options = data.get("options", {})
             if not isinstance(options, Mapping):
@@ -774,6 +1223,7 @@ class ProjectPersistenceService:
                 study_type=study_type,
                 configuration=config,
                 display_name=str(data.get("display_name", "")),
+                case_revision=data.get("case_revision", 1),
             )
         except ProjectPersistenceError:
             raise
@@ -801,6 +1251,48 @@ class ProjectPersistenceService:
             referenced.update(power_flow_configuration.voltage_bases_kv)
         if isinstance(typed, ShortCircuitStudyConfiguration):
             referenced.add(typed.fault_bus_id)
+        from core.application.protection_study import ProtectionStudyConfiguration
+        if isinstance(typed, ProtectionStudyConfiguration):
+            protection_data = typed.protection_configuration
+            if str(protection_data.get("project_id", "")).strip() != project_id:
+                raise ProjectPersistenceError(
+                    "Protection Study configuration snapshot belongs to a different project."
+                )
+            for scenario in typed.fault_scenarios:
+                referenced.add(scenario.configuration.fault_bus_id)
+            configured_functions = {
+                str(item.get("element_id", "")).strip()
+                for item in protection_data.get("elements", ())
+                if isinstance(item, Mapping)
+            }
+            configured_bindings = {
+                str(item.get("binding_id", "")).strip(): item
+                for item in protection_data.get("measurement_bindings", ())
+                if isinstance(item, Mapping)
+            }
+            for pair in typed.coordination_pairs:
+                if pair.downstream_element_id not in configured_functions or pair.upstream_element_id not in configured_functions:
+                    raise ProjectPersistenceError(
+                        "Persisted Protection coordination pair references an unknown function."
+                    )
+                downstream = configured_bindings.get(pair.downstream_binding_id)
+                upstream = configured_bindings.get(pair.upstream_binding_id)
+                if (
+                    not isinstance(downstream, Mapping)
+                    or str(downstream.get("protection_element_id", "")).strip() != pair.downstream_element_id
+                    or str(downstream.get("measurement_type", "")).strip().lower() != "current"
+                ):
+                    raise ProjectPersistenceError(
+                        "Persisted downstream Protection CT binding does not match its configured function."
+                    )
+                if (
+                    not isinstance(upstream, Mapping)
+                    or str(upstream.get("protection_element_id", "")).strip() != pair.upstream_element_id
+                    or str(upstream.get("measurement_type", "")).strip().lower() != "current"
+                ):
+                    raise ProjectPersistenceError(
+                        "Persisted upstream Protection CT binding does not match its configured function."
+                    )
         unknown = sorted(item for item in referenced if item not in bus_ids)
         if unknown:
             raise ProjectPersistenceError(
@@ -818,6 +1310,95 @@ class ProjectPersistenceService:
         return configuration
 
     @staticmethod
+    def _deserialize_ct_commissioning_evidence(data: Any, project_id: str) -> tuple[CTCommissioningEvidence, ...]:
+        """Restore validated, project-scoped CT commissioning observations."""
+        if not isinstance(data, list) or any(not isinstance(item, Mapping) for item in data):
+            raise ProjectPersistenceError("ct_commissioning_evidence must be an array of objects.")
+        try:
+            records = tuple(CTCommissioningEvidence.from_dict(item) for item in data)
+            if any(item.project_id != project_id for item in records):
+                raise ValueError("CT commissioning evidence belongs to a different project.")
+            identities = [item.evidence_id for item in records]
+            if len(identities) != len(set(identities)):
+                raise ValueError("CT commissioning evidence contains duplicate identities.")
+            return tuple(sorted(records, key=lambda item: item.evidence_id))
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid CT commissioning evidence: {exc}") from exc
+
+    @staticmethod
+    def _serialize_ct_transient_models(models: Sequence[CTTransientModel]) -> list[dict[str, Any]]:
+        """Serialize engineer-authored CT transient configurations deterministically."""
+        if not isinstance(models, Sequence) or isinstance(models, (str, bytes)):
+            raise TypeError("ct_transient_models must be a sequence.")
+        if any(not isinstance(model, CTTransientModel) for model in models):
+            raise TypeError("ct_transient_models contains an invalid model.")
+        identities = [model.ct_id for model in models]
+        if len(identities) != len(set(identities)):
+            raise ProjectPersistenceError("ct_transient_models contains duplicate CT identities.")
+        return [
+            {
+                "ct_id": model.ct_id,
+                "primary_to_secondary_ratio": model.primary_to_secondary_ratio,
+                "total_secondary_resistance_ohm": model.total_secondary_resistance_ohm,
+                "total_secondary_inductance_h": model.total_secondary_inductance_h,
+                "initial_flux_linkage_vs": model.initial_flux_linkage_vs,
+                "revision": model.revision,
+                "excitation_curve": [
+                    {
+                        "flux_linkage_vs": point.flux_linkage_vs,
+                        "magnetizing_current_a": point.magnetizing_current_a,
+                    }
+                    for point in model.excitation_curve
+                ],
+            }
+            for model in sorted(models, key=lambda item: item.ct_id)
+        ]
+
+    @staticmethod
+    def _deserialize_ct_transient_models(data: Any) -> tuple[CTTransientModel, ...]:
+        """Restore validated engineer-authored CT configurations; no result samples are persisted."""
+        if not isinstance(data, list) or any(not isinstance(item, Mapping) for item in data):
+            raise ProjectPersistenceError("ct_transient_models must be an array of objects.")
+        models: list[CTTransientModel] = []
+        for index, item in enumerate(data):
+            try:
+                allowed = {
+                    "ct_id", "primary_to_secondary_ratio",
+                    "total_secondary_resistance_ohm", "total_secondary_inductance_h",
+                    "initial_flux_linkage_vs", "revision", "excitation_curve",
+                }
+                unknown = set(item) - allowed
+                if unknown:
+                    raise ValueError("unknown fields: " + ", ".join(sorted(str(key) for key in unknown)))
+                points_data = item["excitation_curve"]
+                if not isinstance(points_data, list) or any(not isinstance(point, Mapping) for point in points_data):
+                    raise ValueError("excitation_curve must be an array of objects")
+                points = tuple(
+                    CTExcitationPoint(
+                        flux_linkage_vs=point["flux_linkage_vs"],
+                        magnetizing_current_a=point["magnetizing_current_a"],
+                    )
+                    for point in points_data
+                )
+                models.append(CTTransientModel(
+                    ct_id=item["ct_id"],
+                    primary_to_secondary_ratio=item["primary_to_secondary_ratio"],
+                    total_secondary_resistance_ohm=item["total_secondary_resistance_ohm"],
+                    total_secondary_inductance_h=item["total_secondary_inductance_h"],
+                    excitation_curve=points,
+                    initial_flux_linkage_vs=item.get("initial_flux_linkage_vs", 0.0),
+                    revision=item.get("revision", 1),
+                ))
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ProjectPersistenceError(
+                    f"Invalid persisted CT transient model at index {index}: {exc}"
+                ) from exc
+        identities = [model.ct_id for model in models]
+        if len(identities) != len(set(identities)):
+            raise ProjectPersistenceError("Persisted CT transient models contain duplicate CT identities.")
+        return tuple(sorted(models, key=lambda model: model.ct_id))
+
+    @staticmethod
     def _validate_canonical_project_data(project: Mapping[str, Any]) -> None:
         """Validate the current persistence representation before deserialization."""
         if not isinstance(project, Mapping):
@@ -826,7 +1407,8 @@ class ProjectPersistenceService:
             "schema", "project", "network", "presentations", "dynamic_models",
             "measurement", "control", "control_signal_mapping", "protection", "protection_presentation",
             "draft_network", "draft_networks", "study_cases", "instrumentation_wiring", "temperature_instruments",
-            "configuration_reviews", "acquisition_profiles",
+            "configuration_reviews", "acquisition_profiles", "ct_transient_models",
+            "ct_commissioning_evidence", "protection_runtime_state",
         }
         unknown = sorted(set(project) - allowed)
         if unknown:
@@ -834,6 +1416,14 @@ class ProjectPersistenceService:
                 "Unknown canonical project fields are rejected to prevent silent data loss: "
                 + ", ".join(str(item) for item in unknown)
             )
+        ProjectPersistenceService._deserialize_ct_transient_models(
+            project.get("ct_transient_models", [])
+        )
+        metadata_for_evidence = project.get("project", {})
+        evidence_project_id = metadata_for_evidence.get("project_id", "") if isinstance(metadata_for_evidence, Mapping) else ""
+        ProjectPersistenceService._deserialize_ct_commissioning_evidence(
+            project.get("ct_commissioning_evidence", []), evidence_project_id
+        )
         configuration_reviews = project.get("configuration_reviews")
         if not isinstance(configuration_reviews, list) or any(not isinstance(item, Mapping) for item in configuration_reviews):
             raise ProjectPersistenceError("Canonical configuration_reviews must be an array of objects.")

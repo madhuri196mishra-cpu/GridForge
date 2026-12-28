@@ -409,6 +409,7 @@ class ShortCircuitPreparation:
             ("bus_adjacency", dict(supplied.bus_adjacency), dict(canonical.bus_adjacency)),
             ("equipment_bus_attachments", supplied.equipment_bus_attachments, canonical.equipment_bus_attachments),
             ("conductive_edges", supplied.conductive_edges, canonical.conductive_edges),
+            ("instrument_primary_paths", supplied.instrument_primary_paths, canonical.instrument_primary_paths),
             ("islands", supplied.islands, canonical.islands),
         )
         for name, actual, expected in content_fields:

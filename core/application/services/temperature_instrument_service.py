@@ -42,6 +42,15 @@ class TemperatureInstrumentService:
             raise TypeError("measurement channels provider must be callable or None.")
         self._measurement_channels_provider = provider
 
+    def unbind_measurement_channels_provider(self, provider: Any) -> bool:
+        """Release only the matching measurement-channel provider owner."""
+        if not callable(provider):
+            raise TypeError("measurement channels provider must be callable.")
+        if self._measurement_channels_provider != provider:
+            return False
+        self._measurement_channels_provider = None
+        return True
+
     def validate_measurement_channels(self, channels: Any | None = None) -> None:
         if channels is None:
             provider = self._measurement_channels_provider

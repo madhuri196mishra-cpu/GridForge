@@ -11,7 +11,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
-from threading import RLock
+import json
+from threading import Event, RLock
 from types import MappingProxyType
 from typing import Any, Mapping
 from uuid import UUID, uuid4
@@ -19,6 +20,7 @@ from uuid import UUID, uuid4
 from core.control.context import ControlExecutionContext
 from core.control.decision import ControlActionType, ControlDecision
 from core.control.engine import ControlEngine
+from core.control.component_capabilities import control_component_capability
 from core.model import EndpointReference, Terminal
 from core.model.endpoint_reference import EquipmentType
 from core.network import TopologyEndpointReference
@@ -48,8 +50,23 @@ from .commands.control_commands import (
 )
 from .dynamic_control_cycle import DynamicControlCycleResult, DynamicControlCycleService
 from core.control.dynamic.runtime import DynamicControlRuntime, GlobalStateLayout
-from .control_cycle import ControlCycleResult, ControlCycleService
+from .control_cycle import ControlCycleCancelled, ControlCycleResult, ControlCycleService
+from .report_document import (
+    EngineeringReportDocument,
+    build_control_cycle_report as _build_control_cycle_report,
+    build_protection_cycle_report as _build_protection_cycle_report,
+    build_sld_document_report as _build_sld_document_report,
+    build_study_result_report as _build_study_result_report,
+)
+from .report_package import (
+    EngineeringReportPackage,
+    build_engineering_report_package as _build_engineering_report_package,
+)
 from .control_signal_mapping import ControlSignalMapping, ControlSignalResolutionError
+from .control_diagnostic_navigation import (
+    ControlDiagnosticNavigationResolution,
+    resolve_control_diagnostic_navigation,
+)
 from .control_dispatch import ControlCommandDispatcher
 from .control_execution import ControlExecutionService
 from .control_events import (
@@ -60,10 +77,10 @@ from .control_events import (
 from .event_bus import ApplicationEventBus
 from .events import (
     ElementCreated, ElementRemoved, ElementUpdated, NetworkCommitted,
-    NetworkChanged, ProjectClosed, ProjectLoaded, ProjectSaved,
+    NetworkChanged, ProjectClosed, ProjectLoaded, ProjectSaved, ProjectTransitionFailed,
     SLDPresentationChanged, TopologyChanged, ProtectionChanged,
-    MeasurementChannelChanged, InstrumentationWiringChanged,
-    ValidationChanged, DraftChanged, StudyCaseCreated,
+    MeasurementChannelChanged, CTTransientModelChanged, InstrumentationWiringChanged,
+    ValidationChanged, DraftChanged, StudyCaseCreated, StudyCaseUpdated,
     SimpleWireConnectionCreated, SimpleWireConnectionRemoved,
     JunctionCreated, JunctionRemoved,
 )
@@ -71,10 +88,12 @@ from .project import ProjectContext, ProjectSnapshot
 from .project_lifecycle import ProjectLifecycleService
 from .project_transition import ProjectTransitionDecision, ProjectTransitionRequired
 from .recovery import ApplicationRecoveryStatus
-from .read_models import (ConfigurationReviewReadModel, ElementReadModel, MeasurementChannelReadModel, MeasurementChannelConfigurationReadModel, NetworkReadModel, PhaseDomainEndpointCatalog, ProtectionReadModel, RelayReadModel, SimpleWireReadModel, InstrumentationWiringReadModel, SignalEndpointResolutionReadModel, PhysicalRelayConfigurationReadModel, ProtectionSettingValueReadModel, ProtectionFunctionConfigurationReadModel, ProtectionMeasurementBindingReadModel, ProtectionTCCCurveReadModel)
+from .read_models import (ConfigurationReviewReadModel, ElementReadModel, MeasurementChannelReadModel, MeasurementChannelBindingCommissioningReadModel, MeasurementChannelConfigurationReadModel, NetworkReadModel, PhaseDomainEndpointCatalog, ProtectionReadModel, RelayReadModel, SimpleWireReadModel, InstrumentationWiringReadModel, SignalEndpointResolutionReadModel, PhysicalRelayConfigurationReadModel, ProtectionSettingValueReadModel, ProtectionFunctionConfigurationReadModel, ProtectionMeasurementBindingReadModel, ProtectionTCCCurveReadModel)
 from .read_service import MeasurementChannelReadService, ProtectionReadService, ReadService, StudyReadService
+from .study_result_export import StudyResultExportService
 from .results import ApplicationResult
 from core.persistence.network_serializer import deserialize_network, serialize_network
+from core.persistence.study_result_archive import _encode_value, StudyResultArchiveError
 from .revision import ProjectRevision
 from .revision_service import RevisionService
 from .sld_command_handlers import SLDCommandHandlers
@@ -101,13 +120,16 @@ from core.protection.runtime import ProtectionRuntime
 from core.protection.input_contracts import APPLICATION_MEASUREMENT_SNAPSHOT_AUTHORITY, validate_protection_input_contracts, validate_directional_context, validate_sample_representation, input_contract_for, normalize_protection_input_unit
 from core.measurement.measurement_channel import MeasurementQuality, MeasurementValidity
 from math import isfinite
+from time import monotonic
 from pathlib import Path
 from .services.control_service import ControlApplicationService
 from .services.validation_service import ValidationService
 from .study import StudyCaseDefinition, StudyExecutionContext, StudyRequest, StudyResult, StudyService
-from .protection_study import ProtectionStudyHandler
+from .protection_study import ProtectionStudyConfiguration, ProtectionStudyHandler
 from .validation import ValidationResult
 from .solver_provider import MultiPluginSolverOrchestrator, SolverProviderRegistry
+from .study_solver_runtime import StudySolverComposition, StudySolverScope
+from .simulation_session import SimulationSessionService
 
 
 class Application:
@@ -172,7 +194,10 @@ class Application:
         self._temperature_instrument_service = temperature_instrument_service
         self._measurement_channel_service = measurement_channel_service
         self._measurement_channel_read_service = (
-            MeasurementChannelReadService(measurement_channel_service)
+            MeasurementChannelReadService(
+                measurement_channel_service,
+                commissioning_qualification_provider=self._measurement_channel_commissioning_qualification,
+            )
             if measurement_channel_service is not None else None
         )
         self._dynamic_control_signal_mapping: ControlSignalMapping | None = None
@@ -187,7 +212,13 @@ class Application:
         self._draft_network: Any | None = None
         self._draft_network_collection: DraftNetworkCollection | None = None
         self._execution_lock = RLock()
+        # Session-scoped immutable report catalog; source snapshots remain detached.
+        self._engineering_report_documents: dict[str, EngineeringReportDocument] = {}
         self._commit_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gridforge-network-commit")
+        self._control_scheduler_executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="gridforge-control-cycle",
+        )
         self._commit_state_lock = RLock()
         self._commit_in_flight = False
         self._save_in_progress = False
@@ -205,6 +236,11 @@ class Application:
         self._multi_plugin_solver_orchestrator = MultiPluginSolverOrchestrator(
             self._solver_provider_registry
         )
+        self._simulation_session_service: SimulationSessionService | None = None
+        # A committed project transition may leave plugin solver instances
+        # whose close() failed. Retain that disposal obligation and retry it
+        # before allowing another project activation.
+        self._project_scope_cleanup_pending = False
         # Extension factories are durable across project-runtime replacement.
         # Each factory must bind handlers to the candidate CommandManager rather
         # than retaining handlers that capture the previous project's runtime.
@@ -223,10 +259,33 @@ class Application:
         self._study_read_service = StudyReadService(
             self._study_service,
             draft_version_provider=self._draft_version_token_for_document,
+            study_case_provider=self._study_cases.get,
         )
         self._control_execution = ControlExecutionService(ControlCommandDispatcher(command_manager, command_executor=self.execute))
         self._control_engine: ControlEngine | None = None
         self._control_cycle: ControlCycleService | None = None
+        # Simulation time is an Application-owned, project/runtime-scoped clock.
+        # It is deliberately ephemeral: project files persist Control logic and
+        # configuration, not a live execution session.
+        self._control_clock_scope: tuple[str, int, int] | None = None
+        self._control_simulation_time = 0.0
+        self._control_runtime_generation = 1
+        # Scheduling policy and deadlines are Application-owned. The UI may
+        # poll this state, but it does not choose cycle deadlines or advance time.
+        self._control_scheduler_state = "stopped"
+        self._control_scheduler_scope: tuple[str, int, int] | None = None
+        self._control_scheduler_step = 0.0
+        self._control_scheduler_period = 0.0
+        self._control_scheduler_next_due: float | None = None
+        self._control_scheduler_remaining = 0.0
+        self._control_scheduler_error: str | None = None
+        self._control_scheduler_cycle_in_flight = False
+        self._control_scheduler_cancel = Event()
+        self._control_scheduler_pause_requested = Event()
+        self._control_scheduler_future_lock = RLock()
+        self._control_scheduler_future: Future[ControlCycleResult | None] | None = None
+        self._control_manual_cancel = Event()
+        self._control_manual_future: Future[ControlCycleResult] | None = None
         if control_service is not None:
             self._control_engine = ControlEngine(control_service.program.engine, control_service.configuration)
             self._control_cycle = ControlCycleService(
@@ -249,6 +308,13 @@ class Application:
     def multi_plugin_solver_orchestrator(self) -> MultiPluginSolverOrchestrator:
         """Return the Application-owned multi-plugin solver coordinator."""
         return self._multi_plugin_solver_orchestrator
+
+    @property
+    def simulation_session_service(self) -> SimulationSessionService:
+        """Return the Application-owned project/revision-scoped solver session."""
+        if self._simulation_session_service is None:
+            raise RuntimeError("Application simulation session is not configured.")
+        return self._simulation_session_service
 
     @property
     def terminal_roles_by_type(self) -> Mapping[str, tuple[str, ...]]:
@@ -591,7 +657,7 @@ class Application:
         with self._execution_lock:
             self._reject_during_async_commit()
             if self._draft_network_collection is not None:
-                self._draft_network_collection.remove_document(document_id.strip())
+                self._draft_network_collection.discard_document(document_id.strip())
             lifecycle = self._project_lifecycle
             context = lifecycle.context if lifecycle is not None else None
             project_id = getattr(context, "project_id", None) or "legacy"
@@ -674,6 +740,425 @@ class Application:
             raise RuntimeError("Application Control-cycle runtime is not configured.")
         return self._control_cycle
 
+    def build_control_cycle_report(self, cycle_result: ControlCycleResult) -> EngineeringReportDocument:
+        """Build a detached report for a cycle from the currently active project generation."""
+        if not isinstance(cycle_result, ControlCycleResult):
+            raise TypeError("cycle_result must be a ControlCycleResult.")
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("An active project is required to build a Control report.")
+            if (
+                cycle_result.project_id != context.project_id
+                or cycle_result.activation_generation != lifecycle.activation_generation
+            ):
+                raise RuntimeError("Control cycle belongs to a stale or different project activation.")
+            return self.publish_engineering_report_document(
+                _build_control_cycle_report(cycle_result)
+            )
+
+    def export_control_cycle_report(self, cycle_result: ControlCycleResult) -> str:
+        """Return the canonical JSON representation of one active-generation Control report."""
+        return self.build_control_cycle_report(cycle_result).to_json()
+
+    def build_sld_report(self, document_id: str | None = None) -> EngineeringReportDocument:
+        """Build a project-scoped SLD snapshot with fresh Application validation evidence."""
+        if document_id is not None and (
+            not isinstance(document_id, str) or not document_id.strip()
+        ):
+            raise ValueError("document_id must be a non-empty string when supplied.")
+        if document_id is not None:
+            document_id = document_id.strip()
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("An active project is required to build an SLD report.")
+            activation_generation = lifecycle.activation_generation
+            source_revision = self.revision
+            active_document = self.presentation
+            diagnostics: list[str] = []
+            network_diagnostics: list[str] = []
+            collection_documents: tuple[Any, ...] = ()
+            collection_snapshot_available = False
+
+            try:
+                presentation_configuration = lifecycle.capture_presentation_configuration()
+                collection_provider = presentation_configuration.collection_snapshot_provider
+                if callable(collection_provider):
+                    collection = collection_provider()
+                    collection_documents = tuple(getattr(collection, "documents", ()))
+                    if active_document is None:
+                        active_document = getattr(collection, "active_document", None)
+                    collection_snapshot_available = True
+                    if not collection_documents and active_document is not None:
+                        diagnostics.append(
+                            "Project presentation collection is empty while an active SLD document exists."
+                        )
+                else:
+                    diagnostics.append(
+                        "Project presentation collection snapshot provider is unavailable; only the active document can be reported."
+                    )
+            except Exception as exc:
+                diagnostics.append(
+                    f"Project presentation collection snapshot failed: {type(exc).__name__}: {exc}"
+                )
+
+            documents = collection_documents
+            if not documents and active_document is not None:
+                documents = (active_document,)
+
+            if document_id is None:
+                target_document = active_document
+            else:
+                target_document = next(
+                    (
+                        item for item in documents
+                        if getattr(item, "document_id", None) == document_id
+                    ),
+                    active_document
+                    if getattr(active_document, "document_id", None) == document_id
+                    else None,
+                )
+            if target_document is None:
+                raise KeyError(f"SLD document {document_id!r} is not available in the active project.")
+            if getattr(target_document, "project_id", None) != context.project_id:
+                raise RuntimeError("SLD document project identity does not match the active project.")
+            collection_member = collection_snapshot_available and any(
+                item is target_document for item in collection_documents
+            )
+            if not collection_member:
+                diagnostics.append(
+                    "Selected SLD document is not confirmed as a member of the project presentation collection snapshot."
+                )
+
+            network_elements: dict[str, Any] = {}
+            network_available = False
+            try:
+                network_snapshot = self.read_network()
+                network_elements = {
+                    item.object_id: item for item in network_snapshot.elements
+                }
+                network_available = True
+            except Exception as exc:
+                message = (
+                    f"Application Core network read model unavailable: {type(exc).__name__}: {exc}"
+                )
+                diagnostics.append(message)
+                network_diagnostics.append(message)
+
+            validation: ValidationResult | None
+            try:
+                validation = self.validate_project()
+            except Exception as exc:
+                validation = None
+                diagnostics.append(
+                    f"Application project/SLD validation unavailable: {type(exc).__name__}: {exc}"
+                )
+
+            if (
+                lifecycle.context is not context
+                or lifecycle.activation_generation != activation_generation
+                or self.revision != source_revision
+            ):
+                raise RuntimeError("Project or source revision changed while the SLD report snapshot was being captured.")
+
+            return self.publish_engineering_report_document(
+                _build_sld_document_report(
+                    project_id=context.project_id,
+                    activation_generation=activation_generation,
+                    source_revision=source_revision,
+                    document=target_document,
+                    network_elements=network_elements,
+                    validation=validation,
+                    diagnostics=tuple(diagnostics),
+                    network_available=network_available,
+                    network_diagnostics=tuple(network_diagnostics),
+                    collection_member=collection_member,
+                )
+            )
+
+    def export_sld_report(self, document_id: str | None = None) -> str:
+        """Return canonical JSON for one project-scoped SLD document report."""
+        return self.build_sld_report(document_id).to_json()
+
+    def build_study_report(
+        self, record_id: UUID, *, source: str = "live"
+    ) -> EngineeringReportDocument:
+        """Build a report from an existing live or archived Study result without rerunning it."""
+        if not isinstance(record_id, UUID):
+            raise TypeError("Study report record identity must be a UUID.")
+        if not isinstance(source, str) or source.strip().lower() not in {"live", "archive"}:
+            raise ValueError("source must be 'live' or 'archive'.")
+        normalized_source = source.strip().lower()
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("An active project is required to build a Study report.")
+            activation_generation = lifecycle.activation_generation
+            if normalized_source == "live":
+                record = self._study_read_service.result(
+                    record_id,
+                    project_id=context.project_id,
+                    activation_generation=activation_generation,
+                    current_revision=self.revision,
+                )
+                if record is None:
+                    raise KeyError(f"Live Study result {record_id} is unavailable in the active project generation.")
+                if (
+                    record.project_id != context.project_id
+                    or record.activation_generation != activation_generation
+                ):
+                    raise RuntimeError("Live Study result belongs to a different project activation.")
+                payload = json.loads(self.export_study_result(record_id))
+            else:
+                record = self._study_read_service.archived_result(
+                    record_id,
+                    project_id=context.project_id,
+                )
+                if record is None:
+                    raise KeyError(f"Archived Study result {record_id} is unavailable in the active project.")
+                payload = json.loads(self.export_archived_study_result(record_id))
+
+            if (
+                lifecycle.context is not context
+                or lifecycle.activation_generation != activation_generation
+            ):
+                raise RuntimeError("Project activation changed while the Study report snapshot was being captured.")
+            return self.publish_engineering_report_document(
+                _build_study_result_report(
+                    record=record,
+                    source=normalized_source,
+                    export_payload=payload,
+                )
+            )
+
+    def export_study_report(self, record_id: UUID, *, source: str = "live") -> str:
+        """Return canonical JSON for one existing live or archived Study report."""
+        return self.build_study_report(record_id, source=source).to_json()
+
+    def build_protection_cycle_report(
+        self, execution_result: ProtectionExecutionResult
+    ) -> EngineeringReportDocument:
+        """Build a detached report and re-read its exact durable audit evidence."""
+        if not isinstance(execution_result, ProtectionExecutionResult):
+            raise TypeError("execution_result must be a ProtectionExecutionResult.")
+        if not isinstance(execution_result.cycle_id, str) or not execution_result.cycle_id.strip():
+            raise ValueError("Protection report generation requires a canonical cycle identity.")
+        if (
+            execution_result.source_revision is None
+            or execution_result.evaluation_time is None
+            or execution_result.timestamp_domain is None
+        ):
+            raise ValueError("Protection report generation requires captured revision and evaluation-time provenance.")
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("An active project is required to build a Protection report.")
+            if (
+                execution_result.project_id != context.project_id
+                or execution_result.activation_generation != lifecycle.activation_generation
+            ):
+                raise RuntimeError("Protection cycle belongs to a stale or different project activation.")
+
+            audit_records: tuple[ProtectionExecutionAuditRecord, ...] = ()
+            audit_integrity_status = "not_configured"
+            audit_integrity_diagnostics: tuple[str, ...] = ()
+            if self._protection_execution_audit_store is None:
+                audit_integrity_diagnostics = (
+                    "Protection execution audit storage is not configured.",
+                )
+            else:
+                if execution_result.audit_persistence_status != "duplicate":
+                    try:
+                        audit_records = self.read_protection_execution_audit_cycle(
+                            project_id=context.project_id,
+                            cycle_id=execution_result.cycle_id,
+                        )
+                    except Exception as exc:
+                        audit_integrity_diagnostics += (
+                            f"Exact-cycle audit read failed: {type(exc).__name__}: {exc}",
+                        )
+                else:
+                    audit_integrity_diagnostics += (
+                        "Duplicate cycle identity was suppressed; existing records are not attributed to this duplicate attempt.",
+                    )
+                try:
+                    valid, first_invalid_sequence = self.verify_protection_execution_audit_integrity()
+                    audit_integrity_status = "verified" if valid else "failed"
+                    if not valid:
+                        audit_integrity_diagnostics += (
+                            f"Audit hash-chain integrity failed at sequence {first_invalid_sequence}.",
+                        )
+                except Exception as exc:
+                    audit_integrity_status = "unavailable"
+                    audit_integrity_diagnostics += (
+                        f"Audit hash-chain verification unavailable: {type(exc).__name__}: {exc}",
+                    )
+            return self.publish_engineering_report_document(
+                _build_protection_cycle_report(
+                    execution_result,
+                    audit_records=audit_records,
+                    audit_integrity_status=audit_integrity_status,
+                    audit_integrity_diagnostics=audit_integrity_diagnostics,
+                )
+            )
+
+    def export_protection_cycle_report(self, execution_result: ProtectionExecutionResult) -> str:
+        """Return canonical JSON for one active-generation Protection report."""
+        return self.build_protection_cycle_report(execution_result).to_json()
+
+    def publish_engineering_report_document(
+        self, document: EngineeringReportDocument
+    ) -> EngineeringReportDocument:
+        """Publish one immutable report snapshot into this Application session catalog."""
+        if not isinstance(document, EngineeringReportDocument):
+            raise TypeError("document must be an EngineeringReportDocument.")
+        with self._execution_lock:
+            lifecycle = self._project_lifecycle
+            context = lifecycle.context if lifecycle is not None else None
+            if (
+                lifecycle is None
+                or context is None
+                or not lifecycle.has_project
+                or lifecycle.state != "ACTIVE"
+            ):
+                raise RuntimeError("An active project is required to publish an engineering report.")
+            if (
+                document.project_id != context.project_id
+                or document.activation_generation != lifecycle.activation_generation
+            ):
+                raise RuntimeError("Engineering report belongs to a stale or different project activation.")
+            identity = document.to_json()
+            self._engineering_report_documents[identity] = document
+            return document
+
+    def read_engineering_report_catalog(
+        self, *, include_stale: bool = False
+    ) -> tuple[EngineeringReportDocument, ...]:
+        """Return immutable session report snapshots, optionally including prior activations."""
+        if not isinstance(include_stale, bool):
+            raise TypeError("include_stale must be a boolean.")
+        with self._execution_lock:
+            documents = tuple(self._engineering_report_documents.values())
+            if include_stale:
+                selected = documents
+            else:
+                lifecycle = self._project_lifecycle
+                context = lifecycle.context if lifecycle is not None else None
+                if (
+                    lifecycle is None
+                    or context is None
+                    or not lifecycle.has_project
+                    or lifecycle.state != "ACTIVE"
+                ):
+                    return ()
+                selected = tuple(
+                    item for item in documents
+                    if item.project_id == context.project_id
+                    and item.activation_generation == lifecycle.activation_generation
+                )
+            return tuple(sorted(
+                selected,
+                key=lambda item: (
+                    item.discipline,
+                    item.title,
+                    item.source_identity,
+                    item.to_json(),
+                ),
+            ))
+
+    def export_engineering_report_document(
+        self, document: EngineeringReportDocument
+    ) -> str:
+        """Export one catalog report after rechecking its active project generation."""
+        self.publish_engineering_report_document(document)
+        return document.to_json()
+
+    def build_engineering_report_package(
+        self,
+        documents: tuple[EngineeringReportDocument, ...] | list[EngineeringReportDocument],
+        *,
+        title: str = "Engineering Evidence Package",
+        allow_partial: bool = False,
+    ) -> EngineeringReportPackage:
+        """Build a project-scoped package from already captured discipline reports.
+
+        The Application boundary rejects stale or cross-project snapshots before
+        the package builder checks discipline coverage and engineering revision
+        compatibility. No discipline is recalculated here.
+        """
+        if not isinstance(documents, (tuple, list)) or len(documents) < 2:
+            raise ValueError("A cross-discipline package requires at least two report documents.")
+        if any(not isinstance(item, EngineeringReportDocument) for item in documents):
+            raise TypeError("documents must contain only EngineeringReportDocument values.")
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("An active project is required to build a report package.")
+            generation = lifecycle.activation_generation
+            for document in documents:
+                if (
+                    document.project_id != context.project_id
+                    or document.activation_generation != generation
+                ):
+                    raise RuntimeError(
+                        "Report package contains a stale or different project activation."
+                    )
+            return _build_engineering_report_package(
+                tuple(documents),
+                title=title,
+                allow_partial=allow_partial,
+            )
+
+    def export_engineering_report_package(
+        self,
+        documents: tuple[EngineeringReportDocument, ...] | list[EngineeringReportDocument],
+        *,
+        title: str = "Engineering Evidence Package",
+        allow_partial: bool = False,
+    ) -> str:
+        """Return canonical JSON for a validated cross-discipline report package."""
+        return self.build_engineering_report_package(
+            documents,
+            title=title,
+            allow_partial=allow_partial,
+        ).to_json()
+
+    @property
+    def control_runtime_generation(self) -> int:
+        """Return the lock-free generation fencing stale Control cycle results."""
+        return self._control_runtime_generation
+
+    @property
+    def control_simulation_time(self) -> float | None:
+        """Return the active project's Application-owned Control simulation time."""
+        with self._execution_lock:
+            lifecycle = self._project_lifecycle
+            context = lifecycle.context if lifecycle is not None else None
+            if (
+                lifecycle is None
+                or context is None
+                or not lifecycle.has_project
+                or lifecycle.state != "ACTIVE"
+                or self._control_service is None
+            ):
+                return None
+            configuration = self.control_service.configuration
+            scope = (
+                context.project_id,
+                lifecycle.activation_generation,
+                id(configuration),
+            )
+            if self._control_clock_scope != scope:
+                self._control_clock_scope = scope
+                self._control_simulation_time = 0.0
+            return self._control_simulation_time
+
     @property
     def control_signal_mapping(self) -> ControlSignalMapping | None:
         """Return only the mapping scoped to the currently active project."""
@@ -684,27 +1169,91 @@ class Application:
         return self._control_signal_mapping
 
     def _validate_control_signal_mapping(self, mapping: ControlSignalMapping, configuration: Any) -> None:
-        """Validate binding destinations against the active project Control graph."""
+        """Validate source and destination contracts against the active project Control graph."""
         if self._control_service is None:
             raise RuntimeError("Control service is required to validate signal mapping destinations.")
         if configuration is not self._control_service.configuration:
             raise ValueError("Signal mapping must be validated against the active Control configuration.")
         records = {record.component_id: record.component for record in configuration.program.engine.records()}
-        action_ids = {binding.control_id for binding in configuration.action_bindings}
+        action_bindings = {binding.control_id: binding for binding in configuration.action_bindings}
+        action_ids = set(action_bindings)
+        interlock_input_destinations: dict[tuple[str, str], str] = {}
         for binding in mapping.bindings:
             source = binding.source
             destination = binding.destination
             if source.domain not in {"core", "measurement"}:
                 raise ValueError(f"Unsupported signal domain {source.domain!r} for {source.element_type}:{source.object_id}:{source.signal}.")
-            if source.domain == "measurement":
+            if source.domain == "core":
+                if not isinstance(self._read_service, ReadService):
+                    raise RuntimeError("Application ReadService is required for Core-domain Control bindings.")
+                source_model = self._read_service.element(source.element_type, source.object_id)
+                source_attributes = source_model.attributes
+                if source.signal not in source_attributes:
+                    raise ValueError(
+                        f"Signal mapping references unavailable Core source signal "
+                        f"{source.element_type}:{source.object_id}.{source.signal}."
+                    )
+                source_value = source_attributes[source.signal]
+                if source.expected_type is not None:
+                    accepted_source_types = (
+                        source.expected_type
+                        if isinstance(source.expected_type, tuple)
+                        else (source.expected_type,)
+                    )
+                    if not isinstance(source_value, accepted_source_types):
+                        raise TypeError(
+                            f"Core source {source.element_type}:{source.object_id}.{source.signal} "
+                            "does not satisfy its declared expected_type."
+                        )
+            else:
                 if self._measurement_channel_read_service is None:
                     raise ValueError("MeasurementChannelReadService is required for measurement-domain Control bindings.")
-                self._measurement_channel_read_service.channel(source.object_id)
+                measurement = self._measurement_channel_read_service.channel(source.object_id)
+                if source.signal not in {"value", "engineering_value", measurement.signal_type.lower()}:
+                    raise ValueError(
+                        f"Signal mapping references unavailable MeasurementChannel signal "
+                        f"{source.object_id}.{source.signal}."
+                    )
+                instrument_backed = measurement.source_equipment_type in {
+                    "ct", "current_transformer", "current_transformers",
+                    "pt", "potential_transformer", "potential_transformers",
+                    "cvt", "capacitive_voltage_transformer", "capacitive_voltage_transformers",
+                }
+                if instrument_backed and measurement.commissioning_status != "QUALIFIED":
+                    detail = "; ".join(measurement.commissioning_diagnostics)
+                    raise ValueError(
+                        f"Control cannot bind instrument-backed MeasurementChannel {source.object_id!r}: "
+                        f"commissioning status is {measurement.commissioning_status}."
+                        + (f" {detail}" if detail else "")
+                    )
+                if source.expected_type is not None:
+                    accepted_source_types = (
+                        source.expected_type
+                        if isinstance(source.expected_type, tuple)
+                        else (source.expected_type,)
+                    )
+                    source_value_type = bool if measurement.signal_type.upper() == "DIGITAL" else float
+                    if source_value_type not in accepted_source_types:
+                        raise TypeError(
+                            f"MeasurementChannel source {source.object_id!r} "
+                            "does not satisfy its declared expected_type."
+                        )
             component = records.get(destination.component_id)
             if component is None:
                 raise ValueError(f"Signal mapping destination component {destination.component_id!r} does not exist.")
             if destination.control_id not in action_ids:
                 raise ValueError(f"Signal mapping control/action identity {destination.control_id!r} does not exist.")
+            action_binding = action_bindings[destination.control_id]
+            if action_binding.interlock_id is not None:
+                destination_key = (destination.control_id, destination.input_name)
+                previous_component = interlock_input_destinations.get(destination_key)
+                if previous_component is not None and previous_component != destination.component_id:
+                    raise ValueError(
+                        f"Interlock input {destination.input_name!r} for action "
+                        f"{destination.control_id!r} is mapped from multiple Control components "
+                        f"({previous_component!r}, {destination.component_id!r}); the interlock input identity is ambiguous."
+                    )
+                interlock_input_destinations[destination_key] = destination.component_id
             input_definition = next(
                 (item for item in component.input_definition() if item.name == destination.input_name),
                 None,
@@ -723,7 +1272,12 @@ class Application:
                         f"({input_definition.value_type.__name__}) is incompatible with {names}."
                     )
 
-    def configure_control_signal_mapping(self, mapping: ControlSignalMapping | None) -> None:
+    def configure_control_signal_mapping(
+        self,
+        mapping: ControlSignalMapping | None,
+        *,
+        project_id: str | None = None,
+    ) -> None:
         """Configure or clear project-scoped signal bindings through Application.
 
         UI edits use SetControlSignalMappingCommand so configuration participates
@@ -745,21 +1299,55 @@ class Application:
                 read_service=self._read_service,
                 measurement_read_service=self._measurement_channel_read_service,
             )
-        project_id = None
         if mapping is not None:
             lifecycle = self._project_lifecycle
             active_context = lifecycle.context if lifecycle is not None else None
-            project_id = (
-                active_context.project_id if active_context is not None
-                else self._control_service.configuration.project_id if self._control_service is not None
-                else None
+            resolved_project_id = (
+                project_id
+                if project_id is not None
+                else (
+                    active_context.project_id if active_context is not None
+                    else self._control_service.configuration.project_id if self._control_service is not None
+                    else None
+                )
             )
-            if not isinstance(project_id, str) or not project_id.strip():
+            if not isinstance(resolved_project_id, str) or not resolved_project_id.strip():
                 raise RuntimeError("Control signal mapping requires an identifiable project owner.")
+            if (
+                self._control_service is not None
+                and self._control_service.configuration.project_id != resolved_project_id
+            ):
+                raise ValueError(
+                    "Control signal mapping project_id does not match the active Control configuration."
+                )
+        else:
+            resolved_project_id = None
         self._control_signal_mapping = mapping
-        self._control_signal_mapping_project_id = project_id
+        self._control_signal_mapping_project_id = resolved_project_id
         if next_cycle is not None:
             self._control_cycle = next_cycle
+
+    def _restore_control_signal_mapping_snapshot(
+        self,
+        mapping: ControlSignalMapping | None,
+        project_id: str | None,
+    ) -> None:
+        """Restore trusted project mapping provenance during lifecycle compensation.
+
+        This deliberately does not rebuild ControlCycleService or validate against
+        the current ReadService: the network activation rollback owns restoration
+        of those runtime dependencies immediately after project-state compensation.
+        """
+        if mapping is not None and not isinstance(mapping, ControlSignalMapping):
+            raise TypeError("mapping must be a ControlSignalMapping or None.")
+        if mapping is None:
+            if project_id is not None:
+                raise ValueError("A cleared Control signal mapping cannot retain a project owner.")
+        elif not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError("A restored Control signal mapping requires its captured project owner.")
+        self._control_signal_mapping = mapping
+        self._control_signal_mapping_project_id = project_id
+
     def configure_dynamic_control_runtime(
         self,
         runtime: DynamicControlRuntime | None,
@@ -918,6 +1506,8 @@ class Application:
         persister = getattr(archive, "save", None)
         if not callable(persister) or not callable(getattr(archive, "load_all", None)):
             raise TypeError("archive must expose callable save() and load_all() operations.")
+        if not callable(getattr(archive, "load_record", None)):
+            raise TypeError("archive must expose load_record() for exact execution retrieval.")
         self._study_service.set_result_persister(persister)
         self._study_read_service.configure_archive(archive)
         self._study_result_archive = archive
@@ -946,42 +1536,134 @@ class Application:
         display_name: str = "",
     ) -> StudyCaseDefinition:
         """Register a validated Study Case without executing its solver."""
-        lifecycle = self.project_lifecycle
-        context = lifecycle.context
-        if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
-            raise RuntimeError("Cannot create a Study Case without a valid active project.")
-        request = StudyRequest(
-            study_id=uuid4(),
-            project_id=context.project_id,
-            activation_generation=lifecycle.activation_generation,
-            source_revision=self.revision,
-            study_type=study_type,
-            configuration=configuration,
-        )
-        registered_types = self._study_service.registered_study_types
-        if request.study_type not in registered_types:
-            raise ValueError(
-                f"No study handler is registered for {request.study_type!r}; "
-                f"available study types: {', '.join(registered_types)}."
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("Cannot create a Study Case without a valid active project.")
+            if study_type == "protection":
+                typed_configuration = configuration.get("configuration") if isinstance(configuration, Mapping) else None
+                if not isinstance(typed_configuration, ProtectionStudyConfiguration):
+                    raise TypeError("Protection Study Cases require a typed ProtectionStudyConfiguration.")
+                snapshot = typed_configuration.protection_configuration
+                if not isinstance(snapshot, Mapping) or str(snapshot.get("project_id", "")).strip() != str(context.project_id):
+                    raise RuntimeError("Protection Study configuration snapshot does not belong to the active project.")
+            request = StudyRequest(
+                study_id=uuid4(),
+                project_id=context.project_id,
+                activation_generation=lifecycle.activation_generation,
+                source_revision=self.revision,
+                study_type=study_type,
+                configuration=configuration,
             )
-        case = StudyCaseDefinition(
-            study_id=request.study_id,
-            project_id=request.project_id,
-            activation_generation=request.activation_generation,
-            source_revision=request.source_revision,
-            study_type=request.study_type,
-            configuration=request.configuration,
-            display_name=display_name,
-        )
-        self._study_cases[case.study_id] = case
-        self._event_bus.publish(StudyCaseCreated(metadata={
-            "study_id": str(case.study_id),
-            "study_type": case.study_type,
-            "display_name": case.display_name,
-            "project_id": case.project_id,
-            "activation_generation": case.activation_generation,
-        }))
-        return case
+            registered_types = self._study_service.registered_study_types
+            if request.study_type not in registered_types:
+                raise ValueError(
+                    f"No study handler is registered for {request.study_type!r}; "
+                    f"available study types: {', '.join(registered_types)}."
+                )
+            case = StudyCaseDefinition(
+                study_id=request.study_id,
+                project_id=request.project_id,
+                activation_generation=request.activation_generation,
+                source_revision=request.source_revision,
+                study_type=request.study_type,
+                configuration=request.configuration,
+                display_name=display_name,
+                case_revision=1,
+            )
+            self._study_cases[case.study_id] = case
+            self._event_bus.publish(StudyCaseCreated(metadata={
+                "study_id": str(case.study_id),
+                "study_type": case.study_type,
+                "display_name": case.display_name,
+                "project_id": case.project_id,
+                "activation_generation": case.activation_generation,
+                "case_revision": case.case_revision,
+                "case_fingerprint": case.case_fingerprint,
+            }))
+            return case
+    
+    def update_study_case(
+        self,
+        study_id: UUID,
+        *,
+        study_type: str,
+        configuration: Mapping[str, Any],
+        display_name: str = "",
+    ) -> StudyCaseDefinition:
+        """Replace an existing Study Case definition within its active project scope.
+
+        Editing is an explicit re-authoring operation: the Study Case identity is
+        preserved, while its source revision is advanced to the current project
+        revision so the edited definition is evaluated against the state it was
+        authored for. Historical executions remain immutable and independently
+        addressable through the Study result/archive services.
+        """
+        if not isinstance(study_id, UUID):
+            try:
+                study_id = UUID(str(study_id))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("study_id must be a valid UUID.") from exc
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("Cannot update a Study Case without a valid active project.")
+            existing = self._study_cases.get(study_id)
+            if existing is None:
+                raise KeyError(f"Study Case {study_id} is not registered.")
+            if str(study_type).strip() != existing.study_type:
+                raise ValueError("A Study Case cannot change study type while retaining its identity.")
+            if (
+                existing.project_id != context.project_id
+                or existing.activation_generation != lifecycle.activation_generation
+            ):
+                raise ValueError("Study Case project scope does not match the active project generation.")
+            if study_type == "protection":
+                typed_configuration = configuration.get("configuration") if isinstance(configuration, Mapping) else None
+                if not isinstance(typed_configuration, ProtectionStudyConfiguration):
+                    raise TypeError("Protection Study Cases require a typed ProtectionStudyConfiguration.")
+                snapshot = typed_configuration.protection_configuration
+                if not isinstance(snapshot, Mapping) or str(snapshot.get("project_id", "")).strip() != str(context.project_id):
+                    raise RuntimeError("Protection Study configuration snapshot does not belong to the active project.")
+            request = StudyRequest(
+                study_id=existing.study_id,
+                project_id=context.project_id,
+                activation_generation=lifecycle.activation_generation,
+                source_revision=self.revision,
+                study_type=study_type,
+                configuration=configuration,
+            )
+            if request.study_type not in self._study_service.registered_study_types:
+                raise ValueError(
+                    f"No study handler is registered for {request.study_type!r}; "
+                    f"available study types: {', '.join(self._study_service.registered_study_types)}."
+                )
+            updated = StudyCaseDefinition(
+                study_id=existing.study_id,
+                project_id=request.project_id,
+                activation_generation=request.activation_generation,
+                source_revision=request.source_revision,
+                study_type=request.study_type,
+                configuration=request.configuration,
+                display_name=display_name,
+                case_revision=existing.case_revision + 1,
+            )
+            self._study_cases[study_id] = updated
+            self._event_bus.publish(StudyCaseUpdated(metadata={
+                "study_id": str(updated.study_id),
+                "study_type": updated.study_type,
+                "display_name": updated.display_name,
+                "project_id": updated.project_id,
+                "activation_generation": updated.activation_generation,
+                "case_revision": updated.case_revision,
+                "case_fingerprint": updated.case_fingerprint,
+                "source_revision": updated.source_revision.to_dict()
+                if callable(getattr(updated.source_revision, "to_dict", None))
+                else str(updated.source_revision),
+            }))
+            return updated
 
     def study_case(self, study_id: UUID) -> StudyCaseDefinition:
         """Resolve one structured Study Case without exposing Core state to UI."""
@@ -1049,6 +1731,8 @@ class Application:
             source_revision=self.revision,
             study_type=case.study_type,
             configuration=case.configuration,
+            case_revision=case.case_revision,
+            case_fingerprint=case.case_fingerprint,
         )
         return self.execute_study(request)
     def submit_study_case(self, study_id: UUID):
@@ -1072,6 +1756,8 @@ class Application:
             source_revision=self.revision,
             study_type=case.study_type,
             configuration=case.configuration,
+            case_revision=case.case_revision,
+            case_fingerprint=case.case_fingerprint,
         )
         return self.submit_study(request)
 
@@ -1118,6 +1804,8 @@ class Application:
                 draft_document_id=document_id,
                 draft_snapshot_id=draft.snapshot_id,
                 draft_revision=draft.revision,
+                case_revision=case.case_revision,
+                case_fingerprint=case.case_fingerprint,
             )
         return self.submit_study(request)
 
@@ -1263,6 +1951,7 @@ class Application:
             lifecycle = self.project_lifecycle
             project = lifecycle.context
             generation = lifecycle.activation_generation
+            cycle_source_revision = self.revision if project is not None else None
             audit_time: float | None = None
             try:
                 candidate_time = float(evaluation_time)
@@ -1349,6 +2038,32 @@ class Application:
                 "configuration_snapshot": configuration_payload,
                 "measurement_sample_provenance": tuple(measurement_sample_provenance),
             }
+            dependency_fingerprints: dict[str, str] = {}
+            dependency_snapshot_status = "unavailable"
+            if project is not None and configuration is not None:
+                try:
+                    dependency_registry = self.read_protection_dependency_registry()
+                    dependency_fingerprints = {
+                        element_id: descriptor.fingerprint
+                        for element_id, descriptor in dependency_registry.descriptors.items()
+                    }
+                    dependency_snapshot_status = ("complete" if dependency_registry.complete else "incomplete")
+                except Exception as exc:
+                    audit_errors.append(f"Protection dependency provenance capture failed: {type(exc).__name__}: {exc}")
+            audit_metadata = {
+                "project_id": None if project is None else str(project.project_id),
+                "activation_generation": generation,
+                "evaluation_time": audit_time,
+                "evaluation_time_domain": evaluation_time_domain,
+                "event_id": event_id,
+                "event_type": event_type,
+                "configuration_revision": getattr(configuration_snapshot, "revision", None),
+                "configuration_content_identity": getattr(configuration_snapshot, "content_identity", None),
+                "configuration_snapshot": configuration_payload,
+                "protection_dependency_fingerprints": dependency_fingerprints,
+                "protection_dependency_snapshot_status": dependency_snapshot_status,
+                "measurement_sample_provenance": tuple(measurement_sample_provenance),
+            }
             audit_status = "not_configured"
             audit_store = self._protection_execution_audit_store
             if audit_store is not None and project is not None and audit_time is not None:
@@ -1368,6 +2083,13 @@ class Application:
                             ),
                             cycle_id=cycle_id,
                             audit_persistence_status="duplicate",
+                            project_id=str(project.project_id),
+                            activation_generation=generation,
+                            source_revision=cycle_source_revision,
+                            evaluation_time=audit_time,
+                            timestamp_domain=(evaluation_time_domain if audit_time is not None else None),
+                            configuration_revision=getattr(configuration_snapshot, "revision", None),
+                            configuration_content_identity=getattr(configuration_snapshot, "content_identity", None),
                         )
                         self._event_bus.publish(ProtectionChanged(
                             operation="cycle_evaluated",
@@ -1457,23 +2179,45 @@ class Application:
                 diagnostics=(
                     tuple(result.diagnostics) + tuple(audit_errors)
                 ),
+                project_id=None if project is None else str(project.project_id),
+                activation_generation=generation if project is not None else None,
+                source_revision=cycle_source_revision,
+                evaluation_time=audit_time,
+                timestamp_domain=evaluation_time_domain if audit_time is not None else None,
+                configuration_revision=getattr(configuration_snapshot, "revision", None),
+                configuration_content_identity=getattr(configuration_snapshot, "content_identity", None),
             )
 
-            self._event_bus.publish(ProtectionChanged(
-                operation="cycle_evaluated",
-                metadata={
-                    "project_id": None if project is None else str(project.project_id),
-                    "activation_generation": generation,
-                    "evaluation_time": float(evaluation_time),
-                    "cycle_id": cycle_id,
-                    "audit_persistence_status": audit_status,
-                    "audit_diagnostics": tuple(audit_errors),
-                    "decision_count": len(result.decisions),
-                    "command_count": len(result.commands),
-                    "outcome_statuses": tuple(item.status for item in result.outcomes),
-                    "physical_acknowledgement": "unknown/unavailable",
-                },
-            ))
+            # Protection evaluation can be invoked by non-project tooling, but
+            # ApplicationEvent consumers are project-scoped. Do not emit an
+            # unscoped event or attach a stale activation after a transition.
+            if (
+                project is not None
+                and lifecycle.state == "ACTIVE"
+                and lifecycle.has_project
+                and isinstance(project.project_id, str)
+                and project.project_id.strip()
+                and isinstance(generation, int)
+                and not isinstance(generation, bool)
+                and generation >= 1
+                and lifecycle.context is project
+                and lifecycle.activation_generation == generation
+            ):
+                self._event_bus.publish(ProtectionChanged(
+                    operation="cycle_evaluated",
+                    metadata={
+                        "project_id": str(project.project_id),
+                        "activation_generation": generation,
+                        "evaluation_time": float(evaluation_time),
+                        "cycle_id": cycle_id,
+                        "audit_persistence_status": audit_status,
+                        "audit_diagnostics": tuple(audit_errors),
+                        "decision_count": len(result.decisions),
+                        "command_count": len(result.commands),
+                        "outcome_statuses": tuple(item.status for item in result.outcomes),
+                        "physical_acknowledgement": "unknown/unavailable",
+                    },
+                ))
             return result
 
     def read_protection_execution_audit(
@@ -1548,11 +2292,153 @@ class Application:
             acknowledgement_id=acknowledgement_id, payload=payload,
         )
 
+    def seal_protection_audit_checkpoint(self) -> Mapping[str, Any]:
+        """Create, sign and independently retain the active project's audit-chain anchor."""
+        lifecycle = self._project_lifecycle
+        if lifecycle is None or lifecycle.state != "ACTIVE" or lifecycle.context is None:
+            raise PermissionError("Protection audit checkpointing requires an active project.")
+        audit_store = getattr(self, "protection_operator_authorization_audit_sink", None)
+        service = getattr(self, "protection_audit_checkpoint_service", None)
+        create_checkpoint = getattr(audit_store, "create_integrity_checkpoint", None)
+        if not callable(create_checkpoint) or service is None:
+            raise PermissionError("Project audit storage and trusted checkpoint signing/retention are not configured.")
+        stream_id = str(lifecycle.context.project_id)
+        checkpoint = create_checkpoint(stream_id)
+        return service.seal_checkpoint(checkpoint)
+
+    def verify_protection_audit_integrity(self) -> Mapping[str, Any]:
+        """Verify the active project's local chain against its independently retained signed anchor."""
+        lifecycle = self._project_lifecycle
+        if lifecycle is None or lifecycle.state != "ACTIVE" or lifecycle.context is None:
+            raise PermissionError("Protection audit verification requires an active project.")
+        audit_store = getattr(self, "protection_operator_authorization_audit_sink", None)
+        service = getattr(self, "protection_audit_checkpoint_service", None)
+        verify_integrity = getattr(audit_store, "verify_integrity", None)
+        if not callable(verify_integrity) or service is None:
+            raise PermissionError("Project audit storage and trusted checkpoint signing/retention are not configured.")
+        stream_id = str(lifecycle.context.project_id)
+        checkpoint = service.read_verified_checkpoint(stream_id)
+        if checkpoint is None:
+            raise PermissionError("No independently retained trusted checkpoint exists for the active project.")
+        return verify_integrity(checkpoint, audit_stream_id=stream_id)
+
+    def request_protection_operator_authorization(
+        self, action: str, request: Mapping[str, Any]
+    ) -> Any:
+        """Request a signed, scoped authorization from the composed trusted operator provider."""
+        if action not in {"producer_epoch_transition", "runtime_snapshot_disposition"}:
+            raise ValueError("Unsupported Protection operator authorization action.")
+        if not isinstance(request, Mapping):
+            raise TypeError("request must be a mapping.")
+        lifecycle = self._project_lifecycle
+        if lifecycle is None or lifecycle.state != "ACTIVE" or not lifecycle.has_project:
+            raise PermissionError("Protection operator authorization requires an active project.")
+        context = lifecycle.context
+        if context is None:
+            raise PermissionError("Active project context is unavailable.")
+        if (
+            str(request.get("project_id", "")) != str(context.project_id)
+            or request.get("activation_generation") != lifecycle.activation_generation
+        ):
+            raise PermissionError("Operator authorization request belongs to a stale project activation.")
+        provider = getattr(self, "protection_operator_authorization_provider", None)
+        if provider is None:
+            raise PermissionError("A trusted Protection operator authorization provider is not configured.")
+        from core.application.protection_runtime_state import ProtectionRuntimeDispositionAuthorization
+        from core.application.services.measurement_channel_service import ProducerClockEpochTransitionAuthorization
+        immutable_request = MappingProxyType(dict(request))
+        if action == "producer_epoch_transition":
+            authorize = getattr(provider, "authorize_producer_epoch_transition", None)
+            expected_type = ProducerClockEpochTransitionAuthorization
+        else:
+            authorize = getattr(provider, "authorize_runtime_snapshot_disposition", None)
+            expected_type = ProtectionRuntimeDispositionAuthorization
+        if not callable(authorize):
+            raise PermissionError("The trusted operator provider does not support this authorization action.")
+        authorization = authorize(immutable_request)
+        if not isinstance(authorization, expected_type):
+            raise PermissionError("The trusted operator provider did not return the required signed authorization type.")
+        if (
+            authorization.project_id != context.project_id
+            or authorization.activation_generation != lifecycle.activation_generation
+        ):
+            raise PermissionError("Trusted operator authorization is bound to a different project activation.")
+        audit_sink = getattr(self, "protection_operator_authorization_audit_sink", None)
+        if audit_sink is None:
+            raise PermissionError("A durable Protection operator authorization audit sink is not configured.")
+        append_record = getattr(audit_sink, "append_authorization_record", None)
+        if not callable(append_record):
+            raise PermissionError("The configured Protection authorization audit sink is invalid.")
+        signed_payload = authorization.signed_payload
+        audit_record = MappingProxyType({
+            "schema": "gridforge.protection-operator-authorization-audit.v1",
+            "authorization_id": authorization.authorization_id,
+            "action": action,
+            "project_id": authorization.project_id,
+            "activation_generation": authorization.activation_generation,
+            "authorized_by": authorization.authorized_by,
+            "reason": authorization.reason,
+            "signed_payload_digest": authorization.signed_payload_digest,
+            "signed_payload": MappingProxyType(dict(signed_payload)),
+        })
+        # The signature is deliberately not copied into the audit projection;
+        # the sink records the signed-payload digest and authorization identity.
+        append_record(audit_record)
+        return authorization
+
+    def authorize_measurement_producer_epoch_transition(self, authorization: Any) -> None:
+        """Stage one externally authenticated producer restart authorization for the active project."""
+        lifecycle = self._project_lifecycle
+        service = self._measurement_channel_service
+        if lifecycle is None or lifecycle.state != "ACTIVE" or not lifecycle.has_project:
+            raise PermissionError("Producer recommissioning requires an active project.")
+        if service is None or service.activation_generation != lifecycle.activation_generation:
+            raise PermissionError("Measurement service does not match the active project activation.")
+        from core.application.services.measurement_channel_service import ProducerClockEpochTransitionAuthorization
+        if not isinstance(authorization, ProducerClockEpochTransitionAuthorization):
+            raise TypeError("authorization must be ProducerClockEpochTransitionAuthorization.")
+        context = lifecycle.context
+        if (
+            context is None
+            or authorization.project_id != context.project_id
+            or authorization.activation_generation != lifecycle.activation_generation
+        ):
+            raise PermissionError("Producer recommissioning authorization belongs to a different project activation.")
+        service.authorize_producer_clock_epoch_transition(authorization)
+        self._event_bus.publish(MeasurementChannelChanged(
+            operation="producer_clock_epoch_reauthorized",
+            channel_id=authorization.channel_id,
+            metadata={
+                "project_id": authorization.project_id,
+                "activation_generation": authorization.activation_generation,
+                "producer_id": authorization.producer_id,
+                "authorized_by": authorization.authorized_by,
+                "authorization_id": authorization.authorization_id,
+                "previous_epoch": authorization.previous_epoch,
+                "new_epoch": authorization.new_epoch,
+                "previous_sample_sequence": authorization.previous_sample_sequence,
+                "first_sample_sequence": authorization.first_sample_sequence,
+                "minimum_timestamp": float(authorization.minimum_timestamp),
+                "authorization_payload_digest": authorization.signed_payload_digest,
+            },
+        ))
+
+    def disposition_incompatible_protection_runtime_state(self, authorization: Any) -> str:
+        """Apply an explicit signed operator decision to incompatible saved Protection timers."""
+        lifecycle = self._project_lifecycle
+        if lifecycle is None or lifecycle.state != "ACTIVE" or not lifecycle.has_project:
+            raise PermissionError("Protection runtime disposition requires an active project.")
+        handler = getattr(self, "discard_incompatible_protection_runtime_state", None)
+        if not callable(handler):
+            raise PermissionError("Protection runtime disposition service is not composed.")
+        return handler(authorization)
+
     def _on_measurement_sample_published(
         self,
         channel_id: str,
         sample_timestamp: float,
         trusted_evaluation_time: float,
+        acquisition_frame_id: str = "",
     ) -> ProtectionExecutionResult | None:
         """Drive protection using trusted time, not the source sample's age-zero timestamp."""
         lifecycle = self._project_lifecycle
@@ -1574,6 +2460,17 @@ class Application:
         ):
             return None
         try:
+            pending_runtime_state = tuple(getattr(self, "_pending_protection_runtime_state", ()))
+            if pending_runtime_state:
+                if str(getattr(self, "protection_runtime_restore_status", "")).startswith("REJECTED_"):
+                    return None
+                from core.application.protection_runtime_state import ProtectionRuntimeRestorePending
+                try:
+                    restore_status = self.restore_pending_protection_runtime_state()
+                except ProtectionRuntimeRestorePending:
+                    return None
+                if restore_status != "RESTORED":
+                    return None
             measurement_service = self._measurement_channel_service
             active_channels = measurement_service.channels if measurement_service is not None else {}
             sample = active_channels.get(channel_id)
@@ -1592,19 +2489,35 @@ class Application:
                 event_type="measurement_sample",
             )
         except Exception as exc:
+            if tuple(getattr(self, "_pending_protection_runtime_state", ())):
+                self.protection_runtime_restore_status = "REJECTED_INCOMPATIBLE_SNAPSHOT"
             project = lifecycle.context
-            self._event_bus.publish(ProtectionChanged(
-                operation="cycle_failed",
-                metadata={
-                    "project_id": None if project is None else str(project.project_id),
-                    "activation_generation": lifecycle.activation_generation,
-                    "channel_id": channel_id,
-                    "sample_timestamp": float(sample_timestamp),
-                    "evaluation_time": float(trusted_evaluation_time),
-                    "diagnostic": f"{type(exc).__name__}: {exc}",
-                    "physical_acknowledgement": "unknown/unavailable",
-                },
-            ))
+            generation = lifecycle.activation_generation
+            if (
+                project is not None
+                and lifecycle.state == "ACTIVE"
+                and lifecycle.has_project
+                and isinstance(project.project_id, str)
+                and project.project_id.strip()
+                and isinstance(generation, int)
+                and not isinstance(generation, bool)
+                and generation >= 1
+                and lifecycle.context is project
+                and lifecycle.activation_generation == generation
+            ):
+                self._event_bus.publish(ProtectionChanged(
+                    operation="cycle_failed",
+                    metadata={
+                        "project_id": str(project.project_id),
+                        "activation_generation": generation,
+                        "channel_id": channel_id,
+                        "acquisition_frame_id": acquisition_frame_id,
+                        "sample_timestamp": float(sample_timestamp),
+                        "evaluation_time": float(trusted_evaluation_time),
+                        "diagnostic": f"{type(exc).__name__}: {exc}",
+                        "physical_acknowledgement": "unknown/unavailable",
+                    },
+                ))
             return ProtectionExecutionResult(
                 diagnostics=(f"Measurement-triggered protection cycle failed: {type(exc).__name__}: {exc}",)
             )
@@ -1690,13 +2603,17 @@ class Application:
         network_state: TopologySnapshot | None = None,
         audit_cycle_id: str | None = None,
         audit_error_sink: list[str] | None = None,
+        dispatch_enabled: bool = True,
+        runtime_override: ProtectionRuntime | None = None,
     ) -> ProtectionExecutionResult:
         """Evaluate the active project's protection system at an explicit time.
 
         Required configured inputs fail closed before any protection element
-        executes. Live action dispatch is authorized only by the active project's
-        persisted element/function-to-target mapping; this method never accepts a
-        caller-supplied resolver or infers a physical target from a protection decision.
+        executes. With dispatch_enabled=True, live action dispatch is authorized
+        only by the active project persisted element/function-to-target mapping.
+        With dispatch_enabled=False, decisions are returned without action
+        resolution or dispatch; the Study wrapper supplies an isolated runtime.
+        This method never accepts a caller-supplied action resolver.
         """
         lifecycle = self.project_lifecycle
         project = lifecycle.context
@@ -1721,7 +2638,8 @@ class Application:
             raise ValueError(
                 "Protection evaluation_time_domain does not match the trusted MeasurementChannel clock domain."
             )
-        runtime = getattr(self, "protection_runtime", None)
+        active_runtime = getattr(self, "protection_runtime", None)
+        runtime = active_runtime if runtime_override is None else runtime_override
         configuration = getattr(self, "protection_configuration_service", None)
         active_configuration = getattr(configuration, "configuration", None)
 
@@ -1775,25 +2693,26 @@ class Application:
             return cycle_abort_result("Active project Protection configuration service is unavailable.")
         if active_configuration is None:
             return cycle_abort_result("Active project Protection configuration is unavailable.")
-        if runtime is None:
+        if active_runtime is None:
             return cycle_abort_result("Active project Protection runtime is unavailable.")
-        if runtime.network is not lifecycle.network:
-            return cycle_abort_result("Protection runtime network is stale for the active project.")
-        if runtime.project_id != project.project_id:
-            return cycle_abort_result("Protection runtime project identity is stale for the active project.")
-        if runtime.activation_generation != lifecycle.activation_generation:
-            return cycle_abort_result("Protection runtime activation generation is stale for the active project.")
-        if runtime.configuration is not active_configuration:
-            return cycle_abort_result(
-                "Protection runtime configuration is not the exact active Application configuration."
+        if runtime is None:
+            return cycle_abort_result("Protection evaluation runtime is unavailable.")
+
+        def runtime_matches_active_project(candidate: Any) -> bool:
+            return (
+                candidate.network is lifecycle.network
+                and candidate.project_id == project.project_id
+                and candidate.activation_generation == lifecycle.activation_generation
+                and candidate.configuration is active_configuration
+                and candidate.configuration.project_id == project.project_id
+                and candidate.configuration_matches_composition
+                and candidate.equipment_state_matches_composition
             )
-        if not runtime.configuration_matches_composition or not runtime.equipment_state_matches_composition:
-            return cycle_abort_result(
-                f"project={project.project_id!r}: protection configuration or CT/CVT/PT/Relay equipment "
-                "state changed after runtime composition; runtime is stale and evaluation was refused."
-            )
-        if runtime.configuration.project_id != project.project_id:
-            return cycle_abort_result("Protection runtime configuration project identity is stale.")
+
+        if not runtime_matches_active_project(active_runtime):
+            return cycle_abort_result("Live Protection runtime is stale for the active project configuration or equipment state.")
+        if not runtime_matches_active_project(runtime):
+            return cycle_abort_result("Protection evaluation runtime is stale for the active project configuration or equipment state.")
         if service.project_id != project.project_id:
             return cycle_abort_result("Measurement channel registry belongs to a different project.")
         if service.activation_generation != lifecycle.activation_generation:
@@ -1810,17 +2729,18 @@ class Application:
                 and all(runtime_channels[channel_id] is channel for channel_id, channel in active_channels.items())
             )
 
+        if not runtime_uses_active_channel_objects(active_runtime, channels):
+            return cycle_abort_result("Live Protection runtime channel objects are stale for the active measurement-channel registry.")
         if not runtime_uses_active_channel_objects(runtime, channels):
-            return cycle_abort_result(
-                "Protection runtime channel objects are stale for the active measurement-channel registry."
-            )
+            return cycle_abort_result("Protection evaluation runtime channel objects are stale for the active measurement-channel registry.")
 
-        # Capture authoritative identities for the complete evaluation-to-dispatch
-        # interval. The action resolver is application-supplied and may re-enter
-        # project activation; caller metadata is deliberately not provenance.
+        # Capture the live Application runtime separately from the evaluation
+        # runtime. A Study uses a private ProtectionSystem cache and must never
+        # replace or mutate the active runtime latest decision state.
         captured_project = project
         captured_network = lifecycle.network
         captured_generation = lifecycle.activation_generation
+        captured_active_runtime = active_runtime
         captured_runtime = runtime
         captured_configuration_service = configuration
         captured_configuration = active_configuration
@@ -1900,7 +2820,7 @@ class Application:
                 or current_project.project_id != captured_project.project_id
                 or current_lifecycle.network is not captured_network
                 or current_lifecycle.activation_generation != captured_generation
-                or current_runtime is not captured_runtime
+                or current_runtime is not captured_active_runtime
                 or current_configuration_service is not captured_configuration_service
                 or current_configuration_service.configuration is not captured_configuration
                 or current_runtime is None
@@ -1909,15 +2829,22 @@ class Application:
                 or current_runtime.activation_generation != captured_generation
                 or current_runtime.configuration is not captured_configuration
                 or not current_runtime.configuration_matches_composition
+                or captured_runtime.network is not captured_network
+                or captured_runtime.project_id != captured_project.project_id
+                or captured_runtime.activation_generation != captured_generation
+                or captured_runtime.configuration is not captured_configuration
+                or not captured_runtime.configuration_matches_composition
                 or current_channels is not captured_channel_service
                 or current_channels.project_id != captured_project.project_id
                 or current_channels.activation_generation != captured_generation
                 or current_channels.network is not captured_network
                 or not runtime_uses_active_channel_objects(current_runtime, current_channels.channels)
+                or not runtime_uses_active_channel_objects(captured_runtime, current_channels.channels)
                 or (
                     (captured_dependency_registry.diagnostics or network_state is not None)
                     and (
                         not current_runtime.equipment_state_matches_composition
+                        or not captured_runtime.equipment_state_matches_composition
                         or relay_state_fingerprint(captured_network) != captured_relay_state
                         or instrumentation_state_fingerprint(captured_network) != captured_instrumentation_state
                         or self.revision.instrumentation_revision != captured_revision.instrumentation_revision
@@ -1960,6 +2887,7 @@ class Application:
         diagnostics: list[str] = []
         validated_sample_values: dict[tuple[str, str], tuple[Any, Any, float]] = {}
         validated_measurement_snapshots: dict[tuple[str, str], Mapping[str, Any]] = {}
+        captured_channel_samples: dict[str, Mapping[str, Any]] = {}
         diagnostics.extend(
             f"project={project.project_id!r}: {message}"
             for message in validate_protection_input_contracts(runtime.configuration, channels)
@@ -1983,19 +2911,64 @@ class Application:
                     diagnostics.append(f"{prefix}: channel identity does not match its registry key.")
                     continue
                 # Physical instrument/source identity and service-state are
-                # checked per element by the dependency registry. Keep sample
-                # quality/freshness validation separate from equipment state.
-                # Read the sample sequence around the complete validation
-                # window. When a producer supplies a sequence, any change means
-                # the fields cannot be treated as one coherent measurement.
-                sample_sequence_before = getattr(channel, "sample_sequence", None)
-                sample_domain_before = getattr(channel, "timestamp_domain", None)
-                if sample_domain_before != evaluation_time_domain:
+                # checked per element by the dependency registry. Capture the
+                # shared channel once and reuse its immutable raw sample and
+                # provenance for every consuming Protection element.
+                sample_snapshot = captured_channel_samples.get(channel_id)
+                if sample_snapshot is None:
+                    sequence_before = getattr(channel, "sample_sequence", None)
+                    domain_before = getattr(channel, "timestamp_domain", None)
+                    producer_epoch_before = getattr(channel, "producer_clock_epoch", None)
+                    timestamp = getattr(channel, "timestamp", None)
+                    raw_value = channel.engineering_value
+                    quality = getattr(channel, "quality", None)
+                    available = bool(getattr(channel, "available", False))
+                    usable = bool(getattr(channel, "is_usable", False))
+                    stale_after = getattr(channel, "stale_after", None)
+                    validity = channel.validity(current_time=evaluation_time)
+                    producer_id = getattr(channel, "producer_id", None)
+                    acquisition_frame_id = getattr(channel, "acquisition_frame_id", None)
+                    sequence_after = getattr(channel, "sample_sequence", None)
+                    stable = (
+                        channel.engineering_value == raw_value
+                        and getattr(channel, "timestamp", None) == timestamp
+                        and getattr(channel, "quality", None) is quality
+                        and bool(getattr(channel, "available", False)) is available
+                        and bool(getattr(channel, "is_usable", False)) is usable
+                        and sequence_before == sequence_after
+                        and domain_before == getattr(channel, "timestamp_domain", None)
+                        and producer_epoch_before == getattr(channel, "producer_clock_epoch", None)
+                        and producer_id == getattr(channel, "producer_id", None)
+                        and acquisition_frame_id == getattr(channel, "acquisition_frame_id", None)
+                    )
+                    sample_snapshot = MappingProxyType({
+                        "raw_value": raw_value,
+                        "timestamp": timestamp,
+                        "timestamp_domain": domain_before,
+                        "producer_clock_epoch": producer_epoch_before,
+                        "quality": quality,
+                        "available": available,
+                        "usable": usable,
+                        "stale_after": stale_after,
+                        "validity": validity,
+                        "sample_sequence": sequence_after,
+                        "producer_id": producer_id,
+                        "acquisition_frame_id": acquisition_frame_id,
+                        "stable": stable,
+                    })
+                    captured_channel_samples[channel_id] = sample_snapshot
+                if not sample_snapshot["stable"]:
+                    diagnostics.append(
+                        f"{prefix}: measurement changed during capture; a coherent per-cycle sample snapshot could not be established."
+                    )
+                    continue
+                sample_domain = sample_snapshot["timestamp_domain"]
+                if sample_domain != evaluation_time_domain:
                     diagnostics.append(
                         f"{prefix}: sample timestamp domain is absent or differs from the live Protection evaluation clock domain."
                     )
                     continue
-                timestamp = getattr(channel, "timestamp", None)
+                timestamp = sample_snapshot["timestamp"]
                 if timestamp is None:
                     diagnostics.append(f"{prefix}: sample timestamp is missing; freshness cannot be established.")
                     continue
@@ -2003,11 +2976,11 @@ class Application:
                     if isinstance(timestamp, bool):
                         raise TypeError("boolean timestamp is not valid")
                     timestamp = float(timestamp)
-                    raw_value = channel.engineering_value
+                    raw_value = sample_snapshot["raw_value"]
                     requirement = input_contract_for(runtime.configuration, element, input_name)
                     value = (
                         normalize_protection_input_unit(
-                            raw_value, getattr(channel, "unit", ""), 
+                            raw_value, getattr(channel, "unit", ""),
                             "voltage" if getattr(channel, "signal_type", None) is MeasurementSignalType.VOLTAGE else
                             "current" if getattr(channel, "signal_type", None) is MeasurementSignalType.CURRENT else
                             str(getattr(channel, "signal_type", "")).lower(),
@@ -2027,8 +3000,6 @@ class Application:
                             )
                             continue
                     elif element.function_code == "67":
-                        # ANSI 67 also consumes angle inputs; no unsupported representation
-                        # or caller-provided metadata may bypass the directional fail-closed gate.
                         diagnostics.append(
                             f"{prefix}, function='67': no supported canonical input representation "
                             "is available for this configured directional input."
@@ -2046,15 +3017,15 @@ class Application:
                 if not isfinite(timestamp) or timestamp > evaluation_time:
                     diagnostics.append(f"{prefix}: sample timestamp is non-finite or later than evaluation time.")
                     continue
-                quality = getattr(channel, "quality", None)
+                quality = sample_snapshot["quality"]
                 if quality is not MeasurementQuality.GOOD:
                     diagnostics.append(
                         f"{prefix}: quality {getattr(quality, 'value', quality)!r} is not permitted; "
                         "only GOOD quality is accepted by the protection evaluation policy."
                     )
                     continue
-                available = bool(getattr(channel, "available", False))
-                usable = bool(getattr(channel, "is_usable", False))
+                available = sample_snapshot["available"]
+                usable = sample_snapshot["usable"]
                 if not available:
                     diagnostics.append(f"{prefix}: measurement channel is unavailable.")
                     continue
@@ -2064,31 +3035,13 @@ class Application:
                 if not finite_value:
                     diagnostics.append(f"{prefix}: engineering sample is non-finite.")
                     continue
-                stale_after = getattr(channel, "stale_after", None)
-                if stale_after is None:
+                if sample_snapshot["stale_after"] is None:
                     diagnostics.append(f"{prefix}: stale_after freshness limit is not configured.")
                     continue
-                validity = channel.validity(current_time=evaluation_time)
+                validity = sample_snapshot["validity"]
                 if validity is not MeasurementValidity.VALID:
                     diagnostics.append(f"{prefix}: measurement validity is {getattr(validity, 'value', validity)!r}.")
                     continue
-                sample_sequence_after = getattr(channel, "sample_sequence", None)
-                sample_fields_stable = (
-                    getattr(channel, "engineering_value", None) == raw_value
-                    and getattr(channel, "timestamp", None) == timestamp
-                    and getattr(channel, "quality", None) is quality
-                    and bool(getattr(channel, "available", False)) == available
-                    and bool(getattr(channel, "is_usable", False)) == usable
-                    and sample_sequence_before == sample_sequence_after
-                    and sample_domain_before == getattr(channel, "timestamp_domain", None)
-                )
-                if not sample_fields_stable:
-                    diagnostics.append(
-                        f"{prefix}: measurement changed during validation; a coherent sample snapshot could not be established."
-                    )
-                    continue
-                # Runtime composition records the exact objects it bound into
-                # RelayInput instances. Compare by identity, not merely channel ID.
                 if runtime.channels.get(channel_id) is not channel:
                     diagnostics.append(f"{prefix}: protection runtime retains a stale channel object.")
                     continue
@@ -2096,14 +3049,18 @@ class Application:
                 validated_measurement_snapshots[(element.element_id, input_name)] = MappingProxyType({
                     "channel_id": channel_id,
                     "channel_identity": id(channel),
+                    "raw_value": raw_value,
                     "value": value,
                     "timestamp": timestamp,
-                    "timestamp_domain": sample_domain_before,
+                    "timestamp_domain": sample_domain,
+                    "producer_clock_epoch": sample_snapshot["producer_clock_epoch"],
                     "quality": quality,
                     "available": available,
                     "usable": usable,
                     "validity": validity,
-                    "sample_sequence": sample_sequence_after,
+                    "sample_sequence": sample_snapshot["sample_sequence"],
+                    "producer_id": sample_snapshot["producer_id"],
+                    "acquisition_frame_id": sample_snapshot["acquisition_frame_id"],
                 })
 
         if (
@@ -2342,7 +3299,7 @@ class Application:
                     current_timestamp = float(sample_channel.timestamp)
                     current_validity = sample_channel.validity(current_time=evaluation_time)
                     sample_unchanged = (
-                        sample_channel.engineering_value == sample_snapshot.get("value")
+                        sample_channel.engineering_value == sample_snapshot.get("raw_value")
                         and current_timestamp == sample_snapshot.get("timestamp")
                         and sample_channel.quality is sample_snapshot.get("quality")
                         and bool(sample_channel.available) is sample_snapshot.get("available")
@@ -2351,6 +3308,10 @@ class Application:
                         == sample_snapshot.get("sample_sequence")
                         and getattr(sample_channel, "timestamp_domain", None)
                         == sample_snapshot.get("timestamp_domain")
+                        and getattr(sample_channel, "producer_id", None)
+                        == sample_snapshot.get("producer_id")
+                        and getattr(sample_channel, "acquisition_frame_id", None)
+                        == sample_snapshot.get("acquisition_frame_id")
                         and current_validity is sample_snapshot.get("validity")
                     )
                 except (AttributeError, TypeError, ValueError, OverflowError):
@@ -2716,15 +3677,25 @@ class Application:
                     f"command {command.command_id}: {type(exc).__name__}: {exc}"
                 )
 
-        execution = ProtectionExecutionService(
-            self.control_execution.dispatcher,
-            action_resolver=validate_persisted_protection_action,
-            pre_dispatch_guard=ensure_current_protection_dispatch_provenance,
-            decision_guard=ensure_current_protection_decision_dependency,
-            state_observer=observe_protection_command_state,
-            dispatch_observer=persist_protection_dispatch_intent,
-        )
-        execution_result = execution.execute(decisions)
+        if dispatch_enabled:
+            execution = ProtectionExecutionService(
+                self.control_execution.dispatcher,
+                action_resolver=validate_persisted_protection_action,
+                pre_dispatch_guard=ensure_current_protection_dispatch_provenance,
+                decision_guard=ensure_current_protection_decision_dependency,
+                state_observer=observe_protection_command_state,
+                dispatch_observer=persist_protection_dispatch_intent,
+            )
+            execution_result = execution.execute(decisions)
+        else:
+            # A Study reports the engineering decision but never resolves or
+            # dispatches an operational action. Recheck all captured provenance
+            # before accepting the detached, non-operating result.
+            ensure_current_protection_dispatch_provenance()
+            execution_result = ProtectionExecutionResult(
+                decisions=decisions,
+                diagnostics=tuple(diagnostics),
+            )
         decisions_by_element = {str(decision.element_id): decision for decision in decisions}
         action_outcomes_by_element = {
             str(outcome.protection_decision.element_id): outcome
@@ -2738,7 +3709,18 @@ class Application:
             decision = decisions_by_element.get(element_id)
             action_outcome = action_outcomes_by_element.get(element_id)
             element_diagnostics: tuple[str, ...] = ()
-            if decision is None:
+            if not dispatch_enabled:
+                status = ProtectionElementCycleStatus.STUDY_EVALUATED_NO_DISPATCH
+                descriptor = captured_dependency_registry.descriptors.get(element_id)
+                if descriptor is not None and not descriptor.complete:
+                    element_diagnostics = tuple(descriptor.diagnostics) or (
+                        "Protection dependency descriptor is incomplete.",
+                    )
+                if decision is None and not element_diagnostics:
+                    element_diagnostics = (
+                        "No ProtectionDecision was produced for this configured element.",
+                    )
+            elif decision is None:
                 status = ProtectionElementCycleStatus.EVALUATED_NO_OPERATION
             elif not decision.actionable:
                 status = ProtectionElementCycleStatus.EVALUATED_NO_OPERATION
@@ -2776,7 +3758,11 @@ class Application:
                 evaluation_time=float(evaluation_time),
                 timestamp_domain=str(evaluation_time_domain),
                 failure_category=(
-                    "application_command" if status is ProtectionElementCycleStatus.APPLICATION_COMMAND_FAILED
+                    "cycle_integrity" if (
+                        not dispatch_enabled
+                        and bool(element_diagnostics)
+                    )
+                    else "application_command" if status is ProtectionElementCycleStatus.APPLICATION_COMMAND_FAILED
                     else "dispatch" if status in {ProtectionElementCycleStatus.DISPATCH_BLOCKED, ProtectionElementCycleStatus.DISPATCH_FAILED}
                     else "none"
                 ),
@@ -2813,6 +3799,7 @@ class Application:
         from core.protection.residual_current import (
             normalize_residual_current_source,
             resolve_residual_current,
+            validate_ct_secondary_reference_basis,
         )
 
         if not isinstance(scenario_id, str) or not scenario_id.strip():
@@ -3066,6 +4053,14 @@ class Application:
                         or abs(ratio - binding.instrument_ratio) > max(1e-9, ratio * 1e-9)
                     ):
                         raise ValueError("sample ratio does not match the active canonical instrument and persisted binding")
+                    if measurement_type == "current":
+                        expected_reference_basis_id = (
+                            f"CT_SECONDARY_A:{binding.instrument_id}:{channel_id}:{active_ratio:.12g}"
+                        )
+                        if sample.reference_basis_id != expected_reference_basis_id:
+                            raise ValueError(
+                                "CT sample reference basis does not match the active instrument, channel and ratio"
+                            )
                 except (AttributeError, TypeError, ValueError, OverflowError) as exc:
                     diagnostics.append(f"{prefix}: instrument/channel/sample validation failed: {exc}.")
                     continue
@@ -3102,6 +4097,15 @@ class Application:
                         ):
                             raise ValueError(
                                 "PT/CVT polarity or phase-displacement metadata changed after phasor capture."
+                            )
+                        expected_reference_basis_id = (
+                            f"PT_CVT_SECONDARY_{sample.unit}:{binding.instrument_id}:{channel_id}:"
+                            f"{active_ratio:.12g}:{sample.phase_or_sequence}:S{channel_scale:.12g}:"
+                            f"P{channel_polarity:+.0f}:I{active_instrument_polarity}"
+                        )
+                        if sample.reference_basis_id != expected_reference_basis_id:
+                            raise ValueError(
+                                "PT/CVT sample reference basis does not match the active instrument, channel, ratio and phase basis"
                             )
                     # Relay input contracts use canonical volts/amps even
                     # when the configured physical voltage channel is expressed in kV.
@@ -3245,6 +4249,16 @@ class Application:
                         ):
                             diagnostics.append(f"{prefix}: active CT ratio or channel scale/polarity is invalid or stale.")
                             continue
+                        try:
+                            validate_ct_secondary_reference_basis(
+                                sample,
+                                instrument_id=binding.instrument_id,
+                                channel_id=channel.id,
+                                instrument_ratio=active_ratio,
+                            )
+                        except (TypeError, ValueError, OverflowError) as exc:
+                            diagnostics.append(f"{prefix}: {exc}")
+                            continue
                         expected_source_provenance = {
                             "project_id": project.project_id,
                             "activation_generation": lifecycle.activation_generation,
@@ -3382,7 +4396,100 @@ class Application:
             supervision=supervision if supervision is not None else {},
             metadata=context_metadata,
         )
-        decisions = runtime.system.evaluate(context)
+        decisions = tuple(runtime.system.evaluate(context))
+        # Capture the validated snapshots presented to each relay input.
+        # This records evidence availability, not causal reads by relay code.
+        enriched_decisions = []
+        for decision in decisions:
+            element_snapshots = snapshots_by_element.get(
+                str(decision.element_id), {}
+            )
+            input_evidence = {}
+            for input_name, snapshot in element_snapshots.items():
+                source_binding_ids = tuple(
+                    snapshot.get("source_binding_ids", ()) or ()
+                )
+                direct_binding_id = snapshot.get("binding_id")
+                binding_ids = source_binding_ids or (
+                    (direct_binding_id,) if direct_binding_id else ()
+                )
+                source_samples = tuple(
+                    samples_by_binding[binding_id]
+                    for binding_id in binding_ids
+                    if binding_id in samples_by_binding
+                )
+                sample_units = tuple(sample.unit for sample in source_samples)
+                presented_unit = (
+                    "A" if snapshot.get("input_kind") == "DERIVED_RESIDUAL_CURRENT"
+                    else (
+                        "V" if sample_units and sample_units[0] in {"V", "kV"}
+                        else "A" if sample_units
+                        else None
+                    )
+                )
+                input_evidence[str(input_name)] = MappingProxyType({
+                    "scenario_id": scenario_id,
+                    "relay_input_id": str(input_name),
+                    "input_kind": snapshot.get(
+                        "input_kind", "DIRECT_MEASUREMENT"
+                    ),
+                    "binding_ids": binding_ids,
+                    "channel_ids": tuple(
+                        sample.channel_id for sample in source_samples
+                    ),
+                    "instrument_ids": tuple(
+                        sample.instrument_id for sample in source_samples
+                    ),
+                    "quantity_keys": tuple(
+                        sample.quantity_key for sample in source_samples
+                    ),
+                    "phase_or_sequences": tuple(
+                        sample.phase_or_sequence for sample in source_samples
+                    ),
+                    "sample_values": tuple(
+                        sample.value for sample in source_samples
+                    ),
+                    "sample_units": sample_units,
+                    "source_sample_count": len(source_samples),
+                    "source_binding_count": len(binding_ids),
+                    "sample_provenance": tuple(
+                        MappingProxyType(dict(sample.provenance))
+                        for sample in source_samples
+                    ),
+                    # Derived residual-current inputs (including CBCT and
+                    # three-phase sums) must retain their own derivation
+                    # provenance in addition to the individual CT samples.
+                    "presented_value": snapshot.get("value"),
+                    "presented_provenance": MappingProxyType(
+                        dict(snapshot.get("provenance", {}) or {})
+                    ),
+                    "presented_value_unit": presented_unit,
+                    "presented_reference_basis_id": snapshot.get(
+                        "reference_basis_id"
+                    ),
+                    "source_mode": snapshot.get("source_mode"),
+                    "measurement_point_id": snapshot.get(
+                        "measurement_point_id"
+                    ),
+                    "project_id": project.project_id,
+                    "activation_generation": lifecycle.activation_generation,
+                    "topology_revision": network_state.topology_revision,
+                })
+
+            decision_metadata = dict(decision.metadata)
+            decision_metadata["scenario_input_evidence"] = MappingProxyType(
+                input_evidence
+            )
+            decision_metadata["scenario_input_evidence_scope"] = (
+                "VALIDATED_INPUT_SNAPSHOTS_PRESENTED_TO_RELAY"
+            )
+            enriched_decisions.append(
+                replace(
+                    decision,
+                    metadata=MappingProxyType(decision_metadata),
+                )
+            )
+        decisions = tuple(enriched_decisions)
         current_lifecycle = self.project_lifecycle
         current_channels = self.measurement_channel_service
         current_channel_mapping = current_channels.channels
@@ -3416,10 +4523,57 @@ class Application:
         for command_type, handler in SLDCommandHandlers(service).handlers().items():
             self._command_manager.register_handler(command_type, handler)
 
-    def attach_project_lifecycle(self, service: ProjectLifecycleService) -> None:
-        if not isinstance(service, ProjectLifecycleService): raise TypeError("service must be a ProjectLifecycleService.")
+    def attach_project_lifecycle(
+        self,
+        service: ProjectLifecycleService,
+        *,
+        measurement_activation_managed_by_project_state: bool = False,
+    ) -> None:
+        """Attach lifecycle services without duplicating composition-root activation.
+
+        Set measurement_activation_managed_by_project_state when the supplied
+        ProjectLifecycleService already has a project-state activator that
+        activates MeasurementChannelService in the required dependency order.
+        """
+        if not isinstance(service, ProjectLifecycleService):
+            raise TypeError("service must be a ProjectLifecycleService.")
+        if not isinstance(measurement_activation_managed_by_project_state, bool):
+            raise TypeError("measurement_activation_managed_by_project_state must be boolean.")
         if self._project_lifecycle is not None and self._project_lifecycle is not service: raise RuntimeError("Application project lifecycle is already configured.")
         self._project_lifecycle = service
+        self._study_service.set_solver_composition_factory(
+            lambda execution_context: StudySolverComposition(
+                self._solver_provider_registry,
+                scope=StudySolverScope(execution_context.project_id, execution_context.activation_generation),
+                active_scope_provider=lambda: (
+                    (service.context.project_id, service.activation_generation)
+                    if service.context is not None and service.has_project and service.state == "ACTIVE"
+                    else None
+                ),
+            )
+        )
+        self._multi_plugin_solver_orchestrator.bind_project_scope_provider(
+            lambda: (
+                service.context.project_id,
+                service.activation_generation,
+            )
+            if service.context is not None and service.has_project and service.state == "ACTIVE"
+            else (_ for _ in ()).throw(
+                RuntimeError("Solver instances require an active Application project.")
+            )
+        )
+        self._simulation_session_service = SimulationSessionService(
+            self._multi_plugin_solver_orchestrator,
+            lambda: (
+                service.context.project_id,
+                service.activation_generation,
+                self.revision,
+            )
+            if service.context is not None and service.has_project and service.state == "ACTIVE"
+            else (_ for _ in ()).throw(
+                RuntimeError("Simulation sessions require an active Application project.")
+            ),
+        )
 
         def activate_configuration_reviews(context: ProjectContext | None, loaded: Any, network: Any, generation: int):
             previous = self._configuration_reviews
@@ -3448,12 +4602,12 @@ class Application:
 
         if self._measurement_lifecycle_service is not service and self._measurement_channel_service is not None:
             measurement_service = self._measurement_channel_service
+            if not measurement_activation_managed_by_project_state:
+                def activate_measurement_channels(context: ProjectContext | None, loaded: Any, network: Any, generation: int):
+                    definitions = loaded.measurement_definitions if context is not None and loaded is not None else ()
+                    return measurement_service.activate(context, network, definitions, generation)
 
-            def activate_measurement_channels(context: ProjectContext | None, loaded: Any, network: Any, generation: int):
-                definitions = loaded.measurement_definitions if context is not None and loaded is not None else ()
-                return measurement_service.activate(context, network, definitions, generation)
-
-            service.compose_project_state_activator(activate_measurement_channels)
+                service.compose_project_state_activator(activate_measurement_channels)
             measurement_service.bind_sample_published_handler(
                 self._on_measurement_sample_published
             )
@@ -3575,15 +4729,18 @@ class Application:
         *,
         discard_before_transition: bool = True,
     ) -> bool:
+        normalized = self._coerce_transition_decision(decision)
+        # An explicit cancellation is authoritative even when the current
+        # project is clean. Do not let the clean-state fast path silently
+        # turn CANCEL into permission to replace or close the project.
+        if normalized is ProjectTransitionDecision.CANCEL:
+            return False
         if not self.is_dirty and not self._has_persistent_workspace_changes():
             return True
-        normalized = self._coerce_transition_decision(decision)
         if normalized is None:
             raise ProjectTransitionRequired(
                 "The active project is dirty; the transition requires SAVE, DISCARD, or CANCEL."
             )
-        if normalized is ProjectTransitionDecision.CANCEL:
-            return False
         if normalized is ProjectTransitionDecision.SAVE:
             self.save_project()
             if self.is_dirty or self._has_persistent_workspace_changes():
@@ -3600,27 +4757,101 @@ class Application:
             return True
         raise RuntimeError(f"Unhandled transition decision: {normalized!r}")
 
+    def _fence_control_execution_for_lifecycle(self, reason: str) -> None:
+        """Cancel queued/in-flight Control work before changing project identity."""
+        self._control_scheduler_cancel.set()
+        self._control_manual_cancel.set()
+        self._control_scheduler_pause_requested.clear()
+        with self._execution_lock:
+            self._control_runtime_generation += 1
+            self._control_scheduler_state = "stopped"
+            self._control_scheduler_next_due = None
+            self._control_scheduler_remaining = 0.0
+            self._control_scheduler_scope = None
+            self._control_scheduler_error = reason
+            # Preserve Future handles so the UI can collect final outcomes.
+            # The worker owns this flag and clears it in its finally block.
+
+    def _retry_project_scope_cleanup(self) -> None:
+        """Retry disposal of outgoing-project solver resources before another activation."""
+        if not self._project_scope_cleanup_pending:
+            return
+        session = self._simulation_session_service
+        if session is None:
+            self._project_scope_cleanup_pending = False
+            return
+        # MultiPluginSolverOrchestrator.close() retains failed instances and
+        # removes successfully closed instances, so this retry is idempotent
+        # with respect to already-released providers.
+        self._multi_plugin_solver_orchestrator.close()
+        session.prepare_for_new_project()
+        self._project_scope_cleanup_pending = False
+
     def _run_project_transition(self, transition: Any) -> Any:
+        """Serialize lifecycle activation against all scheduled and manual Control work."""
+        with self._execution_lock:
+            return self._run_project_transition_locked(transition)
+
+    def _run_project_transition_locked(self, transition: Any) -> Any:
         """Coordinate revision/validation state around one lifecycle activation transaction."""
         if not callable(transition):
             raise TypeError("transition must be callable.")
+        # Do not advance to another project while disposal from the previous
+        # committed activation is still pending.
+        self._retry_project_scope_cleanup()
+        self._fence_control_execution_for_lifecycle(
+            "Control execution stopped because the active project is transitioning."
+        )
         revision_state = self._revision_service.snapshot_state()
         try:
             result = transition()
-        except BaseException:
+        except BaseException as transition_failure:
             self._revision_service.restore_state(revision_state)
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            metadata = {
+                "operation": getattr(transition, "__name__", type(transition).__name__),
+                "project_id": context.project_id if context is not None else None,
+                "activation_generation": lifecycle.activation_generation,
+                "lifecycle_state": lifecycle.state,
+                "rollback_complete": lifecycle.state != "ROLLBACK_FAILED",
+                "failure_type": type(transition_failure).__name__,
+                "semantic_scope": "APPLICATION_PROJECT_TRANSITION",
+            }
+            try:
+                self._event_bus.publish(ProjectTransitionFailed(metadata=metadata))
+            except BaseException:
+                # Failure notification must never replace the original transition error.
+                pass
             raise
 
-        # Lifecycle activation has committed. The outgoing project's history
-        # must never be replayed against the newly authoritative network.
+        # Lifecycle activation has committed. Solver instances belong to the
+        # outgoing project activation and must be closed before another project
+        # can register providers or advance a session under the new identity.
+        transition_error: Exception | None = None
+        session = self._simulation_session_service
+        if session is not None:
+            session.invalidate("Project activation changed; invalidating the outgoing solver session.")
+            self._project_scope_cleanup_pending = True
+            try:
+                self._multi_plugin_solver_orchestrator.close()
+                session.prepare_for_new_project()
+                self._project_scope_cleanup_pending = False
+            except Exception as exc:
+                # The project transition is already committed. Keep the
+                # outgoing solver disposal obligation explicit and retryable;
+                # the next activation is blocked until it is discharged.
+                transition_error = exc
+
+        # The outgoing project's history must never be replayed against the newly authoritative network.
         # A history-clear failure must not skip revision/validation cleanup:
         # the lifecycle transition has already committed and cannot be rolled
         # back by this coordinator.
-        transition_error: Exception | None = None
         try:
             self._command_manager.clear_history()
         except Exception as exc:
-            transition_error = exc
+            if transition_error is None:
+                transition_error = exc
 
         self._revision_service.reset_for_project()
         if self._validation_service is not None:
@@ -3758,6 +4989,22 @@ class Application:
 
     def save_project_as(self, path: str) -> ProjectContext:
         return self._save_project_scoped(path, save_as=True)
+
+    def duplicate_project(
+        self,
+        source_path: str,
+        target_path: str,
+        *,
+        mode: str = "clone",
+        name: str | None = None,
+        project_id: str | None = None,
+    ) -> ProjectContext:
+        """Create a detached whole-project clone or independent fork package."""
+        self._study_service.ensure_no_active_studies()
+        return self.project_lifecycle.duplicate_project(
+            source_path, target_path, mode=mode, name=name, project_id=project_id
+        )
+
 
     def close_project(self, *, decision: ProjectTransitionDecision | str | None = None) -> ProjectContext | None:
         self._study_service.ensure_no_active_studies()
@@ -4088,12 +5335,117 @@ class Application:
             activation_generation=activation_generation,
         )
 
+    def export_archived_study_result(self, record_id: UUID) -> str:
+        """Return one archived execution as a versioned, provenance-preserving JSON document."""
+        context = self.project_lifecycle.context
+        if context is None or not self.project_lifecycle.has_project or self.project_lifecycle.state != "ACTIVE":
+            raise RuntimeError("An active project is required to export archived Study Results.")
+        if not isinstance(record_id, UUID):
+            raise TypeError("Archived Study Result record identity must be a UUID.")
+        result = self._study_read_service.archived_result(
+            record_id, project_id=context.project_id,
+        )
+        document = StudyResultExportService.build_document(result)
+        document["archive_integrity"] = {
+            "status": result.integrity_status,
+            "message": result.integrity_message,
+        }
+        try:
+            return json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Archived Study Result is not canonical JSON: {exc}") from exc
+
+    def export_study_result(self, study_id: UUID) -> str:
+        """Export one active-generation Study Result with lossless typed values and provenance.
+
+        The persistence archive's explicit encoder is the serialization authority:
+        registered solver result types are retained with their type tags, while
+        unsupported runtime values fail closed instead of producing partial exports.
+        """
+        context = self.project_lifecycle.context
+        if context is None or not self.project_lifecycle.has_project or self.project_lifecycle.state != "ACTIVE":
+            raise RuntimeError("An active project is required to export Study Results.")
+        if not isinstance(study_id, UUID):
+            raise TypeError("Study Case identity must be a UUID.")
+        result = self._study_read_service.result(
+            study_id, project_id=context.project_id,
+            activation_generation=self.project_lifecycle.activation_generation,
+            current_revision=self.revision,
+        )
+        if result is None:
+            raise KeyError(f"Study Result '{study_id}' is unavailable in the active project generation.")
+        value = result.value
+        value_type = f"{type(value).__module__}.{type(value).__qualname__}"
+        try:
+            encoded_value = _encode_value(value)
+            encoded_metadata = _encode_value(result.metadata)
+            payload = {
+                "schema": "gridforge.study-result",
+                "schema_version": 1,
+                "execution": {
+                    "study_id": str(result.study_id),
+                    "project_id": result.project_id,
+                    "activation_generation": result.activation_generation,
+                    "study_type": result.study_type,
+                    "status": result.status,
+                    "current": bool(result.current),
+                    "evidence_eligible": bool(result.evidence_eligible),
+                    "eligibility_reasons": list(result.eligibility_reasons),
+                    "source_revision": _encode_value(result.source_revision),
+                    "message": result.message,
+                    "draft_document_id": result.draft_document_id,
+                    "draft_snapshot_id": result.draft_snapshot_id,
+                    "draft_revision": result.draft_revision,
+                    "case_revision": result.case_revision,
+                    "case_fingerprint": result.case_fingerprint,
+                },
+                "result": {
+                    "value_type": value_type,
+                    "value": encoded_value,
+                    "metadata": encoded_metadata,
+                },
+            }
+            return json.dumps(
+                payload, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False, allow_nan=False,
+            )
+        except (StudyResultArchiveError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Study Result '{study_id}' cannot be exported losslessly: {exc}"
+            ) from exc
+
     def compare_archived_study_results(self, left_record_id: UUID, right_record_id: UUID) -> Any:
         """Compare two archived executions without silently mixing project/study types."""
         context = self.project_lifecycle.context
         if context is None or not self.project_lifecycle.has_project or self.project_lifecycle.state != "ACTIVE":
             raise RuntimeError("An active project is required to compare archived Study Results.")
         return self._study_read_service.compare_archived_results(
+            left_record_id, right_record_id, project_id=context.project_id,
+        )
+
+    def export_archived_transformer_earth_return_comparison(
+        self, left_record_id: UUID, right_record_id: UUID,
+    ) -> str:
+        """Export winding-specific earth-return comparison for two verified archive records."""
+        context = self.project_lifecycle.context
+        if context is None or not self.project_lifecycle.has_project or self.project_lifecycle.state != "ACTIVE":
+            raise RuntimeError("An active project is required to export archived Study comparisons.")
+        if not isinstance(left_record_id, UUID) or not isinstance(right_record_id, UUID):
+            raise TypeError("Archived Study Result record identities must be UUID values.")
+        return self._study_read_service.export_transformer_earth_return_comparison(
+            left_record_id, right_record_id, project_id=context.project_id,
+        )
+
+    def export_archived_transformer_earth_return_comparison_csv(
+        self, left_record_id: UUID, right_record_id: UUID,
+    ) -> str:
+        """Export a grouped CSV report for two archived transformer earth-return executions."""
+        context = self.project_lifecycle.context
+        if context is None or not self.project_lifecycle.has_project or self.project_lifecycle.state != "ACTIVE":
+            raise RuntimeError("An active project is required to export archived Study comparisons.")
+        if not isinstance(left_record_id, UUID) or not isinstance(right_record_id, UUID):
+            raise TypeError("Archived Study Result record identities must be UUID values.")
+        return self._study_read_service.export_transformer_earth_return_comparison_csv(
             left_record_id, right_record_id, project_id=context.project_id,
         )
 
@@ -4107,6 +5459,83 @@ class Application:
         return self._study_read_service.export_study_comparison(
             left_record_id, right_record_id, project_id=context.project_id,
         )
+
+    def export_contingency_study_result(self, study_id: UUID) -> str:
+        """Export one active-generation contingency result with execution provenance."""
+        context = self.project_lifecycle.context
+        if context is None or not self.project_lifecycle.has_project or self.project_lifecycle.state != "ACTIVE":
+            raise RuntimeError("An active project is required to export Study Results.")
+        if not isinstance(study_id, UUID):
+            raise TypeError("Study Case identity must be a UUID.")
+        result = self._study_read_service.result(
+            study_id, project_id=context.project_id,
+            activation_generation=self.project_lifecycle.activation_generation,
+            current_revision=self.revision,
+        )
+        if result is None:
+            raise KeyError(f"Contingency Study Result '{study_id}' is unavailable in the active project generation.")
+        if str(result.study_type).strip().lower() != "contingency":
+            raise ValueError("Single-result export currently supports Contingency studies only.")
+        value = result.value
+        cases = tuple(getattr(value, "cases", ()) or ())
+        payload = {
+            "schema": "gridforge.contingency-study-result",
+            "schema_version": 1,
+            "execution": {
+                "study_id": str(result.study_id),
+                "project_id": result.project_id,
+                "activation_generation": result.activation_generation,
+                "study_type": result.study_type,
+                "status": result.status,
+                "current": bool(result.current),
+                "source_revision": str(result.source_revision),
+                "message": result.message,
+                "draft_document_id": result.draft_document_id,
+                "draft_snapshot_id": result.draft_snapshot_id,
+                "draft_revision": result.draft_revision,
+            },
+            "summary": {
+                "success": bool(getattr(value, "success", False)),
+                "converged": bool(getattr(value, "converged", False)),
+                "case_count": len(cases),
+                "failed_case_count": sum(not bool(getattr(case, "success", False)) for case in cases),
+                "critical_cases": list(getattr(value, "critical_cases", ()) or ()),
+            },
+            "cases": [
+                {
+                    "case_id": str(getattr(case, "case_id", "")),
+                    "outages": [str(item) for item in (getattr(case, "outages", ()) or ())],
+                    "success": bool(getattr(case, "success", False)),
+                    "converged": bool(getattr(case, "converged", False)),
+                    "error": getattr(case, "error", None),
+                    "violations": [
+                        {
+                            "category": str(getattr(item, "category", "")),
+                            "element_id": str(getattr(item, "element_id", "")),
+                            "value": getattr(item, "value", None),
+                            "limit": getattr(item, "limit", None),
+                            "severity": getattr(item, "severity", None),
+                        }
+                        for item in (getattr(case, "violations", ()) or ())
+                    ],
+                }
+                for case in cases
+            ],
+            "critical_violations": [
+                {
+                    "category": str(getattr(item, "category", "")),
+                    "element_id": str(getattr(item, "element_id", "")),
+                    "value": getattr(item, "value", None),
+                    "limit": getattr(item, "limit", None),
+                    "severity": getattr(item, "severity", None),
+                }
+                for item in (getattr(value, "critical_violations", ()) or ())
+            ],
+        }
+        try:
+            return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Contingency Study Result is not canonical JSON: {exc}") from exc
 
     def export_study_comparison(
         self, left_source: str, left_id: UUID, right_source: str, right_id: UUID,
@@ -4160,17 +5589,74 @@ class Application:
     def shutdown(self, *, wait: bool = True) -> None:
         """Release all Application-owned background execution resources.
 
-        Study scheduling and DraftNetwork commit execution have independent
-        executors. Always shut down the commit executor even if StudyService
-        shutdown reports an error.
+        Study scheduling, Control cycle execution and DraftNetwork commit
+        execution have independent executors. All are released during shutdown.
         """
+        # Fence any in-flight Control scheduler cycle before executor teardown.
+        self._control_scheduler_cancel.set()
+        self._control_manual_cancel.set()
         try:
-            self.shutdown_studies(wait=wait)
+            # CommandManager may be externally supplied or reused. Release only
+            # the callbacks still owned by this Application; a replacement
+            # composition installed later must remain untouched.
+            command_manager = self._command_manager
+            if command_manager.pre_commit_hook == self._coordinate_pre_commit:
+                command_manager.set_pre_commit_hook(None)
+            if command_manager.history_scope_provider == self._command_history_scope:
+                command_manager.set_history_scope_provider(None)
+            recovery_provider = getattr(command_manager, "recovery_snapshot_provider", None)
+            if recovery_provider == self._recovery_snapshot:
+                command_manager.configure_recovery(
+                    snapshot_provider=None,
+                    recovery_directory=None,
+                )
+            measurement_service = self._measurement_channel_service
+            if measurement_service is not None:
+                # The service may be externally supplied or shared. Release
+                # only bindings owned by this Application; never clear a newer
+                # owner's replacement binding during teardown.
+                measurement_service.unbind_sample_published_handler(
+                    self._on_measurement_sample_published
+                )
+                usage_validator = getattr(self, "_measurement_channel_usage_validator", None)
+                if usage_validator is not None:
+                    measurement_service.unbind_channel_usage_validator(usage_validator)
+                solver_authorizer = getattr(self, "_measurement_solver_instance_authorizer", None)
+                if solver_authorizer is not None:
+                    measurement_service.unbind_solver_instance_authorizer(solver_authorizer)
+                wiring_provider = getattr(self, "_measurement_wiring_inventory_provider", None)
+                if wiring_provider is not None:
+                    measurement_service.unbind_instrumentation_wiring_provider(wiring_provider)
+            wiring_service = self._instrumentation_wiring_service
+            if wiring_service is not None:
+                inventory_validator = getattr(self, "_instrumentation_inventory_validator", None)
+                if inventory_validator is not None:
+                    wiring_service.unbind_inventory_validator(inventory_validator)
+                receiver_validator = getattr(self, "_instrumentation_receiver_validator", None)
+                if receiver_validator is not None:
+                    wiring_service.unbind_receiver_validator(receiver_validator)
+            temperature_service = self._temperature_instrument_service
+            if temperature_service is not None:
+                channels_provider = getattr(self, "_temperature_measurement_channels_provider", None)
+                if channels_provider is not None:
+                    temperature_service.unbind_measurement_channels_provider(channels_provider)
         finally:
-            self._commit_executor.shutdown(
-                wait=wait,
-                cancel_futures=not wait,
-            )
+            try:
+                self.shutdown_studies(wait=wait)
+            finally:
+                try:
+                    self._multi_plugin_solver_orchestrator.close()
+                finally:
+                    try:
+                        self._control_scheduler_executor.shutdown(
+                            wait=wait,
+                            cancel_futures=not wait,
+                        )
+                    finally:
+                        self._commit_executor.shutdown(
+                            wait=wait,
+                            cancel_futures=not wait,
+                        )
 
     def cancel_study(self, study_id, *, project_id: str, activation_generation: int) -> bool:
         return self._study_service.cancel(study_id, project_id=project_id, activation_generation=activation_generation)
@@ -4556,21 +6042,29 @@ class Application:
             else ()
         )
         if command.command_type == "sld.delete_selection_batch":
-            core_delete_types = {
-                "model.delete_bus", "model.delete_transformer",
-                "model.delete_breaker", "connectivity.remove_simple_wire",
-            }
+            # Every typed equipment deletion is a Core topology mutation.
+            # Keep this capability check aligned with equipment_deletion.py;
+            # a hard-coded subset silently omitted CT/PT/CVT, Line/Cable and
+            # other supported equipment from the selection-batch revision fence.
             has_core_mutation = any(
-                getattr(child, "command_type", None) in core_delete_types
+                str(getattr(child, "command_type", "")).startswith("model.delete_")
+                or getattr(child, "command_type", None) == "connectivity.remove_simple_wire"
                 for child in selection_batch_children
             )
+            has_topology_mutation = any(
+                self._revision_service.is_topology_command(child)
+                for child in selection_batch_children
+                if isinstance(child, Command)
+            )
             topology_revision = None
-            if has_core_mutation:
+            if has_topology_mutation:
                 if network is None:
-                    raise RuntimeError("A semantic SLD selection containing Core deletes requires the active Network.")
+                    raise RuntimeError("A topology-changing SLD selection requires the active Network.")
                 topology_revision = int(network.state.topology_revision)
             self._revision_service.record_selection_batch(
-                command, has_core_mutation=has_core_mutation,
+                command,
+                has_core_mutation=has_core_mutation,
+                has_topology_mutation=has_topology_mutation,
                 topology_revision=topology_revision,
             )
         elif command.command_type.startswith("sld."):
@@ -4705,24 +6199,79 @@ class Application:
         if command_type == "sld.delete_selection_batch":
             if self._sld_service is not None:
                 for child in selection_batch_children:
-                    if child.command_type == "connectivity.remove_simple_wire":
-                        self._sld_service.reconcile_connection_delete(
-                            connection_id=str(child.payload.get("connection_id", "")),
-                            transaction=transaction,
-                        )
-                for child in selection_batch_children:
                     if child.command_type in {
-                        "model.delete_bus", "model.delete_transformer", "model.delete_breaker",
+                        "connectivity.remove_simple_wire",
+                        "model.delete_line",
+                        "model.delete_cable",
                     }:
                         identity_field = {
-                            "model.delete_bus": "bus_id",
-                            "model.delete_transformer": "transformer_id",
-                            "model.delete_breaker": "breaker_id",
+                            "connectivity.remove_simple_wire": "connection_id",
+                            "model.delete_line": "line_id",
+                            "model.delete_cable": "cable_id",
                         }[child.command_type]
-                        self._sld_service.reconcile_element_delete(
-                            equipment_id=str(child.payload.get(identity_field, "")),
+                        deleted_identity = str(child.payload.get(identity_field, ""))
+                        self._sld_service.reconcile_connection_delete(
+                            connection_id=deleted_identity,
                             transaction=transaction,
                         )
+                        if child.command_type in {"model.delete_line", "model.delete_cable"}:
+                            self._sld_service.reconcile_element_delete(
+                                equipment_id=deleted_identity,
+                                transaction=transaction,
+                            )
+                # Branch deletion above also removes its two SLD lead
+                # connections. Reconcile every other typed equipment deletion
+                # generically so CT/PT/CVT, switchgear, machines and auxiliaries
+                # cannot leave stale Core-bound SLD nodes behind.
+                branch_delete_ids = {
+                    str(child.payload.get(identity_field, ""))
+                    for child in selection_batch_children
+                    for command_type, identity_field in (
+                        ("model.delete_line", "line_id"),
+                        ("model.delete_cable", "cable_id"),
+                    )
+                    if child.command_type == command_type
+                }
+                for equipment_id in sorted(deleted_element_ids - branch_delete_ids):
+                    self._sld_service.reconcile_element_delete(
+                        equipment_id=equipment_id,
+                        transaction=transaction,
+                    )
+            deleted_protection_equipment = {
+                "model.delete_current_transformer",
+                "model.delete_pt",
+                "model.delete_potential_transformer",
+                "model.delete_capacitive_voltage_transformer",
+                "model.delete_relay",
+            }
+            if any(
+                child.command_type in deleted_protection_equipment
+                for child in selection_batch_children
+            ):
+                configuration_service = getattr(self, "protection_configuration_service", None)
+                channel_service = self._measurement_channel_service
+                if configuration_service is None or configuration_service.configuration is None:
+                    raise RuntimeError(
+                        "Protection configuration service is unavailable during equipment deletion."
+                    )
+                if channel_service is None:
+                    raise RuntimeError(
+                        "Measurement channel service is unavailable during equipment deletion."
+                    )
+                if network is None:
+                    raise RuntimeError("Active Network is unavailable during Protection equipment deletion.")
+                previous_runtime = getattr(self, "protection_runtime", None)
+                candidate_runtime = ProtectionRuntime(
+                    network,
+                    configuration_service.configuration,
+                    activation_generation=self.project_lifecycle.activation_generation,
+                    snapshot_issuance_capability=self._directional_snapshot_issuance_capability,
+                )
+                candidate_runtime.compose(channel_service.channels)
+                self.protection_runtime = candidate_runtime
+                transaction.record_undo(
+                    lambda previous=previous_runtime: setattr(self, "protection_runtime", previous)
+                )
             return
         draft_protection_equipment_changed = bool(
             draft_equipment_types
@@ -4762,14 +6311,21 @@ class Application:
             "protection.create_configuration",
             "protection.update_configuration",
             "protection.delete_configuration",
+            "protection.create_zone",
+            "protection.update_zone",
+            "protection.delete_zone",
             "protection.bind_measurement",
             "protection.unbind_measurement",
             "protection.create_measurement_binding",
             "protection.rebind_measurement_binding",
+            "protection.commission_measurement_binding",
             "protection.set_synchronism_check_configuration",
             "protection.create_differential_scheme",
             "protection.update_differential_scheme",
             "protection.delete_differential_scheme",
+            "protection.create_zone",
+            "protection.update_zone",
+            "protection.delete_zone",
             "measurement.create_channel",
             "measurement.update_channel",
             "measurement.delete_channel",
@@ -4779,6 +6335,7 @@ class Application:
             "model.delete_capacitive_voltage_transformer",
             "model.create_potential_transformer",
             "model.delete_potential_transformer",
+            "model.delete_pt",
             "model.create_relay",
             "model.delete_relay",
         }
@@ -4850,6 +6407,57 @@ class Application:
                 metadata = result.metadata
                 equipment_id = str(metadata["equipment_id"])
                 node_id = str(metadata["sld_node_id"])
+                terminal_mapping = tuple(metadata.get("terminal_mapping", ()))
+                connections = tuple(metadata.get("connections", ()))
+                if (
+                    metadata.get("shunt_attachment") is not True
+                    or str(metadata.get("equipment_type", "")).strip().lower()
+                    not in {"potential_transformer", "cvt"}
+                    or len(terminal_mapping) != 2
+                    or len(set(str(role) for role in terminal_mapping)) != 2
+                    or len(connections) != 2
+                ):
+                    raise ValueError(
+                        "PT/CVT SLD projection requires one shunt instrument and "
+                        "exactly two distinct primary terminal mappings and leads."
+                    )
+                sld_connection_ids = []
+                core_connection_ids = []
+                projected_terminal_roles = []
+                for item in connections:
+                    if not isinstance(item, Mapping):
+                        raise TypeError("PT/CVT projection lead metadata must be a mapping.")
+                    sld_connection_id = str(item.get("sld_connection_id", "")).strip()
+                    core_connection_id = str(item.get("connection_id", "")).strip()
+                    if not sld_connection_id or not core_connection_id:
+                        raise ValueError("PT/CVT projection leads require SLD and Core connection identities.")
+                    sld_connection_ids.append(sld_connection_id)
+                    core_connection_ids.append(core_connection_id)
+                    endpoints = (item.get("endpoint_a"), item.get("endpoint_b"))
+                    instrument_endpoints = tuple(
+                        endpoint for endpoint in endpoints
+                        if isinstance(endpoint, Mapping)
+                        and str(endpoint.get("kind", "")).strip().lower() == "terminal"
+                        and str(endpoint.get("object_id", "")).strip() == equipment_id
+                    )
+                    if len(instrument_endpoints) != 1:
+                        raise ValueError(
+                            "Each PT/CVT primary projection lead must identify exactly "
+                            "one terminal on the shunt instrument."
+                        )
+                    role = str(instrument_endpoints[0].get("terminal_role", "")).strip()
+                    if not role:
+                        raise ValueError("PT/CVT primary projection lead has no terminal role.")
+                    projected_terminal_roles.append(role)
+                if (
+                    len(set(sld_connection_ids)) != 2
+                    or len(set(core_connection_ids)) != 2
+                    or set(projected_terminal_roles) != set(str(role) for role in terminal_mapping)
+                ):
+                    raise ValueError(
+                        "PT/CVT projection lead identities and terminal roles must be "
+                        "unique and match the canonical two-terminal insertion contract."
+                    )
                 if self._sld_service.document.model.get_node_by_equipment_id_optional(equipment_id) is not None:
                     raise ValueError(f"SLD node already exists for shunt instrument {equipment_id!r}.")
                 self._sld_service.execute(
@@ -4866,7 +6474,7 @@ class Application:
                     transaction,
                     authoritative_value=context.network.get_by_identity(equipment_id),
                 )
-                for item in tuple(metadata["connections"]):
+                for item in connections:
                     connection_id = str(item["sld_connection_id"])
                     if self._sld_service.document.model.get_connection_optional(connection_id) is not None:
                         raise ValueError(f"SLD connection identity collision for shunt lead {connection_id!r}.")
@@ -4981,17 +6589,53 @@ class Application:
                     )
             return
 
+        command_type = command.command_type
+
+        if command_type == "connectivity.reconnect_simple_wire":
+            lifecycle = self.project_lifecycle
+            active_context = lifecycle.context
+            active_presentation = self.presentation
+            if (
+                active_context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE"
+                or active_context.project_id != command.payload.get("project_id")
+                or lifecycle.activation_generation != command.payload.get("activation_generation")
+                or getattr(active_presentation, "document_id", None) != command.payload.get("document_id")
+            ):
+                raise RuntimeError("Committed Simple Wire reconnect belongs to a stale project activation or SLD document.")
+            if self._sld_service is None:
+                raise RuntimeError("Committed Simple Wire reconnect requires the active SLD presentation service.")
+            metadata = result.metadata
+            self._sld_service.reconcile_simple_wire_endpoint_reconnection(
+                connection_id=str(metadata["connection_id"]),
+                endpoint_a=metadata["endpoint_a"],
+                endpoint_b=metadata["endpoint_b"],
+                end=str(metadata["reconnected_end"]),
+                transaction=transaction,
+            )
+            return
+
         if self._sld_service is None:
             return
 
-        command_type = command.command_type
+        if command_type == "connectivity.replace_committed_simple_wire":
+            metadata = result.metadata
+            self._sld_service.reconcile_committed_branch_replacement(
+                replaced_connection_id=str(metadata["replaced_connection_id"]),
+                branch_id=str(metadata["branch_id"]),
+                branch_kind=str(metadata["branch_kind"]),
+                core_object=result.value,
+                transaction=transaction,
+                correlation_id=command.correlation_id,
+                causation_id=command.command_id,
+            )
+            return
 
         if command_type in {
             "connectivity.create_simple_wire",
             "model.create_line",
             "model.create_cable",
         }:
-            self._coordinate_connection_pre_commit(command, transaction)
+            self._coordinate_connection_pre_commit(command, transaction, result)
             return
 
         if command_type in {
@@ -5010,6 +6654,11 @@ class Application:
                     connection_id=connection_id,
                     transaction=transaction,
                 )
+                if command_type in {"model.delete_line", "model.delete_cable"}:
+                    self._sld_service.reconcile_element_delete(
+                        equipment_id=connection_id,
+                        transaction=transaction,
+                    )
 
         if not command_type.startswith("model."):
             return
@@ -5183,7 +6832,7 @@ class Application:
             if not model.has_node(node_id):
                 return node_id
 
-    def _coordinate_connection_pre_commit(self, command: Command, transaction: Any) -> None:
+    def _coordinate_connection_pre_commit(self, command: Command, transaction: Any, result: ApplicationResult | None = None) -> None:
         """Create the semantic SLD connection companion before Core commit."""
         if self._sld_service is None:
             return
@@ -5199,10 +6848,75 @@ class Application:
             connection_id = str(command.payload.get("line_id") or command.payload.get("cable_id"))
             connection_kind = "CABLE" if command.command_type == "model.create_cable" else "LINE"
 
-        # Line/Cable are equipment objects whose terminals can remain
-        # disconnected at creation time. Their later wiring is a separate
-        # terminal/connection operation.
-        if command.command_type in {"model.create_line", "model.create_cable"} and (source_ref is None or target_ref is None):
+        if command.command_type in {"model.create_line", "model.create_cable"}:
+            if result is None or result.value is None:
+                raise ValueError("Line/Cable creation projection requires its authoritative Core result.")
+            if source_ref is None and target_ref is None:
+                self._sld_service.reconcile_core_branch_create(
+                    branch_id=connection_id,
+                    branch_kind=connection_kind.lower(),
+                    core_object=result.value,
+                    source_endpoint=None,
+                    target_endpoint=None,
+                    source_node_id=None,
+                    target_node_id=None,
+                    transaction=transaction,
+                    x=command.payload.get("presentation_x"),
+                    y=command.payload.get("presentation_y"),
+                    correlation_id=command.correlation_id,
+                    causation_id=command.command_id,
+                )
+                return
+            if source_ref is None or target_ref is None:
+                # A branch may be authored before either or both terminals are
+                # electrically connected. Preserve the equipment placement;
+                # do not invent the missing endpoint or a partial lead.
+                self._sld_service.reconcile_core_branch_create(
+                    branch_id=connection_id,
+                    branch_kind=connection_kind.lower(),
+                    core_object=result.value,
+                    source_endpoint=None,
+                    target_endpoint=None,
+                    source_node_id=None,
+                    target_node_id=None,
+                    transaction=transaction,
+                    x=command.payload.get("presentation_x"),
+                    y=command.payload.get("presentation_y"),
+                    correlation_id=command.correlation_id,
+                    causation_id=command.command_id,
+                )
+                return
+
+            def canonical_branch_endpoint(value: Any) -> EndpointReference:
+                if isinstance(value, EndpointReference):
+                    return value
+                if isinstance(value, TopologyEndpointReference):
+                    if value.is_terminal and isinstance(value.terminal_reference, EndpointReference):
+                        return value.terminal_reference
+                    if value.is_bus and isinstance(value.bus_reference, EndpointReference):
+                        return value.bus_reference
+                raise ValueError("Line/Cable endpoints must be canonical Bus or equipment terminal references.")
+
+            source_ref = canonical_branch_endpoint(source_ref)
+            target_ref = canonical_branch_endpoint(target_ref)
+            if source_ref == target_ref:
+                raise ValueError("Line/Cable endpoints must be distinct.")
+            source = self._sld_endpoint_for_reference(source_ref)
+            target = self._sld_endpoint_for_reference(target_ref)
+            self._sld_service.reconcile_core_branch_create(
+                branch_id=connection_id,
+                branch_kind=connection_kind.lower(),
+                core_object=result.value,
+                source_endpoint=source,
+                target_endpoint=target,
+                source_node_id=source["node_id"],
+                target_node_id=target["node_id"],
+                transaction=transaction,
+                x=command.payload.get("presentation_x"),
+                y=command.payload.get("presentation_y"),
+                correlation_id=command.correlation_id,
+                causation_id=command.command_id,
+            )
             return
 
         # Simple Wire commands normalize their endpoints to topology-level
@@ -5472,6 +7186,7 @@ class Application:
         context: ControlExecutionContext | None = None,
         timestamp_domain: str | None = None,
         interlock_inputs: Mapping[str, Mapping[str, Any]] | None = None,
+        cancellation_event: Event | None = None,
     ) -> ControlCycleResult:
         """Execute one Control cycle through the canonical Application-owned runtime.
 
@@ -5485,10 +7200,19 @@ class Application:
         # commands must not mutate switching state between permissive evaluation
         # and the resulting canonical switching command(s).
         with self._execution_lock:
+            if (
+                self._control_scheduler_state == "running"
+                and not self._control_scheduler_cycle_in_flight
+            ):
+                raise RuntimeError(
+                    "The periodic Control scheduler owns cycle execution; stop or pause it before manual execution."
+                )
             lifecycle = self.project_lifecycle
             active_context = lifecycle.context
             if active_context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
                 raise RuntimeError("Control cycle execution requires an active project.")
+            runtime_generation = self._control_runtime_generation
+            cycle_source_revision = self.revision
             configuration = self.control_service.configuration
             if configuration.project_id != active_context.project_id:
                 raise RuntimeError("Control configuration project_id does not match the active project.")
@@ -5505,6 +7229,23 @@ class Application:
             if engine.activation_generation != lifecycle.activation_generation:
                 raise RuntimeError("ControlEngine activation generation is stale for the active project.")
             t = context.simulation_time if context is not None else simulation_time
+            clock_scope = (
+                active_context.project_id,
+                lifecycle.activation_generation,
+                id(configuration),
+            )
+            if self._control_clock_scope != clock_scope:
+                self._control_clock_scope = clock_scope
+                self._control_simulation_time = 0.0
+            if t is not None:
+                if isinstance(t, bool) or not isinstance(t, (int, float)) or not isfinite(t):
+                    raise ValueError("Control simulation_time must be a finite numeric value.")
+                if float(t) < self._control_simulation_time:
+                    raise ValueError(
+                        "Control simulation time cannot move backwards within the active "
+                        f"project/runtime clock (current={self._control_simulation_time:g}, requested={float(t):g})."
+                    )
+                t = float(t)
             measurement_bound = (
                 self._control_signal_mapping is not None
                 and any(binding.source.domain == "measurement" for binding in self._control_signal_mapping.bindings)
@@ -5527,7 +7268,10 @@ class Application:
                     context=context,
                     timestamp_domain=timestamp_domain,
                     interlock_inputs=interlock_inputs,
+                    cancellation_event=cancellation_event,
                 )
+            except ControlCycleCancelled:
+                raise
             except Exception as exc:
                 failure_metadata = {
                     **scope,
@@ -5542,6 +7286,18 @@ class Application:
                     failure_metadata["diagnostics"] = exc.diagnostics
                 self._event_bus.publish(ControlExecutionFailed(metadata=failure_metadata))
                 raise
+            self._control_simulation_time = result.simulation_time
+            feedback_not_before = None
+            feedback_timestamp_domain = None
+            if configuration.feedback_bindings and self._measurement_channel_service is not None:
+                try:
+                    feedback_not_before, feedback_timestamp_domain = (
+                        self._measurement_channel_service.trusted_time()
+                    )
+                except PermissionError:
+                    # Control execution remains valid, but no physical
+                    # acknowledgement can be issued without a trusted fence.
+                    pass
             self._event_bus.publish(ControlExecutionCompleted(metadata={
                 **scope,
                 "simulation_time": result.simulation_time,
@@ -5554,7 +7310,395 @@ class Application:
                 "simulation_time": result.simulation_time,
                 "state": "completed" if not result.execution.failed_decisions else "completed_with_failures",
             }))
-            return result
+            return replace(
+                result,
+                project_id=active_context.project_id,
+                activation_generation=lifecycle.activation_generation,
+                feedback_not_before=feedback_not_before,
+                feedback_timestamp_domain=feedback_timestamp_domain,
+                control_runtime_generation=runtime_generation,
+                source_revision=cycle_source_revision,
+                cycle_id=uuid4(),
+            )
+
+    def _control_scheduler_snapshot_unlocked(self) -> Mapping[str, Any]:
+        return MappingProxyType({
+            "state": self._control_scheduler_state,
+            "time_step": self._control_scheduler_step,
+            "period_seconds": self._control_scheduler_period,
+            "next_due_in": (
+                max(0.0, self._control_scheduler_next_due - monotonic())
+                if self._control_scheduler_next_due is not None else None
+            ),
+            "error": self._control_scheduler_error,
+            "project_id": (
+                self._control_scheduler_scope[0]
+                if self._control_scheduler_scope is not None else None
+            ),
+            "activation_generation": (
+                self._control_scheduler_scope[1]
+                if self._control_scheduler_scope is not None else None
+            ),
+        })
+
+    @property
+    def control_scheduler_state(self) -> str:
+        """Return scheduler state without waiting for an active cycle."""
+        if self._control_scheduler_state == "running":
+            if self._control_scheduler_cancel.is_set() and self._control_scheduler_cycle_in_flight:
+                return "stopping"
+            if self._control_scheduler_pause_requested.is_set():
+                return "pausing"
+        return self._control_scheduler_state
+
+    @property
+    def control_scheduler_error(self) -> str | None:
+        """Return the latest scheduler error without waiting for an active cycle."""
+        return self._control_scheduler_error
+
+    @property
+    def control_scheduler_snapshot(self) -> Mapping[str, Any]:
+        """Return detached status for the active Application-owned cycle scheduler."""
+        with self._execution_lock:
+            return self._control_scheduler_snapshot_unlocked()
+
+    def start_control_scheduler(
+        self, *, time_step: float, period_seconds: float
+    ) -> Mapping[str, Any]:
+        """Start periodic Control stepping; the caller only supplies policy values."""
+        for name, value in (("time_step", time_step), ("period_seconds", period_seconds)):
+            if (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not isfinite(value) or value <= 0.0
+            ):
+                raise ValueError(f"Control scheduler {name} must be finite and positive.")
+        with self._execution_lock:
+            if self._control_scheduler_state == "running":
+                raise RuntimeError(
+                    "Manual Control stepping is unavailable while the periodic scheduler is running."
+                )
+            with self._control_scheduler_future_lock:
+                if self._control_manual_future is not None:
+                    raise RuntimeError(
+                        "Collect the previous manual Control cycle result before starting the scheduler."
+                    )
+                if self._control_scheduler_future is not None:
+                    raise RuntimeError(
+                        "Collect the previous scheduled Control cycle result before restarting the scheduler."
+                    )
+            current_time = self.control_simulation_time
+            if current_time is None:
+                raise RuntimeError("Control scheduling requires an active project runtime.")
+            if self._control_scheduler_state in {"running", "paused"}:
+                raise RuntimeError(
+                    f"Control scheduler is already {self._control_scheduler_state}."
+                )
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            assert context is not None
+            self._control_scheduler_scope = (
+                context.project_id, lifecycle.activation_generation,
+                id(self.control_service.configuration),
+            )
+            self._control_scheduler_step = float(time_step)
+            self._control_scheduler_period = float(period_seconds)
+            self._control_scheduler_next_due = monotonic()
+            self._control_scheduler_remaining = 0.0
+            self._control_scheduler_error = None
+            self._control_scheduler_cancel.clear()
+            self._control_scheduler_pause_requested.clear()
+            with self._control_scheduler_future_lock:
+                self._control_scheduler_future = None
+            self._control_scheduler_state = "running"
+            return self._control_scheduler_snapshot_unlocked()
+
+    def pause_control_scheduler(self) -> Mapping[str, Any]:
+        if self._control_scheduler_state != "running":
+            raise RuntimeError("Only a running Control scheduler can be paused.")
+        self._control_scheduler_pause_requested.set()
+        with self._control_scheduler_future_lock:
+            future = self._control_scheduler_future
+            pending_worker = future is not None and not future.done()
+            if self._control_scheduler_cycle_in_flight or pending_worker:
+                snapshot = dict(self._control_scheduler_snapshot_unlocked())
+                snapshot["state"] = "pausing"
+                return MappingProxyType(snapshot)
+            due = self._control_scheduler_next_due
+            self._control_scheduler_remaining = (
+                max(0.0, due - monotonic()) if due is not None else self._control_scheduler_period
+            )
+            self._control_scheduler_next_due = None
+            self._control_scheduler_state = "paused"
+            self._control_scheduler_pause_requested.clear()
+            return self._control_scheduler_snapshot_unlocked()
+
+    def resume_control_scheduler(self) -> Mapping[str, Any]:
+        with self._execution_lock:
+            if self._control_scheduler_state != "paused":
+                raise RuntimeError("Only a paused Control scheduler can be resumed.")
+            with self._control_scheduler_future_lock:
+                if self._control_manual_future is not None:
+                    raise RuntimeError(
+                        "Collect the manual Control cycle result before resuming the scheduler."
+                    )
+                if self._control_scheduler_future is not None:
+                    raise RuntimeError(
+                        "Collect the paused scheduler cycle result before resuming."
+                    )
+            self._assert_control_scheduler_scope_unlocked()
+            self._control_scheduler_pause_requested.clear()
+            self._control_scheduler_next_due = monotonic() + self._control_scheduler_remaining
+            self._control_scheduler_remaining = 0.0
+            self._control_scheduler_state = "running"
+            return self._control_scheduler_snapshot_unlocked()
+
+    def _assert_control_scheduler_scope_unlocked(self) -> None:
+        lifecycle = self.project_lifecycle
+        context = lifecycle.context
+        current = (
+            context.project_id, lifecycle.activation_generation,
+            id(self.control_service.configuration),
+        ) if context is not None and lifecycle.has_project and lifecycle.state == "ACTIVE" else None
+        if current is None or current != self._control_scheduler_scope:
+            self._control_scheduler_cancel.set()
+            self._control_manual_cancel.set()
+            self._control_scheduler_state = "stopped"
+            self._control_scheduler_next_due = None
+            self._control_scheduler_remaining = 0.0
+            self._control_scheduler_error = (
+                "Control scheduler stopped because the active project/runtime changed."
+            )
+            raise RuntimeError(self._control_scheduler_error)
+
+    def stop_control_scheduler(self) -> Mapping[str, Any]:
+        """Request a non-blocking stop for scheduled or manual Control execution."""
+        self._control_scheduler_cancel.set()
+        self._control_scheduler_pause_requested.clear()
+        self._control_manual_cancel.set()
+        # If no scheduler cycle currently owns execution, stopping can be
+        # finalized immediately. Otherwise the worker finalizes state after
+        # its cooperative cancellation checkpoint or atomic dispatch boundary.
+        if (
+            self._control_scheduler_state != "running"
+            or not self._control_scheduler_cycle_in_flight
+        ):
+            self._control_scheduler_state = "stopped"
+            self._control_scheduler_next_due = None
+            self._control_scheduler_remaining = 0.0
+            self._control_scheduler_error = None
+        snapshot = dict(self._control_scheduler_snapshot_unlocked())
+        snapshot["state"] = self.control_scheduler_state
+        return MappingProxyType(snapshot)
+
+    def poll_control_scheduler_async(self) -> Future[ControlCycleResult | None] | None:
+        """Submit one due scheduler cycle to the Application-owned worker.
+
+        A completed Future is returned once to the UI poller for result
+        collection. The worker publishes only canonical Application events;
+        UIUpdateBoundary is responsible for queued projection delivery.
+        """
+        # This poll path must never acquire the execution lock: the worker
+        # owns that lock for the atomic evaluate/dispatch sequence. The small
+        # Future lock protects submission/collection without blocking the UI.
+        with self._control_scheduler_future_lock:
+            if self._control_scheduler_state != "running":
+                return None
+            future = self._control_scheduler_future
+            if future is not None:
+                if not future.done():
+                    return None
+                self._control_scheduler_future = None
+                return future
+            if self._control_scheduler_cancel.is_set() or self._control_scheduler_pause_requested.is_set():
+                return None
+            due = self._control_scheduler_next_due
+            if due is None or monotonic() < due:
+                return None
+            self._control_scheduler_future = self._control_scheduler_executor.submit(
+                self.poll_control_scheduler
+            )
+            return None
+
+    def collect_manual_control_cycle_future(self) -> Future[ControlCycleResult] | None:
+        """Take a completed manual cycle Future once its UI outcome can be presented."""
+        with self._control_scheduler_future_lock:
+            future = self._control_manual_future
+            if future is None or not future.done():
+                return None
+            self._control_manual_future = None
+            return future
+
+    @property
+    def control_manual_cycle_future_pending(self) -> bool:
+        """Return whether a manual Control cycle Future is still running."""
+        with self._control_scheduler_future_lock:
+            future = self._control_manual_future
+            return future is not None and not future.done()
+
+    @property
+    def control_scheduler_future_pending(self) -> bool:
+        """Return whether a scheduler Future is still running without taking the execution lock."""
+        with self._control_scheduler_future_lock:
+            future = self._control_scheduler_future
+            return future is not None and not future.done()
+
+    def collect_control_scheduler_future(self) -> Future[ControlCycleResult | None] | None:
+        """Take a completed scheduler Future without waiting for cycle execution."""
+        with self._control_scheduler_future_lock:
+            future = self._control_scheduler_future
+            if future is None or not future.done():
+                return None
+            self._control_scheduler_future = None
+            if (
+                self._control_scheduler_state == "running"
+                and self._control_scheduler_pause_requested.is_set()
+            ):
+                self._control_scheduler_state = "paused"
+                self._control_scheduler_next_due = None
+                self._control_scheduler_remaining = self._control_scheduler_period
+                self._control_scheduler_pause_requested.clear()
+            return future
+
+    def poll_control_scheduler(self) -> ControlCycleResult | None:
+        """Execute at most one due cycle; the Application owns cadence and overlap fencing.
+
+        UI timers may call this as a lightweight wake-up. Deadlines, simulation
+        stepping, project scope and the single-cycle gate remain here.
+        """
+        with self._execution_lock:
+            if self._control_scheduler_state != "running":
+                return None
+            self._assert_control_scheduler_scope_unlocked()
+            due = self._control_scheduler_next_due
+            if due is None or monotonic() < due:
+                return None
+            if self._control_scheduler_cycle_in_flight:
+                return None
+            if self._control_scheduler_pause_requested.is_set():
+                self._control_scheduler_state = "paused"
+                self._control_scheduler_next_due = None
+                self._control_scheduler_remaining = self._control_scheduler_period
+                self._control_scheduler_pause_requested.clear()
+                return None
+            self._control_scheduler_cycle_in_flight = True
+            try:
+                result = self.execute_control_cycle(
+                    simulation_time=self._control_simulation_time + self._control_scheduler_step,
+                    cancellation_event=self._control_scheduler_cancel,
+                )
+            except ControlCycleCancelled as exc:
+                self._control_scheduler_state = "stopped"
+                self._control_scheduler_next_due = None
+                self._control_scheduler_error = str(exc)
+                return None
+            except Exception as exc:
+                self._control_scheduler_state = "failed"
+                self._control_scheduler_next_due = None
+                self._control_scheduler_error = (
+                    f"{type(exc).__name__}: {str(exc).strip() or 'Control cycle failed.'}"
+                )
+                raise
+            else:
+                if self._control_scheduler_cancel.is_set():
+                    # A Stop racing after the evaluation commit boundary lets
+                    # this cycle's command dispatch complete atomically.
+                    self._control_scheduler_state = "stopped"
+                    self._control_scheduler_next_due = None
+                    self._control_scheduler_remaining = 0.0
+                    return result
+                if self._control_scheduler_pause_requested.is_set():
+                    # Pause takes effect after the current cycle commits and
+                    # dispatches; Resume waits one full configured period.
+                    self._control_scheduler_state = "paused"
+                    self._control_scheduler_next_due = None
+                    self._control_scheduler_remaining = self._control_scheduler_period
+                    self._control_scheduler_pause_requested.clear()
+                    return result
+                # Skip missed wall-clock periods instead of replaying a burst of
+                # stale cycles after a slow evaluation or a blocked UI thread.
+                self._control_scheduler_next_due = monotonic() + self._control_scheduler_period
+                return result
+            finally:
+                self._control_scheduler_cycle_in_flight = False
+
+    def advance_control_cycle_async(
+        self,
+        *,
+        time_step: float,
+        external_inputs: Mapping[str, Mapping[str, Any]] | None = None,
+        timestamp_domain: str | None = None,
+        interlock_inputs: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> Future[ControlCycleResult]:
+        """Execute one manual Control step on the Application-owned worker."""
+        if (
+            isinstance(time_step, bool)
+            or not isinstance(time_step, (int, float))
+            or not isfinite(time_step)
+            or time_step <= 0.0
+        ):
+            raise ValueError("Control time_step must be a finite positive number.")
+        with self._execution_lock:
+            if self._control_scheduler_state == "running":
+                raise RuntimeError("Manual Control stepping is unavailable while the periodic scheduler is running.")
+            with self._control_scheduler_future_lock:
+                current = self._control_manual_future
+                if current is not None:
+                    raise RuntimeError(
+                        "Collect the previous manual Control cycle result before submitting another cycle."
+                    )
+                if self._control_scheduler_future is not None:
+                    raise RuntimeError(
+                        "Collect the scheduled Control cycle result before manual stepping while paused."
+                    )
+                self._control_manual_cancel.clear()
+                future = self._control_scheduler_executor.submit(
+                    self.advance_control_cycle,
+                    time_step=float(time_step),
+                    external_inputs=external_inputs,
+                    timestamp_domain=timestamp_domain,
+                    interlock_inputs=interlock_inputs,
+                    cancellation_event=self._control_manual_cancel,
+                )
+                self._control_manual_future = future
+                return future
+
+    def advance_control_cycle(
+        self,
+        *,
+        time_step: float,
+        external_inputs: Mapping[str, Mapping[str, Any]] | None = None,
+        timestamp_domain: str | None = None,
+        interlock_inputs: Mapping[str, Mapping[str, Any]] | None = None,
+        cancellation_event: Event | None = None,
+    ) -> ControlCycleResult:
+        """Advance the active Control simulation clock and execute exactly one cycle.
+
+        The Application serializes clock advancement with project transitions,
+        runtime reset, evaluation and command dispatch. A failed cycle does not
+        advance the Application clock; an evaluated cycle advances it even when
+        individual action dispatches report failures.
+        """
+        if (
+            isinstance(time_step, bool)
+            or not isinstance(time_step, (int, float))
+            or not isfinite(time_step)
+            or time_step <= 0.0
+        ):
+            raise ValueError("Control time_step must be a finite positive number.")
+        with self._execution_lock:
+            current_time = self.control_simulation_time
+            if current_time is None:
+                raise RuntimeError("Control clock advancement requires an active project runtime.")
+            next_time = current_time + float(time_step)
+            if not isfinite(next_time):
+                raise ValueError("Advanced Control simulation time must remain finite.")
+            return self.execute_control_cycle(
+                simulation_time=next_time,
+                external_inputs=external_inputs,
+                timestamp_domain=timestamp_domain,
+                interlock_inputs=interlock_inputs,
+                cancellation_event=cancellation_event,
+            )
 
     def prepare_creation_command(self, intent: CreationCommitIntent) -> Command:
         """Translate intent using the trusted Application creation contract."""
@@ -5755,9 +7899,34 @@ class Application:
             if not self._commit_in_flight or command is None:
                 raise RuntimeError("No asynchronous DraftNetwork commit awaits completion.")
         try:
-            # The worker has completed before this UI-thread callback; the lock
-            # preserves the normal Application command/event serialization order.
+            # The worker may finish, then a project/document transition may
+            # complete before this UI-thread callback is delivered. Never
+            # publish the captured command's semantic events into that newer
+            # activation (even when the same project ID has been reopened).
             with self._execution_lock:
+                lifecycle = self.project_lifecycle
+                context = lifecycle.context
+                payload = getattr(command, "payload", {})
+                command_project_id = payload.get("project_id") if hasattr(payload, "get") else None
+                command_generation = payload.get("activation_generation") if hasattr(payload, "get") else None
+                command_document_id = payload.get("document_id") if hasattr(payload, "get") else None
+                active_document_id = getattr(self.presentation, "document_id", None)
+                if (
+                    lifecycle.state != "ACTIVE"
+                    or not lifecycle.has_project
+                    or context is None
+                    or command_project_id != context.project_id
+                    or isinstance(command_generation, bool)
+                    or not isinstance(command_generation, int)
+                    or command_generation != lifecycle.activation_generation
+                    or not isinstance(command_document_id, str)
+                    or not command_document_id.strip()
+                    or command_document_id != active_document_id
+                ):
+                    raise RuntimeError(
+                        "DraftNetwork commit completed for a stale project activation or SLD document; "
+                        "its semantic events were not published into the active workspace."
+                    )
                 if result.success:
                     if self._validation_service is not None:
                         self._validation_service.invalidate()
@@ -5867,14 +8036,16 @@ class Application:
     def supports(self, command_type: str) -> bool: return isinstance(command_type, str) and self._command_manager.is_registered(command_type)
 
     def supports_control_component(self, component_type: str) -> bool:
-        """Return whether the active Application Control service can create a component type."""
+        """Return whether the canonical component contract is executable and persistable."""
         if not isinstance(component_type, str) or not component_type.strip():
             return False
-        service = self._control_service
+        capability = control_component_capability(component_type)
         return (
-            service is not None
+            self._control_service is not None
             and self.supports(ADD_CONTROL_COMPONENT)
-            and component_type.strip() in service.supported_component_types
+            and capability is not None
+            and capability.execution_supported
+            and capability.persistence_supported
         )
 
     def command_types(self) -> tuple[str, ...]: return self._command_manager.registered_commands
@@ -5908,10 +8079,14 @@ class Application:
             "protection.unbind_measurement",
             "protection.create_measurement_binding",
             "protection.rebind_measurement_binding",
+            "protection.commission_measurement_binding",
             "protection.set_synchronism_check_configuration",
             "protection.create_differential_scheme",
             "protection.update_differential_scheme",
             "protection.delete_differential_scheme",
+            "protection.create_zone",
+            "protection.update_zone",
+            "protection.delete_zone",
             "measurement.create_channel",
             "measurement.update_channel",
             "measurement.delete_channel",
@@ -5921,11 +8096,21 @@ class Application:
             "model.delete_capacitive_voltage_transformer",
             "model.create_potential_transformer",
             "model.delete_potential_transformer",
+            "model.delete_pt",
             "model.create_relay",
             "model.delete_relay",
             "network.commit_draft",
         }
-        if command_type not in in_place_equipment_commands | recompose_commands:
+        if command_type == "sld.delete_selection_batch":
+            batch_child_types = {
+                str(child.command_type)
+                for child in tuple(command.payload.get("commands", ()))
+            }
+            affected_recomposition_types = batch_child_types & recompose_commands
+            if not affected_recomposition_types:
+                return None
+            command_type = sorted(affected_recomposition_types)[0]
+        elif command_type not in in_place_equipment_commands | recompose_commands:
             return None
 
         configuration_service = getattr(self, "protection_configuration_service", None)
@@ -5994,12 +8179,32 @@ class Application:
                 or self._selection_batch_contains_core_mutation(command)
             )
         )
+        command_type = str(command.command_type) if command is not None else ""
+        has_sld_presentation_geometry = (
+            command is not None
+            and isinstance(payload, Mapping)
+            and payload.get("presentation_x") is not None
+            and payload.get("presentation_y") is not None
+        )
+        sld_connection_commands = {
+            "connectivity.create_simple_wire",
+            "connectivity.remove_simple_wire",
+            "connectivity.reconnect_simple_wire",
+            "model.create_line",
+            "model.create_cable",
+            "model.delete_line",
+            "model.delete_cable",
+        }
+        has_sld_connection_projection = (
+            command_type in sld_connection_commands
+            and self._sld_service is not None
+            and self._sld_service.is_bound
+        )
         is_document_command = not is_project_core_commit and (
             isinstance(command_document_id, str) and bool(command_document_id.strip())
-            or (
-                command is not None
-                and str(command.command_type).startswith(("sld.", "draft."))
-            )
+            or command_type.startswith(("sld.", "draft.", "electrical_insertion."))
+            or has_sld_connection_projection
+            or has_sld_presentation_geometry
             or (
                 command is None and isinstance(active_document_id, str) and bool(active_document_id.strip())
             )
@@ -6474,6 +8679,86 @@ class Application:
             raise RuntimeError("Application MeasurementChannel read service is not configured.")
         return service.channels()
 
+    def read_measurement_channel_binding_commissioning(
+        self, channel_id: str, binding_id: str
+    ) -> MeasurementChannelBindingCommissioningReadModel:
+        """Return Core-validated commissioning evidence for one persisted binding."""
+        normalized_channel_id = str(channel_id).strip()
+        normalized_binding_id = str(binding_id).strip()
+        if not normalized_channel_id or not normalized_binding_id:
+            raise ValueError("channel_id and binding_id must be non-empty.")
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("Binding commissioning reads require an active project.")
+            measurement_service = self._measurement_channel_service
+            if measurement_service is None:
+                raise RuntimeError("Application MeasurementChannel service is not configured.")
+            channel = measurement_service.get(normalized_channel_id)
+            if channel is None:
+                raise KeyError(f"MeasurementChannel '{normalized_channel_id}' is not available.")
+            if str(getattr(channel, "id", "")) != normalized_channel_id:
+                raise RuntimeError("MeasurementChannel identity changed during binding commissioning read.")
+            status, diagnostics = self._measurement_channel_commissioning_qualification(
+                channel, binding_id=normalized_binding_id
+            )
+            return MeasurementChannelBindingCommissioningReadModel(
+                channel_id=normalized_channel_id,
+                binding_id=normalized_binding_id,
+                status=status,
+                diagnostics=tuple(diagnostics),
+            )
+
+    def resolve_control_diagnostic_navigation(
+        self,
+        *,
+        control_id: str | None,
+        component_id: str | None = None,
+        interlock_id: str | None = None,
+        input_names: tuple[str, ...] = (),
+        source_identities: tuple[tuple[str, str, str, str], ...] = (),
+    ) -> ControlDiagnosticNavigationResolution:
+        """Resolve diagnostic targets against one current project activation.
+
+        This read-only API intentionally returns values rather than UI objects.
+        It rejects a missing/stale project scope and never searches other projects.
+        """
+        with self._execution_lock:
+            lifecycle = self._project_lifecycle
+            context = lifecycle.context if lifecycle is not None else None
+            generation = getattr(lifecycle, "activation_generation", None)
+            if (
+                context is None
+                or not isinstance(context.project_id, str)
+                or not context.project_id.strip()
+                or lifecycle.state != "ACTIVE"
+                or isinstance(generation, bool)
+                or not isinstance(generation, int)
+                or generation < 1
+            ):
+                raise RuntimeError(
+                    "Control diagnostic navigation requires a valid active project activation."
+                )
+            read_model = self.read_control()
+            if str(getattr(read_model, "project_id", "")).strip() != context.project_id:
+                raise RuntimeError(
+                    "Control diagnostic navigation read model does not belong to the active project."
+                )
+            mapping = self.control_signal_mapping
+            if mapping is None:
+                mapping = ControlSignalMapping()
+            return resolve_control_diagnostic_navigation(
+                read_model=read_model,
+                signal_mapping=mapping,
+                project_id=context.project_id,
+                activation_generation=generation,
+                control_id=control_id,
+                component_id=component_id,
+                interlock_id=interlock_id,
+                input_names=input_names,
+                source_identities=source_identities,
+            )
+
     def read_control(self):
         service = getattr(self, "control_service", None)
         if service is None:
@@ -6619,16 +8904,304 @@ class Application:
                 return connection
         raise KeyError(f"Simple Wire connection '{connection_id}' is not represented by the Application read model.")
 
+    def build_protection_study_configuration(
+        self,
+        *,
+        evaluation_time: float,
+        timestep: float | None = None,
+        fault_scenarios: tuple[Any, ...] = (),
+        coordination_pairs: tuple[Any, ...] = (),
+    ) -> ProtectionStudyConfiguration:
+        """Capture the active project's Protection configuration for a non-operating Study Case."""
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            project = lifecycle.context
+            if project is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("Protection Study configuration requires an active project.")
+            generation = lifecycle.activation_generation
+            source_revision = self.revision
+            configuration_service = getattr(self, "protection_configuration_service", None)
+            project_configuration = (
+                getattr(configuration_service, "configuration", None)
+                if configuration_service is not None else None
+            )
+            if project_configuration is None:
+                raise RuntimeError("The active project has no Protection configuration aggregate.")
+            if project_configuration.project_id != project.project_id:
+                raise RuntimeError("Protection configuration belongs to a different active project.")
+            study_configuration = ProtectionStudyConfiguration.from_project_configuration(
+                project_configuration,
+                evaluation_time=evaluation_time,
+                timestep=timestep,
+                fault_scenarios=fault_scenarios,
+                coordination_pairs=coordination_pairs,
+            )
+            current_lifecycle = self.project_lifecycle
+            if (
+                current_lifecycle.state != "ACTIVE"
+                or current_lifecycle.context is not project
+                or current_lifecycle.activation_generation != generation
+                or getattr(configuration_service, "configuration", None) is not project_configuration
+                or self.revision != source_revision
+            ):
+                raise RuntimeError(
+                    "Project, Protection configuration, or source revision changed while capturing the Study configuration."
+                )
+            return study_configuration
+
+    def read_protection_runtime_restore_status(self) -> dict[str, Any]:
+        """Return a detached, project-scoped view of saved Protection timer restoration."""
+        lifecycle = self.project_lifecycle
+        if lifecycle.state != "ACTIVE" or not lifecycle.has_project:
+            raise RuntimeError("Protection runtime status requires an active project.")
+        context = lifecycle.context
+        if context is None:
+            raise RuntimeError("Active Protection runtime status has no project context.")
+        status = str(getattr(self, "protection_runtime_restore_status", "NO_PENDING_RUNTIME_STATE"))
+        pending = tuple(getattr(self, "_pending_protection_runtime_state", ()) or ())
+        element_ids = []
+        for payload in pending:
+            identity = payload.get("identity") if isinstance(payload, Mapping) else None
+            element_id = identity.get("element_id") if isinstance(identity, Mapping) else None
+            if isinstance(element_id, str) and element_id.strip():
+                element_ids.append(element_id)
+        return {
+            "project_id": str(context.project_id),
+            "activation_generation": int(lifecycle.activation_generation),
+            "status": status,
+            "pending_snapshot_count": len(pending),
+            "element_ids": tuple(dict.fromkeys(element_ids)),
+        }
+
     def read_protection(self) -> ProtectionReadModel:
         self._require_protection_read_service(); return self._protection_read_service.protection()  # type: ignore[union-attr]
+    def read_protection_dependency_registry(self):
+        """Return a coherent Application-owned dependency-integrity snapshot.
+
+        This is configuration/topology dependency readiness only. It does not
+        inspect live sample quality, impose freshness limits, or assert that a
+        Protection trip is operationally dispatchable.
+        """
+        from .protection_dependency import build_protection_dependency_registry
+
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError(
+                    "Protection dependency reads require an active project."
+                )
+            context = lifecycle.context
+            if context is None:
+                raise RuntimeError(
+                    "Protection dependency reads require an active project context."
+                )
+            service = getattr(self, "protection_configuration_service", None)
+            configuration = (
+                getattr(service, "configuration", None)
+                if service is not None else None
+            )
+            runtime = getattr(self, "protection_runtime", None)
+            if configuration is None or runtime is None:
+                raise RuntimeError(
+                    "Active Protection configuration/runtime is unavailable."
+                )
+            generation = int(lifecycle.activation_generation)
+            if (
+                configuration.project_id != str(context.project_id)
+                or runtime.configuration is not configuration
+                or runtime.network is not lifecycle.network
+                or runtime.project_id != str(context.project_id)
+                or runtime.activation_generation != generation
+            ):
+                raise RuntimeError(
+                    "Protection configuration/runtime does not belong to the active project generation."
+                )
+            channels = runtime.channels
+            registry = build_protection_dependency_registry(
+                lifecycle.network,
+                configuration,
+                channels,
+                activation_generation=generation,
+                runtime=runtime,
+                runtime_channels=channels,
+            )
+            current_context = lifecycle.context
+            if (
+                not lifecycle.has_project
+                or lifecycle.state != "ACTIVE"
+                or current_context is None
+                or str(current_context.project_id) != str(context.project_id)
+                or int(lifecycle.activation_generation) != generation
+                or getattr(self, "protection_runtime", None) is not runtime
+            ):
+                raise RuntimeError(
+                    "Protection project activation changed while dependency evidence was being captured."
+                )
+            return registry
+
+    def read_protection_dependency_changes(self, baseline):
+        """Compare a caller-held Protection dependency baseline with the active snapshot."""
+        from .protection_dependency import (
+            ProtectionDependencyRegistry,
+            compare_protection_dependency_registries,
+        )
+
+        if not isinstance(baseline, ProtectionDependencyRegistry):
+            raise TypeError("baseline must be a ProtectionDependencyRegistry snapshot.")
+        current = self.read_protection_dependency_registry()
+        changes = compare_protection_dependency_registries(baseline, current)
+        return current, changes
+
     def read_protection_configuration(self) -> tuple[Any, ...]:
-        """Return the immutable project-scoped domain configuration for compatibility."""
+        """Return the immutable project-scoped function configuration."""
         service = getattr(self, "protection_configuration_service", None)
         configuration = getattr(service, "configuration", None) if service is not None else None
         if configuration is None:
             return ()
         return tuple(configuration.elements)
 
+    def read_protection_zones(self) -> tuple[Any, ...]:
+        """Return immutable Protection zones from the active project's configuration."""
+        lifecycle = self.project_lifecycle
+        if not lifecycle.has_project or lifecycle.state != "ACTIVE":
+            raise RuntimeError("Protection zone reads require an active project.")
+        service = getattr(self, "protection_configuration_service", None)
+        configuration = getattr(service, "configuration", None) if service is not None else None
+        if configuration is None:
+            return ()
+        return tuple(configuration.zones)
+
+
+    def _measurement_channel_commissioning_qualification(
+        self, channel: Any, *, binding_id: str | None = None
+    ) -> tuple[str, tuple[str, ...]]:
+        """Resolve commissioning only within one active Application project activation."""
+        try:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            generation = lifecycle.activation_generation
+            if (
+                lifecycle.state != "ACTIVE"
+                or not lifecycle.has_project
+                or context is None
+                or not isinstance(getattr(context, "project_id", None), str)
+                or not context.project_id.strip()
+                or isinstance(generation, bool)
+                or not isinstance(generation, int)
+                or generation < 1
+            ):
+                return "NOT COMMISSIONED", ("Commissioning qualification requires an active project activation.",)
+            scope = (context.project_id.strip(), generation)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return "NOT COMMISSIONED", ("Active project commissioning scope is unavailable.",)
+
+        def scoped_result(status: str, diagnostics: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
+            try:
+                current = self.project_lifecycle
+                current_context = current.context
+                current_generation = current.activation_generation
+                current_scope = (
+                    current_context.project_id.strip(),
+                    current_generation,
+                ) if (
+                    current.state == "ACTIVE"
+                    and current.has_project
+                    and current_context is not None
+                    and isinstance(getattr(current_context, "project_id", None), str)
+                    and current_context.project_id.strip()
+                    and isinstance(current_generation, int)
+                    and not isinstance(current_generation, bool)
+                    and current_generation > 0
+                ) else None
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                current_scope = None
+            if current_scope != scope:
+                return "INVALID", ("Project activation changed during commissioning qualification; evidence was withheld.",)
+            return status, diagnostics
+
+        reference = getattr(channel, "source_terminal", None)
+        equipment_type = getattr(getattr(reference, "equipment_type", None), "value", None)
+        normalized_type = str(equipment_type or "").strip().casefold()
+        instrument_kind = {
+            "ct": "CT", "current_transformer": "CT", "current_transformers": "CT",
+            "pt": "PT", "potential_transformer": "PT", "potential_transformers": "PT",
+            "cvt": "CVT", "capacitive_voltage_transformer": "CVT",
+            "capacitive_voltage_transformers": "CVT",
+        }.get(normalized_type)
+        if instrument_kind is None:
+            return scoped_result("NOT_REQUIRED", ())
+        service = getattr(self, "protection_configuration_service", None)
+        configuration = getattr(service, "configuration", None) if service is not None else None
+        if configuration is None:
+            return scoped_result("NOT COMMISSIONED", ("Active Protection configuration is unavailable.",))
+        bindings = tuple(
+            item for item in configuration.measurement_bindings
+            if item.channel_id == str(getattr(channel, "id", ""))
+            and (binding_id is None or item.binding_id == binding_id)
+        )
+        if not bindings:
+            if binding_id is not None:
+                return scoped_result("NOT COMMISSIONED", (
+                    f"Persisted Protection binding {binding_id!r} is not present for this MeasurementChannel.",
+                ))
+            return scoped_result("NOT COMMISSIONED", (
+                "No persisted Protection measurement binding carries commissioning evidence for this instrument channel.",
+            ))
+        failures: list[str] = []
+        statuses: list[str] = []
+        expected_unit = "A" if instrument_kind == "CT" else "V"
+        for binding in bindings:
+            prefix = f"binding {binding.binding_id!r}"
+            if binding.instrument_id != getattr(channel, "source_id", None):
+                statuses.append("INVALID")
+                failures.append(f"{prefix}: instrument identity does not match the MeasurementChannel source.")
+                continue
+            if binding.measurement_type.strip().casefold() != ("current" if instrument_kind == "CT" else "voltage"):
+                statuses.append("INVALID")
+                failures.append(f"{prefix}: measurement family does not match {instrument_kind}.")
+                continue
+            if getattr(channel, "unit", None) != expected_unit:
+                statuses.append("INVALID")
+                failures.append(f"{prefix}: channel unit must be canonical {expected_unit}.")
+                continue
+            try:
+                record = binding.commissioning_record
+            except (TypeError, ValueError, KeyError) as exc:
+                statuses.append("INVALID")
+                failures.append(f"{prefix}: commissioning evidence cannot be decoded: {exc}.")
+                continue
+            if record is None:
+                statuses.append("NOT COMMISSIONED")
+                failures.append(f"{prefix}: commissioning evidence is missing.")
+                continue
+            if record.schema_version == 1:
+                statuses.append("LEGACY-UNQUALIFIED")
+                failures.append(f"{prefix}: schema-v1 commissioning evidence is legacy-unqualified.")
+                continue
+            if (
+                record.instrument_type != instrument_kind
+                or record.instrument_id != binding.instrument_id
+                or record.channel_id != binding.channel_id
+                or record.binding_id != binding.binding_id
+                or record.primary_unit != expected_unit
+                or record.secondary_unit != expected_unit
+            ):
+                statuses.append("INVALID")
+                failures.append(f"{prefix}: commissioning identity or canonical unit basis is inconsistent.")
+                continue
+            diagnostics = record.validate_binding(binding, channel)
+            if diagnostics:
+                statuses.append("INVALID")
+                failures.extend(f"{prefix}: {item}" for item in diagnostics)
+            else:
+                statuses.append("QUALIFIED")
+        if statuses and all(item == "QUALIFIED" for item in statuses):
+            return scoped_result("QUALIFIED", ())
+        if "INVALID" in statuses:
+            return scoped_result("INVALID", tuple(failures))
+        if "LEGACY-UNQUALIFIED" in statuses:
+            return scoped_result("LEGACY-UNQUALIFIED", tuple(failures))
+        return scoped_result("NOT COMMISSIONED", tuple(failures))
 
     def read_protection_measurement_bindings(
         self, *, protection_element_id: str | None = None, relay_id: str | None = None
@@ -6672,6 +9245,23 @@ class Application:
                 instrument_primary_component_fingerprint=binding.instrument_primary_component_fingerprint,
             ))
         return tuple(result)
+
+    def evaluate_differential_protection(self, *, scheme_id: str, samples: Mapping[str, Any]):
+        """Return an Application-validated, non-actuating ANSI 87 report."""
+        lifecycle = self.project_lifecycle
+        if not lifecycle.has_project or lifecycle.state != "ACTIVE":
+            raise RuntimeError("Differential protection evaluation requires an active project.")
+        service = getattr(self, "protection_configuration_service", None)
+        if service is None or service.configuration is None:
+            raise RuntimeError("Protection configuration service is unavailable.")
+        report = service.evaluate_differential_scheme(scheme_id=scheme_id, samples=samples)
+        if (
+            lifecycle.state != "ACTIVE"
+            or getattr(self, "protection_configuration_service", None) is not service
+            or service.configuration is None
+        ):
+            raise RuntimeError("Project protection context changed during differential evaluation.")
+        return report
 
     def read_protection_function_configurations(
         self, *, relay_id: str | None = None
@@ -6948,17 +9538,51 @@ class Application:
     def _selection_batch_contains_core_mutation(command: Command | None) -> bool:
         if command is None or command.command_type != "sld.delete_selection_batch":
             return False
-        core_delete_types = {
-            "model.delete_bus", "model.delete_transformer",
-            "model.delete_breaker", "connectivity.remove_simple_wire",
-        }
         return any(
-            getattr(child, "command_type", None) in core_delete_types
+            str(getattr(child, "command_type", "")).startswith("model.delete_")
+            or getattr(child, "command_type", None) == "connectivity.remove_simple_wire"
             for child in tuple(command.payload.get("commands", ()))
         )
 
+    @staticmethod
+    def _selection_batch_contains_topology_mutation(command: Command | None) -> bool:
+        if command is None or command.command_type != "sld.delete_selection_batch":
+            return False
+        return any(
+            RevisionService.is_topology_command(child)
+            for child in tuple(command.payload.get("commands", ()))
+            if isinstance(child, Command)
+        )
+
     def _publish_semantic_events(self, command: Command, result: ApplicationResult, *, operation: str) -> None:
-        metadata = {**dict(result.metadata), "command_id": str(command.command_id), "message": result.message, "operation": operation, **self._project_scope_metadata()}
+        project_scope = self._project_scope_metadata()
+        project_id = project_scope.get("project_id")
+        activation_generation = project_scope.get("activation_generation")
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise RuntimeError("Application semantic event cannot be published without an active project identity.")
+        if (
+            isinstance(activation_generation, bool)
+            or not isinstance(activation_generation, int)
+            or activation_generation < 1
+        ):
+            raise RuntimeError("Application semantic event cannot be published without a positive activation generation.")
+        result_project_id = result.metadata.get("project_id")
+        result_generation = result.metadata.get("activation_generation")
+        if result_project_id is not None and result_project_id != project_id:
+            raise RuntimeError("Application result provenance belongs to a different project than the active semantic-event scope.")
+        if result_generation is not None and (
+            isinstance(result_generation, bool)
+            or not isinstance(result_generation, int)
+            or result_generation != activation_generation
+        ):
+            raise RuntimeError("Application result provenance belongs to a different activation generation than the active semantic-event scope.")
+        metadata = {
+            **dict(result.metadata),
+            "command_id": str(command.command_id),
+            "message": result.message,
+            "operation": operation,
+            **project_scope,
+        }
         command_document_id = command.payload.get("document_id") if isinstance(command.payload, Mapping) else None
         if isinstance(command_document_id, str) and command_document_id.strip():
             metadata["document_id"] = command_document_id.strip()
@@ -6997,6 +9621,35 @@ class Application:
                 metadata=metadata,
             ))
             return
+        if command.command_type in {
+            "measurement.configure_ct_transient_model",
+            "measurement.remove_ct_transient_model",
+        }:
+            ct_id = str(
+                result.metadata.get("ct_id")
+                or command.payload.get("ct_id")
+                or ""
+            ).strip()
+            project_id = metadata.get("project_id")
+            activation_generation = metadata.get("activation_generation")
+            if not ct_id:
+                raise RuntimeError("CT transient model event lacks a stable CT identity.")
+            if not isinstance(project_id, str) or not project_id.strip():
+                raise RuntimeError("CT transient model event lacks the active project identity.")
+            if (
+                isinstance(activation_generation, bool)
+                or not isinstance(activation_generation, int)
+                or activation_generation < 1
+            ):
+                raise RuntimeError("CT transient model event lacks the active generation.")
+            self._event_bus.publish(CTTransientModelChanged(
+                operation=operation,
+                ct_id=ct_id,
+                correlation_id=command.correlation_id,
+                causation_id=command.causation_id,
+                metadata=metadata,
+            ))
+            return
         if command.command_type == SET_INSTRUMENTATION_WIRING_INVENTORY:
             expected_inventory = command.payload.get("expected_inventory")
             replacement_inventory = command.payload.get("replacement_inventory")
@@ -7006,6 +9659,8 @@ class Application:
                 "cables", "cores", "panel_wires", "signals",
                 "signal_bindings", "connection_hops", "tag_policy",
                 "terminal_blocks", "terminal_points", "terminal_accessories",
+                "endpoint_bindings", "ct_secondary_circuits",
+                "voltage_transformer_secondary_circuits",
             )
             changed_collections = tuple(
                 name for name in collection_names
@@ -7014,8 +9669,8 @@ class Application:
             )
             if not changed_collections:
                 raise RuntimeError("Instrumentation wiring command changed no canonical inventory collection.")
-            project_id = result.metadata.get("project_id")
-            activation_generation = result.metadata.get("activation_generation")
+            project_id = metadata.get("project_id")
+            activation_generation = metadata.get("activation_generation")
             if not isinstance(project_id, str) or not project_id.strip():
                 raise RuntimeError("Instrumentation wiring semantic event lacks the active project identity.")
             if (
@@ -7042,6 +9697,7 @@ class Application:
             "protection.unbind_measurement",
             "protection.create_measurement_binding",
             "protection.rebind_measurement_binding",
+            "protection.commission_measurement_binding",
         }:
             self._event_bus.publish(ProtectionChanged(
                 operation=operation,
@@ -7059,6 +9715,81 @@ class Application:
             self._event_bus.publish(DraftChanged(
                 operation=operation,
                 metadata=metadata,
+                correlation_id=command.correlation_id,
+                causation_id=command.causation_id,
+            ))
+            return
+        if command.command_type == "connectivity.reconnect_simple_wire":
+            event_metadata = {
+                **metadata,
+                "connection_id": str(result.metadata.get("connection_id") or ""),
+                "reconnected_end": str(result.metadata.get("reconnected_end") or ""),
+                "identity_preserved": result.metadata.get("identity_preserved") is True,
+                "presentation_operation": "simple_wire_endpoint_reconnection",
+                "atomic": True,
+            }
+            if not event_metadata["connection_id"] or not event_metadata["identity_preserved"]:
+                raise RuntimeError("Simple Wire reconnection event lacks canonical connection identity.")
+            self._event_bus.publish(TopologyChanged(
+                operation=operation,
+                metadata=event_metadata,
+                correlation_id=command.correlation_id,
+                causation_id=command.causation_id,
+            ))
+            self._event_bus.publish(NetworkChanged(
+                operation=operation,
+                metadata=event_metadata,
+                correlation_id=command.correlation_id,
+                causation_id=command.causation_id,
+            ))
+            self._event_bus.publish(SLDPresentationChanged(
+                operation=operation,
+                metadata=event_metadata,
+                correlation_id=command.correlation_id,
+                causation_id=command.command_id,
+            ))
+            return
+        if command.command_type == "connectivity.replace_committed_simple_wire":
+            branch_id = str(result.metadata.get("branch_id") or command.payload.get("branch_id") or "").strip()
+            branch_kind = str(result.metadata.get("branch_kind") or command.payload.get("branch_kind") or "").lower()
+            if not branch_id or branch_kind not in {"line", "cable"}:
+                raise RuntimeError("Committed branch replacement semantic event lacks canonical branch identity/type.")
+            event_metadata = {
+                **metadata,
+                "element_id": branch_id,
+                "element_type": branch_kind,
+                "replaced_connection_id": str(
+                    result.metadata.get("replaced_connection_id")
+                    or command.payload.get("connection_id")
+                    or ""
+                ),
+                "presentation_operation": "committed_branch_replacement",
+                "atomic": True,
+            }
+            effective_action = "remove" if operation == "undo" else "create"
+            event_type = ElementRemoved if effective_action == "remove" else ElementCreated
+            self._event_bus.publish(event_type(
+                element_id=branch_id,
+                element_type=branch_kind,
+                correlation_id=command.correlation_id,
+                causation_id=command.causation_id,
+                metadata=event_metadata,
+            ))
+            self._event_bus.publish(TopologyChanged(
+                operation=operation,
+                metadata=event_metadata,
+                correlation_id=command.correlation_id,
+                causation_id=command.causation_id,
+            ))
+            self._event_bus.publish(NetworkChanged(
+                operation=operation,
+                metadata=event_metadata,
+                correlation_id=command.correlation_id,
+                causation_id=command.causation_id,
+            ))
+            self._event_bus.publish(SLDPresentationChanged(
+                operation=operation,
+                metadata=event_metadata,
                 correlation_id=command.correlation_id,
                 causation_id=command.causation_id,
             ))
@@ -7238,22 +9969,27 @@ class Application:
             children = tuple(command.payload.get("commands", ()))
             deleted_equipment = tuple(
                 {
-                    "element_id": str(child.payload.get({
-                        "model.delete_bus": "bus_id",
-                        "model.delete_transformer": "transformer_id",
-                        "model.delete_breaker": "breaker_id",
-                    }[child.command_type], "")),
+                    "element_id": str(child.payload.get(identity_fields[0], "")),
                     "element_type": child.command_type.removeprefix("model.delete_"),
                 }
                 for child in children
-                if child.command_type in {
-                    "model.delete_bus", "model.delete_transformer", "model.delete_breaker"
-                }
+                if str(child.command_type).startswith("model.delete_")
+                for identity_fields in (tuple(
+                    key for key in child.payload
+                    if isinstance(key, str) and key.endswith("_id")
+                    and key not in {"command_id", "correlation_id", "causation_id", "project_id"}
+                ),)
+                if len(identity_fields) == 1
             )
             removed_wire_ids = tuple(
                 str(child.payload.get("connection_id", ""))
                 for child in children
                 if child.command_type == "connectivity.remove_simple_wire"
+            )
+            deleted_branch_ids = tuple(
+                str(child.payload.get("line_id" if child.command_type == "model.delete_line" else "cable_id", ""))
+                for child in children
+                if child.command_type in {"model.delete_line", "model.delete_cable"}
             )
             payload = {
                 **metadata,
@@ -7262,11 +9998,13 @@ class Application:
                 "child_command_ids": tuple(str(child.command_id) for child in children),
                 "deleted_equipment": deleted_equipment,
                 "removed_simple_wire_ids": removed_wire_ids,
+                "deleted_branch_ids": deleted_branch_ids,
                 "presentation_operation": "selection_delete_batch",
                 "atomic": True,
             }
-            if self._selection_batch_contains_core_mutation(command):
+            if self._selection_batch_contains_topology_mutation(command):
                 self._event_bus.publish(TopologyChanged(operation=operation, metadata=payload, correlation_id=command.correlation_id, causation_id=command.causation_id))
+            if self._selection_batch_contains_core_mutation(command):
                 self._event_bus.publish(NetworkChanged(operation=operation, metadata=payload, correlation_id=command.correlation_id, causation_id=command.causation_id))
             self._event_bus.publish(SLDPresentationChanged(
                 operation=operation,
@@ -7291,11 +10029,25 @@ class Application:
     def _publish_control_event(self, command: Command, result: ApplicationResult, metadata: dict[str, object], *, operation: str) -> None:
         command_type=command.command_type; payload=dict(result.metadata); payload.update(metadata); cid,caid=command.correlation_id,command.causation_id
         effective=command_type if operation!="undo" else {ADD_CONTROL_COMPONENT:REMOVE_CONTROL_COMPONENT,REMOVE_CONTROL_COMPONENT:ADD_CONTROL_COMPONENT,CONNECT_CONTROL_SIGNALS:DISCONNECT_CONTROL_SIGNALS,DISCONNECT_CONTROL_SIGNALS:CONNECT_CONTROL_SIGNALS,ADD_LADDER_RUNG:REMOVE_LADDER_RUNG,REMOVE_LADDER_RUNG:ADD_LADDER_RUNG,ADD_LOGIC_DEPENDENCY:REMOVE_LOGIC_DEPENDENCY,REMOVE_LOGIC_DEPENDENCY:ADD_LOGIC_DEPENDENCY,ADD_CONTROL_ACTION_BINDING:REMOVE_CONTROL_ACTION_BINDING,REMOVE_CONTROL_ACTION_BINDING:ADD_CONTROL_ACTION_BINDING,ADD_CONTROL_INTERLOCK:REMOVE_CONTROL_INTERLOCK,REMOVE_CONTROL_INTERLOCK:ADD_CONTROL_INTERLOCK,ADD_DYNAMIC_CONTROL_ASSOCIATION:REMOVE_DYNAMIC_CONTROL_ASSOCIATION,REMOVE_DYNAMIC_CONTROL_ASSOCIATION:ADD_DYNAMIC_CONTROL_ASSOCIATION}.get(command_type,command_type)
+        # Any persistent Control graph/configuration mutation invalidates
+        # queued as well as active work, including undo/redo and action bindings.
+        self._control_scheduler_cancel.set()
+        self._control_manual_cancel.set()
+        self._control_scheduler_pause_requested.clear()
+        self._control_runtime_generation += 1
+        self._control_scheduler_state = "stopped"
+        self._control_scheduler_next_due = None
+        self._control_scheduler_remaining = 0.0
+        self._control_scheduler_scope = None
+        self._control_scheduler_error = (
+            "Control scheduler stopped because the Control program changed."
+        )
         if effective==ADD_CONTROL_COMPONENT: self._event_bus.publish(ControlComponentCreated(component_id=str(payload["component_id"]),component_type=str(payload.get("component_type","")),metadata=payload,correlation_id=cid,causation_id=caid))
         elif effective==REMOVE_CONTROL_COMPONENT: self._event_bus.publish(ControlComponentRemoved(component_id=str(payload["component_id"]),metadata=payload,correlation_id=cid,causation_id=caid))
         elif effective==CONNECT_CONTROL_SIGNALS: self._event_bus.publish(ControlConnectionCreated(source_id=str(command.payload["source_component"]),target_id=str(command.payload["target_component"]),metadata=payload,correlation_id=cid,causation_id=caid))
         elif effective==DISCONNECT_CONTROL_SIGNALS: self._event_bus.publish(ControlConnectionRemoved(source_id=str(command.payload["source_component"]),target_id=str(command.payload["target_component"]),metadata=payload,correlation_id=cid,causation_id=caid))
-        elif command_type.startswith("control."): self._event_bus.publish(ControlProgramChanged(metadata={**payload,"command_type":command_type,"effective_event":effective},correlation_id=cid,causation_id=caid))
+        elif command_type.startswith("control."):
+            self._event_bus.publish(ControlProgramChanged(metadata={**payload,"command_type":command_type,"effective_event":effective},correlation_id=cid,causation_id=caid))
 
     def _publish_history_events(self, command: Command | None, result: ApplicationResult, *, operation: str) -> None:
         if command is not None: self._publish_semantic_events(command, result, operation=operation)
@@ -7327,6 +10079,7 @@ class Application:
                 correlation_id=command.correlation_id,
                 causation_id=command.causation_id,
                 changes=metadata,
+                metadata=metadata,
             ))
 
     def _publish_network_changed(self, command: Command, metadata: dict[str, object]) -> None:
@@ -7391,3 +10144,235 @@ class Application:
         if self._read_service is None: raise RuntimeError("Application read service is not configured.")
     def _require_protection_read_service(self) -> None:
         if self._protection_read_service is None: raise RuntimeError("Application protection read service is not configured.")
+
+    def evaluate_protection_study_snapshot(
+        self,
+        evaluation_time: float,
+        *,
+        evaluation_time_domain: str,
+        evaluation_metadata: Mapping[str, Any] | None = None,
+        evaluation_timestep: float | None = None,
+        event_id: str | None = None,
+        event_type: str | None = None,
+        supervision: Mapping[str, Any] | None = None,
+        network_state: TopologySnapshot | None = None,
+    ) -> ProtectionExecutionResult:
+        """Evaluate a measurement snapshot on a separate non-operating runtime.
+
+        The temporary runtime shares the active project's read-only Network,
+        Protection configuration and exact MeasurementChannel objects, but owns
+        a separate ProtectionSystem decision cache. It never replaces the live
+        Application runtime and never dispatches trip actions.
+        """
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE" or lifecycle.context is None:
+                raise RuntimeError("Protection Study evaluation requires an active project.")
+            trusted_clock_domain = self.measurement_channel_service.clock_domain
+            if not isinstance(trusted_clock_domain, str) or not trusted_clock_domain.strip():
+                raise RuntimeError("Protection Study requires a configured trusted MeasurementChannel clock domain.")
+            if not isinstance(evaluation_time_domain, str) or not evaluation_time_domain.strip() or evaluation_time_domain != evaluation_time_domain.strip():
+                raise ValueError("evaluation_time_domain must be a canonical non-empty string.")
+            if evaluation_time_domain != trusted_clock_domain:
+                raise ValueError("Protection Study evaluation_time_domain does not match the trusted MeasurementChannel clock domain.")
+            configuration_service = getattr(self, "protection_configuration_service", None)
+            configuration = getattr(configuration_service, "configuration", None)
+            active_runtime = getattr(self, "protection_runtime", None)
+            if configuration is None or active_runtime is None:
+                raise RuntimeError("Protection Study requires the active Protection configuration and composed runtime.")
+            study_runtime = ProtectionRuntime(lifecycle.network, configuration, activation_generation=int(lifecycle.activation_generation))
+            study_runtime.compose(self.measurement_channel_service.channels)
+            return self._evaluate_protection_cycle_unlocked(
+                evaluation_time,
+                evaluation_time_domain=evaluation_time_domain,
+                evaluation_metadata=evaluation_metadata,
+                evaluation_timestep=evaluation_timestep,
+                event_id=event_id,
+                event_type=event_type,
+                supervision=supervision,
+                network_state=network_state,
+                audit_cycle_id=None,
+                audit_error_sink=None,
+                dispatch_enabled=False,
+                runtime_override=study_runtime,
+            )
+
+    def read_transient_study_result(
+        self, study_id: UUID, *, max_display_samples: int = 2000,
+    ) -> Any:
+        """Return the Application-owned live transient presentation read model."""
+        context = self.project_lifecycle.context
+        if context is None or not self.project_lifecycle.has_project or self.project_lifecycle.state != "ACTIVE":
+            return None
+        if not isinstance(study_id, UUID):
+            raise TypeError("Transient Study Case identity must be a UUID.")
+        return self._study_read_service.transient_result(
+            study_id,
+            project_id=context.project_id,
+            activation_generation=self.project_lifecycle.activation_generation,
+            current_revision=self.revision,
+            max_display_samples=max_display_samples,
+        )
+
+    def read_archived_transient_study_result(
+        self, record_id: UUID, *, activation_generation: int | None = None,
+        max_display_samples: int = 2000,
+    ) -> Any:
+        """Return an Application-owned historical transient presentation with archive provenance."""
+        context = self.project_lifecycle.context
+        if context is None or not self.project_lifecycle.has_project or self.project_lifecycle.state != "ACTIVE":
+            raise RuntimeError("An active project is required to read archived transient Study Results.")
+        if not isinstance(record_id, UUID):
+            raise TypeError("Archived transient Study Result identity must be a UUID.")
+        return self._study_read_service.archived_transient_result(
+            record_id,
+            project_id=context.project_id,
+            activation_generation=activation_generation,
+            max_display_samples=max_display_samples,
+        )
+
+    def compare_study_execution_results(
+        self, left_source: str, left_id: UUID,
+        right_source: str, right_id: UUID,
+    ) -> Any:
+        """Compare two live/archive executions through the canonical StudyReadService."""
+        context = self.project_lifecycle.context
+        if context is None or not self.project_lifecycle.has_project or self.project_lifecycle.state != "ACTIVE":
+            raise RuntimeError("An active project is required to compare Study Results.")
+        def resolve(source: str, identity: UUID) -> Any:
+            if not isinstance(source, str) or source not in {"live", "archive"}:
+                raise ValueError("Study comparison source must be 'live' or 'archive'.")
+            if not isinstance(identity, UUID):
+                raise TypeError("Study execution identities must be UUID values.")
+            if source == "live":
+                result = self._study_read_service.result(
+                    identity,
+                    project_id=context.project_id,
+                    activation_generation=self.project_lifecycle.activation_generation,
+                    current_revision=self.revision,
+                )
+                if result is None:
+                    raise KeyError(f"Live Study Result '{identity}' is unavailable in the active project generation.")
+                return result
+            return self._study_read_service.archived_result(
+                identity, project_id=context.project_id,
+            )
+
+        left = resolve(left_source, left_id)
+        right = resolve(right_source, right_id)
+        return self._study_read_service.compare_study_results(
+            left, right,
+            project_id=context.project_id,
+            activation_generation=self.project_lifecycle.activation_generation,
+            current_revision=self.revision,
+        )
+
+    def evaluate_control_feedback(self, cycle_result: ControlCycleResult, control_id: str):
+        """Evaluate one executed Control decision against its configured authenticated readback."""
+        from core.application.control_feedback import ControlFeedbackEvaluator
+
+        if not isinstance(cycle_result, ControlCycleResult):
+            raise TypeError("cycle_result must be a ControlCycleResult.")
+        if not isinstance(control_id, str) or not control_id.strip() or control_id != control_id.strip():
+            raise ValueError("control_id must be a canonical non-empty string.")
+        normalized_id = control_id
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("Control feedback requires an active project.")
+            if (
+                cycle_result.project_id != context.project_id
+                or cycle_result.activation_generation != lifecycle.activation_generation
+            ):
+                raise RuntimeError("Control cycle result belongs to a stale or different project activation.")
+            if cycle_result.control_runtime_generation != self._control_runtime_generation:
+                raise RuntimeError("Control cycle result belongs to a stale or reset Control runtime generation.")
+            configuration = self.control_service.configuration
+            if configuration.project_id != context.project_id:
+                raise RuntimeError("Control configuration does not belong to the active project.")
+            binding = next(
+                (item for item in configuration.feedback_bindings if item.control_id == normalized_id),
+                None,
+            )
+            if binding is None:
+                raise KeyError(f"No feedback binding is configured for Control action {normalized_id!r}.")
+            decision = next(
+                (item for item in cycle_result.evaluation.decisions if item.control_id == normalized_id),
+                None,
+            )
+            if decision is None or decision not in cycle_result.execution.executed_decisions:
+                raise RuntimeError("Physical feedback can only be evaluated for an exactly executed Control decision.")
+            if (
+                cycle_result.feedback_not_before is None
+                or cycle_result.feedback_timestamp_domain is None
+            ):
+                raise PermissionError(
+                    "Control feedback acknowledgement is disabled because the cycle "
+                    "has no trusted post-dispatch clock fence."
+                )
+            snapshot = self.measurement_channel_service.read_feedback_snapshot(
+                binding.measurement_channel_id
+            )
+            return ControlFeedbackEvaluator.evaluate(
+                decision,
+                binding,
+                snapshot,
+                executed_decisions=cycle_result.execution.executed_decisions,
+                project_id=context.project_id,
+                activation_generation=lifecycle.activation_generation,
+                not_before=cycle_result.feedback_not_before,
+                timestamp_domain=cycle_result.feedback_timestamp_domain,
+            )
+
+    def reset_control_runtime(self) -> None:
+        """Reset the active project's Control logic within the Application boundary.
+
+        Cancellation is requested before waiting for the serialized execution
+        boundary, so queued manual and periodic cycles cannot start against the
+        reset runtime.
+        """
+        self._control_scheduler_cancel.set()
+        self._control_manual_cancel.set()
+        self._control_scheduler_pause_requested.clear()
+        with self._execution_lock:
+            # Reassert after acquiring the lock: a concurrently queued manual
+            # submission may have cleared its Event while reset was waiting.
+            self._control_scheduler_cancel.set()
+            self._control_manual_cancel.set()
+            self._control_scheduler_pause_requested.clear()
+            lifecycle = self.project_lifecycle
+            active_context = lifecycle.context
+            if active_context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("Control reset requires an active project.")
+            if self._control_service is None:
+                raise RuntimeError("Application Control service is not configured.")
+            configuration = self.control_service.configuration
+            if configuration.project_id != active_context.project_id:
+                raise RuntimeError("Control configuration project_id does not match the active project.")
+            engine = self.control_engine
+            if engine.configuration is not configuration:
+                raise RuntimeError("ControlEngine configuration is not the active Application Control configuration.")
+            if engine.logic_engine is not self.control_service.program.engine:
+                raise RuntimeError("ControlEngine LogicEngine is not the active LadderProgram.engine.")
+            if engine.activation_generation != lifecycle.activation_generation:
+                raise RuntimeError("ControlEngine activation generation is stale for the active project.")
+            scope = self._project_scope_metadata()
+            self._control_runtime_generation += 1
+            engine.reset()
+            self._control_scheduler_state = "stopped"
+            self._control_scheduler_next_due = None
+            self._control_scheduler_remaining = 0.0
+            self._control_scheduler_error = None
+            self._control_scheduler_scope = None
+            self._control_clock_scope = (
+                active_context.project_id,
+                lifecycle.activation_generation,
+                id(configuration),
+            )
+            self._control_simulation_time = 0.0
+            self._event_bus.publish(ControlStateChanged(metadata={
+                **scope,
+                "state": "reset",
+                "simulation_time": None,
+            }))

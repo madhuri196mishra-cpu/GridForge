@@ -41,11 +41,17 @@ class ToolIconAdapter:
 
         # Generic interaction tools own their icon resolution and must not
         # accidentally depend on an equipment symbol with the same ID.
+        explicit = definition.icon_id
         generic = self._generic_icon(definition.tool_id)
+        if generic is None and explicit is not None:
+            # Control capability tool IDs can differ from their declared icon
+            # IDs (for example normally_open_contact -> contact.no). Resolve
+            # generic glyph metadata by either canonical identifier before
+            # consulting the equipment SymbolRegistry.
+            generic = self._generic_icon(explicit)
         if generic is not None:
             return generic
 
-        explicit = definition.icon_id
         if explicit is None:
             _LOG.warning(
                 "TOOL_ICON_METADATA_MISSING tool_id=%s editor=%s; using neutral glyph",

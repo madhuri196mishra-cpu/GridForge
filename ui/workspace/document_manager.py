@@ -117,16 +117,29 @@ class DocumentManager:
             raise TypeError("document must be a Document.")
         if document.document_id not in self._documents:
             raise KeyError(document.document_id)
-        was_active = self._active_document_id == document.document_id
-        self.unregister(document.document_id)
-        self._documents[document.document_id] = document
+        document_id = document.document_id
+        previous = self._documents[document_id]
+
+        # Replace in place: rebuilding the mapping through unregister()+insert
+        # moves the tab to the end and can change workspace presentation order.
+        setter = getattr(previous, "_set_dirty_callback", None)
+        if callable(setter):
+            setter(None)
+        self._documents[document_id] = document
+
         setter = getattr(document, "_set_dirty_callback", None)
         if callable(setter):
             setter(self._on_document_dirty_changed)
-        if bool(getattr(document, "modified", False)):
-            self._dirty_document_ids.add(document.document_id)
-        if was_active:
-            self._active_document_id = document.document_id
+
+        # Preserve manager-owned dirty reasons (for example, document-order
+        # changes) when replacing the object behind the same stable identity.
+        # Document.modified only captures object-level edits and is not a
+        # complete representation of the DocumentManager dirty projection.
+        was_dirty = document_id in self._dirty_document_ids
+        if was_dirty or bool(getattr(document, "modified", False)):
+            self._dirty_document_ids.add(document_id)
+        else:
+            self._dirty_document_ids.discard(document_id)
         return document
 
     def move(self, document_id: str, index: int, *, mark_dirty: bool = True) -> None:

@@ -16,15 +16,20 @@ class SelectionManager(QObject):
     """Own transient UI selection state and project it to graphics.
 
     Selection is UI interaction state. The electrical Core is not involved.
-    ``selection_changed`` is the UI-local observation point for projections.
+    ``selection_state_changed`` is the authoritative domain-aware observation point.
+    ``selection_changed`` remains a flattened compatibility signal and emits only
+    when the flattened identity tuple changes.
     """
 
     selection_changed = Signal(object)
+    selection_state_changed = Signal(object)
     selection_cleared = Signal()
 
     NODE = "node"
     CONNECTION = "connection"
     TERMINAL = "terminal"
+    CONTROL = "control.component"
+    PROTECTION = "protection.object"
 
     def __init__(self, scene: Optional[QGraphicsScene] = None, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -70,7 +75,7 @@ class SelectionManager(QObject):
             if any(value is None for value in values) or len(set(values)) != len(values):
                 raise ValueError("selection snapshot contains invalid or duplicate identities.")
             restored[domain] = list(values)
-        previous = self.get_selected_ids()
+        previous = self.snapshot_selection()
         self._selected_ids_by_domain = restored or {"default": []}
         self._emit_if_changed(previous)
 
@@ -105,7 +110,7 @@ class SelectionManager(QObject):
         if not isinstance(multi, bool):
             raise TypeError("multi must be a bool.")
         domain = self._require_domain(domain)
-        previous = self.get_selected_ids()
+        previous = self.snapshot_selection()
         selected_ids = self._selected_ids_by_domain.setdefault(domain, [])
         if multi:
             if not self.is_selected(object_id, domain=domain):
@@ -131,7 +136,7 @@ class SelectionManager(QObject):
         if object_id is None:
             raise ValueError("object_id must not be None.")
         domain = self._require_domain(domain)
-        previous = self.get_selected_ids()
+        previous = self.snapshot_selection()
         selected_ids = self._selected_ids_by_domain.setdefault(domain, [])
         if self.is_selected(object_id, domain=domain):
             self._selected_ids_by_domain[domain] = [selected_id for selected_id in selected_ids if selected_id != object_id]
@@ -139,21 +144,45 @@ class SelectionManager(QObject):
             selected_ids.append(object_id)
         self._emit_if_changed(previous)
 
-    def clear(self) -> None:
-        previous = self.get_selected_ids()
-        if not previous:
+    def deselect(self, object_id: Any, *, domain: Optional[str] = None) -> None:
+        """Remove one identity from transient selection without disturbing other domains."""
+        if object_id is None:
             return
-        for selected_ids in self._selected_ids_by_domain.values():
-            selected_ids.clear()
+        previous = self.snapshot_selection()
+        domains = (self._require_domain(domain),) if domain is not None else tuple(self._selected_ids_by_domain)
+        for selected_domain in domains:
+            selected = self._selected_ids_by_domain.get(selected_domain, [])
+            self._selected_ids_by_domain[selected_domain] = [
+                value for value in selected if value != object_id
+            ]
         self._emit_if_changed(previous)
 
-    def _emit_if_changed(self, previous: tuple[Any, ...]) -> None:
-        current = self.get_selected_ids()
-        if current == previous:
+    def clear(self, *, domain: Optional[str] = None) -> None:
+        """Clear one discipline domain or all selections when no domain is supplied."""
+        previous = self.snapshot_selection()
+        domains = (
+            (self._require_domain(domain),)
+            if domain is not None
+            else tuple(self._selected_ids_by_domain)
+        )
+        if not any(previous.get(selected_domain, ()) for selected_domain in domains):
             return
+        for selected_domain in domains:
+            self._selected_ids_by_domain.setdefault(selected_domain, []).clear()
+        self._emit_if_changed(previous)
+
+    def _emit_if_changed(self, previous: dict[str, tuple[Any, ...]]) -> None:
+        """Publish both flattened selection and its discipline ownership."""
+        current_state = self.snapshot_selection()
+        if current_state == previous:
+            return
+        previous_ids = tuple(value for ids in previous.values() for value in ids)
+        current_ids = self.get_selected_ids()
         self.sync_graphics()
-        self.selection_changed.emit(current)
-        if not current:
+        self.selection_state_changed.emit(current_state)
+        if current_ids != previous_ids:
+            self.selection_changed.emit(current_ids)
+        if previous_ids and not current_ids:
             self.selection_cleared.emit()
 
     def sync_graphics(self, scene: Optional[QGraphicsScene] = None) -> None:
@@ -161,7 +190,14 @@ class SelectionManager(QObject):
         target_scene = scene if scene is not None else self.scene
         if target_scene is None:
             return
-        selected_ids = self.get_selected_ids()
+        # This manager's graphics scene is the SLD canvas. Only SLD-owned
+        # domains (plus the legacy default domain) may project into it;
+        # Control/Protection identities remain in their own canvas scenes.
+        selected_ids = tuple(
+            value
+            for domain in ("node", "connection", "default")
+            for value in self.get_selected_ids(domain=domain)
+        )
         clear_selection = getattr(target_scene, "clearSelection", None)
         if callable(clear_selection):
             # Qt tracks selected items internally, so clearing the current

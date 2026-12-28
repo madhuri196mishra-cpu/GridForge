@@ -269,6 +269,7 @@ class SLDConnectionItem(QGraphicsPathItem):
             "target": target,
             "points": route_points,
             "route_ownership": self._route_ownership,
+            "routing_mode": self._routing_mode,
         }
         return {
             "connection_id": self._core_connection_id,

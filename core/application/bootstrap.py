@@ -34,6 +34,7 @@ from core.analysis.transient_network import TransientNetworkSolver
 from core.analysis.transient_runtime import TransientNetworkRuntime
 from core.analysis.transient_stability import TransientStabilityAnalysis, TransientStabilityStudyConfiguration
 from core.network import Network
+from core.measurement.ct_saturation import CTTransientModelManager
 from core.model.breaker import Breaker
 from core.persistence import ProjectPersistenceService, StudyResultArchive
 from core.persistence.project_package import normalize_package_path
@@ -46,14 +47,23 @@ from core.solver.power_flow.result import PowerFlowResult
 from core.solver.short_circuit.fault_types import FaultType
 
 from .application import Application
+from .ct_transient_commands import CTTransientModelApplicationService, CTTransientModelCommandHandler
+from .ct_commissioning import (
+    CTCommissioningEvidenceManager,
+    CTCommissioningEvidenceCommandHandler,
+    CTCommissioningEvidenceApplicationService,
+)
 from .command import Command
+from .errors import ApplicationError
 from .protection_execution_audit import ProtectionExecutionAuditStore
 from .control_dispatch import ControlTripBatchCommand
 from .commands.selection_commands import DELETE_SELECTION_BATCH, MOVE_SELECTION_BATCH, ENGINEERING_UPDATE_BATCH
+from .commands.equipment_deletion import create_equipment_delete_command
 from .control_command_handlers import ControlCommandHandlers
 from .command_handlers import build_model_command_handlers
 from .services.electrical_connection_service import ElectricalConnectionCommandHandlers
 from .services.simple_wire_service import SimpleWireConnectionCommandHandlers
+from .services.committed_branch_replacement_service import CommittedSimpleWireBranchReplacementCommandHandlers
 from .services.phase_domain_conductor_service import PhaseDomainConductorNetworkCommandHandlers
 from .services.junction_service import JunctionCommandHandlers
 from .services.electrical_insertion_service import ElectricalInsertionService, ElectricalInsertionCommandHandlers
@@ -68,7 +78,13 @@ from .relay_command_handlers import RelayCommandHandlers
 from .services.control_service import ControlApplicationService
 from .services.model_service import ModelService
 from .services.protection_configuration_service import ProtectionConfigurationService
-from .services.measurement_channel_service import MeasurementChannelService, MeasurementSampleAttestation
+from .services.measurement_channel_service import (
+    MeasurementChannelService,
+    MeasurementSampleAttestation,
+    ProducerClockEpochTransitionAuthorization,
+    SolverMeasurementBinding,
+    SolverMeasurementResultAttestation,
+)
 from .services.acquisition_profile_registry import AcquisitionProfileRegistry
 from .services.acquisition_adapter import AcquisitionHealthService, AcquisitionRuntimeService
 from .services.analog_acquisition_service import AnalogAcquisitionService
@@ -93,10 +109,122 @@ from .services.motor_dynamics_service import MotorDynamicsComposition
 from .recovery import ApplicationRecoveryComposition
 
 
+
+def _execute_engineering_update_batch(command: Any, command_manager: Any, transaction: Any) -> Any:
+    """Execute canonical per-equipment updates in one shared transaction.
+
+    Expected Application diagnostics must cross this boundary unchanged so
+    equipment/parameter identity remains available to Inspector consumers.
+    Unexpected child failures retain the existing fail-fast wrapping behavior.
+    """
+    children = tuple(command.payload.get("commands", ()))
+    if len(children) < 2:
+        raise ValueError("Engineering update batch requires at least two equipment updates.")
+    identities: set[tuple[str, str]] = set()
+    validated_children: list[tuple[Command, str]] = []
+    for child in children:
+        if (
+            not isinstance(child, Command)
+            or not child.command_type.startswith("model.update_")
+            or not type(child).__name__.startswith("Update")
+        ):
+            raise ValueError("Engineering update batch accepts only supported canonical model update commands.")
+        identity_fields = tuple(
+            key for key in child.payload
+            if key.endswith("_id") and key not in {"document_id"}
+        )
+        if len(identity_fields) != 1:
+            raise ValueError("Engineering update batch child must identify exactly one equipment target.")
+        identity = str(child.payload.get(identity_fields[0], "")).strip()
+        key = (child.command_type, identity)
+        if not identity or key in identities:
+            raise ValueError("Engineering update batch contains an empty or duplicate equipment identity.")
+        identities.add(key)
+        validated_children.append((child, identity))
+
+    # Every child was prepared before this handler. Execute them under the
+    # same outer transaction so any rejected child rolls back earlier edits.
+    for child, identity in validated_children:
+        try:
+            command_manager.execute_in_transaction(child, transaction)
+        except ApplicationError:
+            raise
+        except Exception as exc:
+            raise ValueError(
+                f"Engineering batch update failed for equipment {identity}: {exc}"
+            ) from exc
+    return ApplicationResult.success_result(
+        message=f"Atomically updated {len(children)} selected equipment items.",
+        metadata={
+            "child_command_ids": tuple(str(child.command_id) for child in children),
+            "equipment_count": len(children),
+            "atomic": True,
+        },
+    )
+
+
+
+def _validate_control_feedback_channels(configuration: ControlConfiguration, definitions: Any) -> None:
+    """Fail closed unless each feedback binding names its action target's configured source."""
+    if not isinstance(configuration, ControlConfiguration):
+        raise TypeError("configuration must be ControlConfiguration.")
+    records = tuple(definitions or ())
+    by_id = {
+        str(item.get("channel_id", item.get("id", ""))).strip(): item
+        for item in records
+        if isinstance(item, Mapping)
+        and str(item.get("channel_id", item.get("id", ""))).strip()
+    }
+    actions = {item.control_id: item for item in configuration.action_bindings}
+    for binding in configuration.feedback_bindings:
+        action = actions.get(binding.control_id)
+        if action is None:
+            raise ValueError(f"Control feedback binding {binding.control_id!r} has no action binding.")
+        channel = by_id.get(binding.measurement_channel_id)
+        if channel is None:
+            raise ValueError(
+                f"Control feedback binding {binding.control_id!r} references missing MeasurementChannel "
+                f"{binding.measurement_channel_id!r}."
+            )
+        source_id = str(channel.get("source", "")).strip()
+        if source_id != action.target_equipment_id:
+            raise ValueError(
+                f"Control feedback channel {binding.measurement_channel_id!r} is sourced from "
+                f"{source_id!r}, not action target {action.target_equipment_id!r}."
+            )
+        producer_id = channel.get("producer_id")
+        if not isinstance(producer_id, str) or not producer_id.strip():
+            raise ValueError(
+                f"Control feedback channel {binding.measurement_channel_id!r} has no configured producer identity."
+            )
+        timestamp_domain = channel.get("timestamp_domain")
+        if not isinstance(timestamp_domain, str) or not timestamp_domain.strip():
+            raise ValueError(
+                f"Control feedback channel {binding.measurement_channel_id!r} has no configured timestamp domain."
+            )
+        stale_after = channel.get("stale_after")
+        if (
+            isinstance(stale_after, bool)
+            or not isinstance(stale_after, (int, float))
+            or not math.isfinite(stale_after)
+            or stale_after < 0
+        ):
+            raise ValueError(
+                f"Control feedback channel {binding.measurement_channel_id!r} requires a finite non-negative freshness ceiling."
+            )
+
+
 def create_application(
     network: Any,
     *,
     measurement_source_verifier: Callable[[MeasurementSampleAttestation, Any, float | complex], bool] | None = None,
+    measurement_solver_result_verifier: Callable[[SolverMeasurementResultAttestation, SolverMeasurementBinding, float | complex], bool] | None = None,
+    producer_epoch_transition_verifier: Callable[[ProducerClockEpochTransitionAuthorization, Any], bool] | None = None,
+    protection_runtime_disposition_verifier: Callable[[Any], bool] | None = None,
+    protection_operator_authorization_provider: Any | None = None,
+    protection_operator_authorization_audit_sink: Any | None = None,
+    protection_audit_checkpoint_signer: Any | None = None,
+    protection_audit_checkpoint_repository: Any | None = None,
     measurement_clock: Callable[[], float] | None = None,
     measurement_clock_domain: str | None = None,
     max_measurement_source_clock_skew_seconds: float = 2.0,
@@ -107,6 +235,19 @@ def create_application(
         raise ValueError("network is required.")
     if synchronism_bypass_provider is not None and not callable(synchronism_bypass_provider):
         raise TypeError("synchronism_bypass_provider must be callable when supplied.")
+    if protection_runtime_disposition_verifier is not None and not callable(protection_runtime_disposition_verifier):
+        raise TypeError("protection_runtime_disposition_verifier must be callable when supplied.")
+    if protection_operator_authorization_provider is not None and any(
+        not callable(getattr(protection_operator_authorization_provider, name, None))
+        for name in ("authorize_producer_epoch_transition", "authorize_runtime_snapshot_disposition")
+    ):
+        raise TypeError("protection_operator_authorization_provider must implement both trusted authorization methods.")
+    if protection_operator_authorization_audit_sink is not None and not callable(
+        getattr(protection_operator_authorization_audit_sink, "append_authorization_record", None)
+    ):
+        raise TypeError("protection_operator_authorization_audit_sink must implement append_authorization_record.")
+    if (protection_audit_checkpoint_signer is None) != (protection_audit_checkpoint_repository is None):
+        raise ValueError("Protection audit checkpoint signer and repository must be configured together.")
 
     initial_context = ProjectContext(project_id=str(uuid4()), name="Untitled Project", path=None)
     # The protection service may resolve the active Network for its own
@@ -115,6 +256,8 @@ def create_application(
     lifecycle = None
     measurement_channel_service = MeasurementChannelService(
         source_verifier=measurement_source_verifier,
+        solver_result_verifier=measurement_solver_result_verifier,
+        producer_epoch_transition_verifier=producer_epoch_transition_verifier,
         clock=measurement_clock,
         clock_domain=measurement_clock_domain,
         max_source_clock_skew_seconds=max_measurement_source_clock_skew_seconds,
@@ -144,8 +287,9 @@ def create_application(
     control_service = ControlApplicationService(ControlConfiguration.empty(initial_context.project_id))
     instrumentation_wiring_service = InstrumentationWiringService()
     temperature_instrument_service = TemperatureInstrumentService(instrumentation_wiring_service)
+    measurement_wiring_inventory_provider = lambda: instrumentation_wiring_service.inventory
     measurement_channel_service.bind_instrumentation_wiring_provider(
-        lambda: instrumentation_wiring_service.inventory
+        measurement_wiring_inventory_provider
     )
 
     def validate_instrumentation_inventory(candidate_inventory: Any) -> None:
@@ -156,8 +300,9 @@ def create_application(
     instrumentation_wiring_service.bind_inventory_validator(
         validate_instrumentation_inventory
     )
+    temperature_measurement_channels_provider = lambda: measurement_channel_service.channels
     temperature_instrument_service.bind_measurement_channels_provider(
-        lambda: measurement_channel_service.channels
+        temperature_measurement_channels_provider
     )
     application: Application | None = None
     synchronism_guard: Any = None
@@ -259,6 +404,7 @@ def create_application(
         register_handlers(handlers, build_model_command_handlers(model_service), "model")
         register_handlers(handlers, ElectricalConnectionCommandHandlers().handlers(), "electrical connection")
         register_handlers(handlers, SimpleWireConnectionCommandHandlers().handlers(), "simple wire connectivity")
+        register_handlers(handlers, CommittedSimpleWireBranchReplacementCommandHandlers(model_service).handlers(), "committed Simple Wire branch replacement")
         register_handlers(handlers, InstrumentationWiringCommandHandlers(instrumentation_wiring_service).handlers(), "instrumentation wiring")
         register_handlers(handlers, TemperatureInstrumentCommandHandlers(temperature_instrument_service).handlers(), "temperature instruments")
         register_handlers(handlers, PhaseDomainConductorNetworkCommandHandlers().handlers(), "phase-domain conductor network")
@@ -289,6 +435,9 @@ def create_application(
             control_service,
             signal_mapping_getter=lambda: application.control_signal_mapping,
             signal_mapping_setter=lambda mapping: application.configure_control_signal_mapping(mapping),
+            signal_mapping_validator=lambda mapping: application._validate_control_signal_mapping(
+                mapping, control_service.configuration
+            ),
         ).handlers(), "control")
         command_manager = CommandManager(context=context, handlers=handlers)
 
@@ -297,15 +446,31 @@ def create_application(
             children = tuple(command.payload.get("commands", ()))
             document_id = str(command.payload.get("document_id", "")).strip()
             identity_fields = {
-                "model.delete_bus": "bus_id",
-                "model.delete_transformer": "transformer_id",
-                "model.delete_breaker": "breaker_id",
                 "connectivity.remove_simple_wire": "connection_id",
                 "draft.remove_equipment": "draft_id",
                 "draft.remove_connection": "connection_id",
                 "sld.remove_node": "node_id",
                 "sld.remove_connection": "connection_id",
             }
+
+            def identity_field_for(child: Command) -> str:
+                if child.command_type.startswith("model.delete_"):
+                    candidates = tuple(
+                        key for key in child.payload
+                        if isinstance(key, str) and key.endswith("_id")
+                        and key not in {"command_id", "correlation_id", "causation_id", "project_id", "document_id"}
+                    )
+                    if len(candidates) != 1:
+                        raise ValueError(
+                            f"{child.command_type} must identify exactly one Core equipment object."
+                        )
+                    return candidates[0]
+                try:
+                    return identity_fields[child.command_type]
+                except KeyError as exc:
+                    raise ValueError(
+                        "Selection delete batch contains an unsupported semantic delete command."
+                    ) from exc
             if not children or not document_id:
                 raise ValueError("Selection delete batch requires at least one command and one active SLD document.")
             active_presentation = getattr(application, "presentation", None)
@@ -314,9 +479,15 @@ def create_application(
             identities: set[tuple[str, str]] = set()
             draft_commands = {"draft.remove_equipment", "draft.remove_connection"}
             for child in children:
-                if not isinstance(child, Command) or child.command_type not in identity_fields:
+                if (
+                    not isinstance(child, Command)
+                    or (
+                        child.command_type not in identity_fields
+                        and not child.command_type.startswith("model.delete_")
+                    )
+                ):
                     raise ValueError("Selection delete batch contains an unsupported semantic delete command.")
-                field = identity_fields[child.command_type]
+                field = identity_field_for(child)
                 identity = str(child.payload.get(field, "")).strip()
                 if not identity or (child.command_type, identity) in identities:
                     raise ValueError("Selection delete batch contains an empty or duplicate object identity.")
@@ -348,24 +519,35 @@ def create_application(
                 for item in draft_snapshot.get("connections", ())
                 if isinstance(item, Mapping)
             }
-            sld_document = application.sld_service.document
-            expected_element_types = {
-                "model.delete_bus": "BUS",
-                "model.delete_transformer": "TRANSFORMER",
-                "model.delete_breaker": "BREAKER",
+            selected_sld_connection_ids = {
+                str(child.payload.get("connection_id", "")).strip()
+                for child in children
+                if child.command_type == "sld.remove_connection"
             }
+            sld_document = application.sld_service.document
             for child in children:
-                field = identity_fields[child.command_type]
+                field = identity_field_for(child)
                 identity = str(child.payload.get(field, "")).strip()
-                if child.command_type in expected_element_types:
+                if child.command_type.startswith("model.delete_"):
                     element = elements_by_id.get(identity)
-                    actual_type = (
-                        str(element.element_type).strip().upper()
-                        if element is not None else None
-                    )
-                    if actual_type != expected_element_types[child.command_type]:
+                    if element is None:
                         raise ValueError(
                             f"Selection delete preflight could not resolve {child.command_type} identity {identity!r}."
+                        )
+                    try:
+                        canonical_delete = create_equipment_delete_command(
+                            element.element_type,
+                            identity,
+                        )
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(
+                            f"Selection delete preflight does not support Core equipment type "
+                            f"{getattr(element, 'element_type', None)!r}."
+                        ) from exc
+                    if canonical_delete.command_type != child.command_type:
+                        raise ValueError(
+                            f"Selection delete command {child.command_type!r} does not match "
+                            f"Core equipment type {element.element_type!r} for {identity!r}."
                         )
                 elif child.command_type == "connectivity.remove_simple_wire":
                     if identity not in wires_by_id:
@@ -411,6 +593,13 @@ def create_application(
                             raise ValueError(
                                 f"SLD node {identity!r} has a Core-backed, projection-owned, orphaned, or non-engineer connection {attached.connection_id!r}."
                             )
+                        if attached.connection_id not in selected_sld_connection_ids:
+                            raise ValueError(
+                                f"Selection delete preflight is not dependency-closed: SLD-only node "
+                                f"{identity!r} still has attached engineer connection "
+                                f"{attached.connection_id!r}. Include every attached connection "
+                                "explicitly in the same batch."
+                            )
                         attached_layer = next(
                             (item for item in sld_document.layers if item.layer_id == attached.layer_id),
                             None,
@@ -444,9 +633,9 @@ def create_application(
             # before the first child mutation. Core Simple Wires are explicit batch
             # children; DraftNetwork removal otherwise cascades attached draft Simple Wires.
             selected_core_equipment_ids = {
-                str(child.payload.get(identity_fields[child.command_type], "")).strip()
+                str(child.payload.get(identity_field_for(child), "")).strip()
                 for child in children
-                if child.command_type in expected_element_types
+                if child.command_type.startswith("model.delete_")
             }
             selected_simple_wire_ids = {
                 str(child.payload.get("connection_id", "")).strip()
@@ -553,17 +742,22 @@ def create_application(
             # Remove connections before their endpoint equipment. The shared
             # transaction journal restores all earlier children if any later
             # child fails, while the outer command creates one history record.
-            rank = {
-                "connectivity.remove_simple_wire": 0,
-                "draft.remove_connection": 0,
-                "model.delete_bus": 1,
-                "model.delete_transformer": 1,
-                "model.delete_breaker": 1,
-                "draft.remove_equipment": 1,
-                "sld.remove_node": 2,
-                "sld.remove_connection": 0,
-            }
-            ordered = tuple(sorted(children, key=lambda child: rank[child.command_type]))
+            def deletion_rank(child: Command) -> int:
+                if child.command_type in {
+                    "connectivity.remove_simple_wire",
+                    "draft.remove_connection",
+                    "sld.remove_connection",
+                }:
+                    return 0
+                if child.command_type.startswith("model.delete_") or child.command_type == "draft.remove_equipment":
+                    return 1
+                if child.command_type == "sld.remove_node":
+                    return 2
+                raise ValueError(
+                    f"Selection delete batch has no dependency order for {child.command_type!r}."
+                )
+
+            ordered = tuple(sorted(children, key=deletion_rank))
             for child in ordered:
                 command_manager.execute_in_transaction(child, transaction)
             return ApplicationResult.success_result(
@@ -656,56 +850,7 @@ def create_application(
         )
 
         def execute_engineering_update_batch(command: Any, _context: Any, transaction: Any) -> Any:
-            """Execute canonical per-equipment updates in one shared transaction."""
-            children = tuple(command.payload.get("commands", ()))
-            if len(children) < 2:
-                raise ValueError("Engineering update batch requires at least two equipment updates.")
-            identities: set[tuple[str, str]] = set()
-            validated_children: list[tuple[Command, str]] = []
-            excluded = {
-                "model.update_current_transformer",
-                "model.update_potential_transformer",
-                "model.update_capacitive_voltage_transformer",
-            }
-            for child in children:
-                if (
-                    not isinstance(child, Command)
-                    or not child.command_type.startswith("model.update_")
-                    or child.command_type in excluded
-                    or not type(child).__name__.startswith("Update")
-                ):
-                    raise ValueError("Engineering update batch accepts only supported canonical model update commands.")
-                identity_fields = tuple(
-                    key for key in child.payload
-                    if key.endswith("_id") and key not in {"document_id"}
-                )
-                if len(identity_fields) != 1:
-                    raise ValueError("Engineering update batch child must identify exactly one equipment target.")
-                identity = str(child.payload.get(identity_fields[0], "")).strip()
-                key = (child.command_type, identity)
-                if not identity or key in identities:
-                    raise ValueError("Engineering update batch contains an empty or duplicate equipment identity.")
-                identities.add(key)
-                validated_children.append((child, identity))
-
-            # All child commands have already been prepared and canonically
-            # validated by EngineeringUpdatePreparer before this handler runs.
-            # The child handlers now share one transaction and one history entry.
-            for child, identity in validated_children:
-                try:
-                    command_manager.execute_in_transaction(child, transaction)
-                except Exception as exc:
-                    raise ValueError(
-                        f"Engineering batch update failed for equipment {identity}: {exc}"
-                    ) from exc
-            return ApplicationResult.success_result(
-                message=f"Atomically updated {len(children)} selected equipment items.",
-                metadata={
-                    "child_command_ids": tuple(str(child.command_id) for child in children),
-                    "equipment_count": len(children),
-                    "atomic": True,
-                },
-            )
+            return _execute_engineering_update_batch(command, command_manager, transaction)
 
         command_manager.register_handler(
             ENGINEERING_UPDATE_BATCH,
@@ -780,7 +925,19 @@ def create_application(
         instrumentation_wiring_service=instrumentation_wiring_service,
         temperature_instrument_service=temperature_instrument_service,
     )
+    # Retain exact composition-owned callbacks so shutdown can unbind them
+    # without disturbing replacement owners on shared service instances.
+    application._measurement_wiring_inventory_provider = measurement_wiring_inventory_provider
+    application._temperature_measurement_channels_provider = temperature_measurement_channels_provider
+    application._instrumentation_inventory_validator = validate_instrumentation_inventory
+    application._instrumentation_receiver_validator = validate_instrumentation_receivers
     measurement_channel_service.bind_execution_lock(application._execution_lock)
+    application._measurement_solver_instance_authorizer = (
+        application.multi_plugin_solver_orchestrator.authorizes_instance
+    )
+    measurement_channel_service.bind_solver_instance_authorizer(
+        application._measurement_solver_instance_authorizer
+    )
     application.acquisition_health_service = (
         AcquisitionHealthService(measurement_channel_service, clock=measurement_clock)
         if measurement_clock is not None else None
@@ -806,8 +963,9 @@ def create_application(
             for mapping in mappings
         )
 
+    application._measurement_channel_usage_validator = measurement_channel_is_referenced
     measurement_channel_service.bind_channel_usage_validator(
-        measurement_channel_is_referenced
+        application._measurement_channel_usage_validator
     )
     # Study outputs are durable execution artifacts, stored outside the
     # canonical project package so ordinary project saves cannot discard them.
@@ -823,6 +981,15 @@ def create_application(
     application.motor_dynamics_composition = MotorDynamicsComposition(application)
 
     application.protection_configuration_service = protection_configuration_service
+    application.protection_operator_authorization_provider = protection_operator_authorization_provider
+    application.protection_operator_authorization_audit_sink = protection_operator_authorization_audit_sink
+    if protection_audit_checkpoint_signer is not None:
+        from core.application.protection_audit_checkpoint import ProtectionAuditCheckpointService
+        application.protection_audit_checkpoint_service = ProtectionAuditCheckpointService(
+            protection_audit_checkpoint_signer, protection_audit_checkpoint_repository
+        )
+    else:
+        application.protection_audit_checkpoint_service = None
     initial_protection_runtime = ProtectionRuntime(
         network, protection_configuration_service.configuration, activation_generation=1
     )
@@ -848,11 +1015,38 @@ def create_application(
         previous_protection_read_service = application._protection_read_service
         previous_control_execution = application._control_execution
         previous_control_cycle = application._control_cycle
+        previous_handler_registry = previous_command_manager.handler_registry_snapshot()
+        previous_pre_commit_hook = previous_command_manager.pre_commit_hook
+        previous_history_scope_provider = previous_command_manager.history_scope_provider
+        previous_recovery_snapshot_provider = previous_command_manager.recovery_snapshot_provider
+        previous_recovery_directory = previous_command_manager.recovery_directory
         previous_extension_handler_command_types = dict(application._extension_handler_command_types)
         previous_extension_handler_handlers = {
             extension_id: dict(handlers)
             for extension_id, handlers in application._extension_handler_handlers.items()
         }
+
+        def restore_previous_manager_ownership() -> None:
+            previous_command_manager.restore_handler_registry(previous_handler_registry)
+            previous_command_manager.set_pre_commit_hook(previous_pre_commit_hook)
+            previous_command_manager.set_history_scope_provider(previous_history_scope_provider)
+            previous_command_manager.configure_recovery(
+                snapshot_provider=previous_recovery_snapshot_provider,
+                recovery_directory=previous_recovery_directory,
+            )
+
+        def release_previous_manager_ownership() -> None:
+            # A superseded manager may remain externally referenced. Make it
+            # inert and remove callbacks that retain this Application or the
+            # previous project runtime. The rollback closure restores the exact
+            # original composition if a later lifecycle stage rejects activation.
+            previous_command_manager.restore_handler_registry({})
+            previous_command_manager.set_pre_commit_hook(None)
+            previous_command_manager.set_history_scope_provider(None)
+            previous_command_manager.configure_recovery(
+                snapshot_provider=None,
+                recovery_directory=None,
+            )
 
         try:
             next_command_manager, next_read_service, next_validation_service = build_runtime(active_network)
@@ -861,7 +1055,9 @@ def create_application(
                 active_network,
                 decision_provider=protection_decisions_for_relay,
             )
+            release_previous_manager_ownership()
         except Exception:
+            restore_previous_manager_ownership()
             application._command_manager = previous_command_manager
             application._read_service = previous_read_service
             application._validation_service = previous_validation_service
@@ -876,6 +1072,18 @@ def create_application(
             raise
 
         def rollback() -> None:
+            # The candidate manager is no longer authoritative after rollback.
+            # Remove its Application-bound callbacks before restoring the prior
+            # manager so an externally retained candidate cannot retain this
+            # Application or its project runtime.
+            next_command_manager.restore_handler_registry({})
+            next_command_manager.set_pre_commit_hook(None)
+            next_command_manager.set_history_scope_provider(None)
+            next_command_manager.configure_recovery(
+                snapshot_provider=None,
+                recovery_directory=None,
+            )
+            restore_previous_manager_ownership()
             application._command_manager = previous_command_manager
             application._read_service = previous_read_service
             application._validation_service = previous_validation_service
@@ -896,11 +1104,43 @@ def create_application(
     analog_acquisition_service = AnalogAcquisitionService(measurement_channel_service)
     temperature_acquisition_service = TemperatureAcquisitionService(measurement_channel_service)
     active_acquisition_profiles: tuple[Mapping[str, Any], ...] = ()
+    ct_transient_model_manager = CTTransientModelManager()
+    ct_commissioning_evidence_manager = CTCommissioningEvidenceManager()
+    active_ct_transient_scope: tuple[str, int] | None = (initial_context.project_id, 1)
+    # CT model mutations use the canonical Application command journal. The
+    # factory is re-applied whenever ProjectLifecycleService replaces the
+    # project-bound CommandManager; it never captures a previous manager.
+    application.register_extension_handler_factory(
+        "ct_transient_models",
+        lambda _candidate_manager: CTTransientModelCommandHandler(
+            ct_transient_model_manager,
+            lambda: active_ct_transient_scope,
+        ).handlers(),
+    )
+    application.ct_transient_model_service = CTTransientModelApplicationService(
+        ct_transient_model_manager,
+        execute=application.execute,
+        scope_provider=lambda: active_ct_transient_scope,
+    )
+    application.ct_commissioning_evidence_service = CTCommissioningEvidenceApplicationService(
+        ct_commissioning_evidence_manager,
+        execute=application.execute,
+        scope_provider=lambda: active_ct_transient_scope,
+    )
+    application.register_extension_handler_factory(
+        "ct_commissioning_evidence",
+        lambda _candidate_manager: CTCommissioningEvidenceCommandHandler(
+            ct_commissioning_evidence_manager, lambda: active_ct_transient_scope
+        ).handlers(),
+    )
 
     def activate_project_state(context: ProjectContext | None, loaded, network: Network, generation: int):
         """Install project-scoped protection/dynamic runtime state transactionally."""
-        nonlocal synchronism_guard, active_acquisition_profiles
+        nonlocal synchronism_guard, active_acquisition_profiles, active_ct_transient_scope
         previous_acquisition_profiles = active_acquisition_profiles
+        previous_ct_transient_models = ct_transient_model_manager.export_models()
+        previous_ct_commissioning_evidence = ct_commissioning_evidence_manager.export_records()
+        previous_ct_transient_scope = active_ct_transient_scope
         previous_acquisition_registry_state = acquisition_profile_registry.snapshot_state()
         previous_configuration = protection_configuration_service.configuration
         previous_synchronism_guard = synchronism_guard
@@ -909,6 +1149,8 @@ def create_application(
         previous_temperature_state = temperature_instrument_service.snapshot_state()
         previous_protection_runtime = application.protection_runtime
         previous_protection_presentation = getattr(application, "protection_presentation", None)
+        previous_pending_protection_runtime_state = getattr(application, "_pending_protection_runtime_state", ())
+        previous_protection_runtime_restore_status = getattr(application, "protection_runtime_restore_status", "NO_SAVED_RUNTIME_STATE")
         # Capture the exact pre-transition authority. Reconstructing a synthetic
         # ProjectContext or consulting lifecycle.network during compensation can
         # bind old channel definitions to the candidate network.
@@ -917,6 +1159,11 @@ def create_application(
         previous_dynamic_models = dynamic_models.snapshot()
         previous_control_configuration = control_service.configuration
         previous_control_signal_mapping = application.control_signal_mapping
+        previous_control_signal_mapping_project_id = application._control_signal_mapping_project_id
+        # Mapping installation rebuilds ControlCycleService. Preserve the exact
+        # prior cycle so later activation failure cannot restore stale mapping
+        # fields while leaving the candidate cycle installed.
+        previous_control_cycle = application._control_cycle
         previous_control_generation = application.control_engine.activation_generation
         previous_control_active = application.control_engine.configuration is not None
         previous_draft_collection = application.draft_network_collection
@@ -932,11 +1179,24 @@ def create_application(
                     activation_generation=previous_control_generation,
                 )
             control_service.activate(previous_control_configuration)
-            application.configure_control_signal_mapping(previous_control_signal_mapping)
+            application._restore_control_signal_mapping_snapshot(
+                previous_control_signal_mapping,
+                previous_control_signal_mapping_project_id,
+            )
+            application._control_cycle = previous_control_cycle
 
         def restore_project_state() -> None:
-            nonlocal synchronism_guard, active_acquisition_profiles
+            nonlocal synchronism_guard, active_acquisition_profiles, active_ct_transient_scope
             active_acquisition_profiles = previous_acquisition_profiles
+            ct_transient_model_manager.restore_models(
+                expected_current=ct_transient_model_manager.export_models(),
+                replacement=previous_ct_transient_models,
+            )
+            ct_commissioning_evidence_manager.restore_records(
+                expected_current=ct_commissioning_evidence_manager.export_records(),
+                replacement=previous_ct_commissioning_evidence,
+            )
+            active_ct_transient_scope = previous_ct_transient_scope
             acquisition_profile_registry.restore_state(previous_acquisition_registry_state)
             synchronism_guard = previous_synchronism_guard
             measurement_channel_service.restore_state(previous_measurement_state)
@@ -948,6 +1208,8 @@ def create_application(
                 protection_configuration_service.activate(previous_configuration)
             application.protection_runtime = previous_protection_runtime
             application.protection_presentation = previous_protection_presentation
+            application._pending_protection_runtime_state = previous_pending_protection_runtime_state
+            application.protection_runtime_restore_status = previous_protection_runtime_restore_status
             application.set_draft_network_collection(previous_draft_collection)
             if previous_draft_collection is None:
                 application.set_draft_network(previous_draft)
@@ -956,6 +1218,27 @@ def create_application(
             restore_control_runtime()
 
         try:
+            # CT transient model configurations are project-owned authored data.
+            # Replace them atomically inside the same lifecycle compensation scope.
+            candidate_ct_models = (
+                tuple(loaded.ct_transient_models)
+                if context is not None and loaded is not None else ()
+            )
+            ct_transient_model_manager.restore_models(
+                expected_current=ct_transient_model_manager.export_models(),
+                replacement=candidate_ct_models,
+            )
+            candidate_commissioning_evidence = (
+                tuple(loaded.ct_commissioning_evidence)
+                if context is not None and loaded is not None else ()
+            )
+            ct_commissioning_evidence_manager.restore_records(
+                expected_current=ct_commissioning_evidence_manager.export_records(),
+                replacement=candidate_commissioning_evidence,
+            )
+            active_ct_transient_scope = (
+                (context.project_id, generation) if context is not None else None
+            )
             # Rebuild the candidate project's measurement registry before
             # validating protection bindings or composing ProtectionRuntime.
             # The loaded definitions are configuration only; activation binds
@@ -999,6 +1282,8 @@ def create_application(
                 application.configure_control_signal_mapping(None)
                 protection_configuration_service.deactivate()
                 application.protection_runtime = None
+                application._pending_protection_runtime_state = ()
+                application.protection_runtime_restore_status = "NO_SAVED_RUNTIME_STATE"
                 application.protection_presentation = None
                 dynamic_models.replace(())
                 application.set_draft_network(DraftNetwork.empty(context.project_id if context is not None else "closed-project", generation))
@@ -1036,13 +1321,18 @@ def create_application(
                         "Control configuration project_id does not match the active project."
                     )
                 control_configuration.validate()
+                _validate_control_feedback_channels(
+                    control_configuration,
+                    loaded.measurement_definitions if loaded is not None else (),
+                )
                 application.control_engine.configure(
                     control_configuration,
                     activation_generation=generation,
                 )
                 control_service.activate(control_configuration)
                 application.configure_control_signal_mapping(
-                    loaded.control_signal_mapping if loaded is not None else None
+                    loaded.control_signal_mapping if loaded is not None else None,
+                    project_id=context.project_id,
                 )
                 # Wiring is activated before receiver registries. Reconcile only
                 # after candidate MeasurementChannels, Protection and Control
@@ -1098,6 +1388,14 @@ def create_application(
                 )
                 candidate_protection_runtime.compose(measurement_channel_service.channels)
                 application.protection_runtime = candidate_protection_runtime
+                application._pending_protection_runtime_state = (
+                    tuple(dict(item) for item in loaded.protection_runtime_state)
+                    if loaded is not None else ()
+                )
+                application.protection_runtime_restore_status = (
+                    "PENDING_AUTHENTICATED_ACQUISITION"
+                    if application._pending_protection_runtime_state else "NO_SAVED_RUNTIME_STATE"
+                )
                 application.protection_presentation = getattr(loaded, "protection_presentation", None) if loaded is not None else None
                 application._study_cases = {
                     case.study_id: replace(
@@ -1175,6 +1473,10 @@ def create_application(
             if control_configuration is not None:
                 if control_configuration.project_id != context.project_id: raise ValueError("Control configuration project_id does not match the candidate project.")
                 control_configuration.validate()
+                _validate_control_feedback_channels(
+                    control_configuration,
+                    loaded.measurement_definitions,
+                )
             mapping = loaded.control_signal_mapping
             if mapping is not None:
                 if control_configuration is None:
@@ -1184,7 +1486,69 @@ def create_application(
                     for record in control_configuration.program.engine.records()
                 }
                 action_ids = {item.control_id for item in control_configuration.action_bindings}
+                candidate_read_service = NetworkReadService(candidate_network)
+                configured_measurements = {
+                    str(item.get("channel_id", item.get("id", ""))).strip(): item
+                    for item in loaded.measurement_definitions
+                    if isinstance(item, Mapping)
+                    and str(item.get("channel_id", item.get("id", ""))).strip()
+                }
                 for binding in mapping.bindings:
+                    source = binding.source
+                    if source.domain == "core":
+                        source_model = candidate_read_service.element(
+                            source.element_type,
+                            source.object_id,
+                        )
+                        source_attributes = getattr(source_model, "attributes", {})
+                        if source.signal not in source_attributes:
+                            raise ValueError(
+                                f"Control signal mapping references unavailable source signal "
+                                f"{source.element_type}:{source.object_id}.{source.signal}."
+                            )
+                        source_value = source_attributes[source.signal]
+                        if source.expected_type is not None:
+                            accepted_source_types = (
+                                source.expected_type
+                                if isinstance(source.expected_type, tuple)
+                                else (source.expected_type,)
+                            )
+                            if not isinstance(source_value, accepted_source_types):
+                                raise TypeError(
+                                    f"Control source {source.element_type}:{source.object_id}.{source.signal} "
+                                    "does not satisfy its declared expected_type."
+                                )
+                    elif source.domain == "measurement":
+                        measurement = configured_measurements.get(source.object_id)
+                        if measurement is None:
+                            raise ValueError(
+                                f"Control signal mapping references missing MeasurementChannel "
+                                f"{source.object_id!r}."
+                            )
+                        signal_type = str(
+                            measurement.get("signal_type", measurement.get("type", ""))
+                        ).strip()
+                        if source.signal not in {"value", "engineering_value", signal_type.lower()}:
+                            raise ValueError(
+                                f"Control signal mapping source {source.object_id!r}.{source.signal} "
+                                f"is incompatible with MeasurementChannel type {signal_type!r}."
+                            )
+                        if source.expected_type is not None:
+                            accepted_source_types = (
+                                source.expected_type
+                                if isinstance(source.expected_type, tuple)
+                                else (source.expected_type,)
+                            )
+                            source_value_type = bool if signal_type.upper() == "DIGITAL" else float
+                            if source_value_type not in accepted_source_types:
+                                raise TypeError(
+                                    f"Control MeasurementChannel source {source.object_id!r} "
+                                    "does not satisfy its declared expected_type."
+                                )
+                    else:
+                        raise ValueError(
+                            f"Unsupported Control signal source domain {source.domain!r}."
+                        )
                     destination = binding.destination
                     component = component_by_id.get(destination.component_id)
                     if component is None:
@@ -1218,7 +1582,29 @@ def create_application(
         # installed only by the successful activation transaction.
         return persistence.load(path)
 
-    def save_project(context, active_network, presentation, path, presentation_collection=None, protection_snapshot=None):
+    def save_project(
+        context,
+        active_network,
+        presentation,
+        path,
+        presentation_collection=None,
+        protection_snapshot=None,
+        control_snapshot=None,
+        protection_runtime_snapshot=None,
+    ):
+        if not isinstance(control_snapshot, tuple) or len(control_snapshot) != 5:
+            raise RuntimeError("Project save requires a captured Control configuration and mapping snapshot.")
+        snapshot_project_id, snapshot_generation, control_configuration, control_signal_mapping, mapping_owner = control_snapshot
+        if snapshot_project_id != context.project_id:
+            raise RuntimeError("Captured Control snapshot belongs to a different project.")
+        if control_configuration.project_id != context.project_id:
+            raise RuntimeError("Control configuration project_id does not match the project being saved.")
+        if lifecycle.activation_generation != snapshot_generation:
+            raise RuntimeError("Control snapshot activation generation changed before persistence.")
+        if active_ct_transient_scope != (context.project_id, snapshot_generation):
+            raise RuntimeError("CT transient model snapshot does not match the active project activation.")
+        if control_signal_mapping is not None and mapping_owner != context.project_id:
+            raise RuntimeError("Captured Control signal mapping belongs to a different project and cannot be saved.")
         persistence.save(
             context,
             active_network,
@@ -1227,8 +1613,8 @@ def create_application(
             dynamic_models=dynamic_models.all(),
             protection_configuration=protection_snapshot,
             measurement_definitions=measurement_channel_service.serialize_definitions(),
-            control_configuration=control_service.configuration,
-            control_signal_mapping=application.control_signal_mapping,
+            control_configuration=control_configuration,
+            control_signal_mapping=control_signal_mapping,
             draft_network_collection=application.draft_network_collection,
             presentation_collection=presentation_collection,
             study_cases=application.study_cases,
@@ -1236,10 +1622,15 @@ def create_application(
             temperature_instruments=temperature_instrument_service.inventory,
             configuration_reviews=application.configuration_reviews,
             acquisition_profiles=acquisition_profile_registry.serialize_definitions(),
-            protection_presentation=(                application.protection_presentation.to_dict()
+            ct_transient_models=ct_transient_model_manager.export_models(),
+            ct_commissioning_evidence=ct_commissioning_evidence_manager.export_records(),
+            protection_runtime_state=protection_runtime_snapshot or (),
+            protection_presentation=(
+                application.protection_presentation.to_dict()
                 if callable(getattr(getattr(application, "protection_presentation", None), "to_dict", None))
                 else getattr(application, "protection_presentation", None)
-            ),        )
+            ),
+        )
 
     def new_network() -> Network:
         return Network()
@@ -1263,6 +1654,8 @@ def create_application(
         )
 
     application.dynamic_models = dynamic_models
+    # The mutable manager remains private to the composition root; consumers
+    # author changes through ct_transient_model_service and its command history.
     application.upsert_acquisition_profile = upsert_acquisition_profile
     application.remove_acquisition_profile = remove_acquisition_profile
     application.acquisition_profile_registry = acquisition_profile_registry
@@ -1287,6 +1680,7 @@ def create_application(
         context=initial_context,
         loader=load_project,
         saver=save_project,
+        project_duplicator=persistence.duplicate_project,
         activate_network=activate_network,
         project_state_activator=activate_project_state,
         project_state_validator=validate_project_candidate,
@@ -1299,8 +1693,326 @@ def create_application(
             raise RuntimeError("Active Protection configuration belongs to a different project.")
         return configuration.create_snapshot(generation)
 
+    def protection_runtime_snapshot_for_project(project_id: str, generation: int):
+        from core.application.protection_runtime_state import (
+            ProtectionRuntimeIdentity,
+            capture_protection_runtime_state,
+        )
+        context = lifecycle.context
+        runtime = application.protection_runtime
+        configuration = protection_configuration_service.configuration
+        if (
+            context is None or context.project_id != project_id
+            or lifecycle.activation_generation != generation
+            or runtime is None or runtime.project_id != project_id
+            or runtime.activation_generation != generation
+            or runtime.network is not lifecycle.network
+            or configuration is None or runtime.configuration is not configuration
+            or not runtime.configuration_matches_composition
+        ):
+            raise RuntimeError("Protection runtime snapshot request does not match the active composed project.")
+        configuration_revision = configuration.create_snapshot(generation).content_identity
+        configured = {item.element_id: item for item in configuration.elements}
+        snapshots = []
+        for element in runtime.system.elements:
+            function = element.protection_function
+            code = str(getattr(function, "function_code", "")).strip().upper()
+            if code not in {"24", "32"}:
+                continue
+            item = configured.get(str(element.id))
+            if item is None or item.function_code != code or item.relay_id != str(element.relay_id):
+                raise RuntimeError("ANSI 24/32 runtime element does not match its authoritative project configuration.")
+            settings = getattr(function, "settings", {})
+            generator_id = settings.get("generator_id") if isinstance(settings, Mapping) else None
+            identity = ProtectionRuntimeIdentity(
+                project_id=project_id,
+                activation_generation=generation,
+                configuration_revision=configuration_revision,
+                relay_id=str(element.relay_id),
+                element_id=str(element.id),
+                function_code=code,
+                generator_id=generator_id,
+            )
+            snapshot = capture_protection_runtime_state(element.protection_function, identity=identity)
+            if snapshot is not None:
+                snapshots.append(snapshot.to_dict())
+        return tuple(snapshots)
+
+    def restore_pending_protection_runtime_state():
+        """Restore saved ANSI 24/32 timers only after matching live producer epochs are re-authenticated."""
+        from core.application.protection_runtime_state import (
+            ProtectionRuntimeIdentity,
+            ProtectionRuntimeRestorePending,
+            ProtectionRuntimeStateSnapshot,
+            restore_protection_runtime_state,
+            validate_protection_runtime_state_restore,
+        )
+        pending = tuple(getattr(application, "_pending_protection_runtime_state", ()))
+        if not pending:
+            application.protection_runtime_restore_status = "NO_PENDING_RUNTIME_STATE"
+            return application.protection_runtime_restore_status
+        context = lifecycle.context
+        runtime = application.protection_runtime
+        configuration = protection_configuration_service.configuration
+        generation = lifecycle.activation_generation
+        if (
+            context is None or runtime is None or configuration is None
+            or runtime.project_id != context.project_id
+            or runtime.activation_generation != generation
+            or runtime.network is not lifecycle.network
+            or runtime.configuration is not configuration
+            or not runtime.configuration_matches_composition
+        ):
+            raise RuntimeError("Protection runtime restore requires the active, composition-matched project runtime.")
+        revision = configuration.create_snapshot(generation).content_identity
+        configured = {item.element_id: item for item in configuration.elements}
+        elements = {str(item.id): item for item in runtime.system.elements}
+        plans = []
+        for payload in pending:
+            snapshot = ProtectionRuntimeStateSnapshot.from_dict(payload)
+            source = snapshot.identity
+            element = elements.get(source.element_id)
+            item = configured.get(source.element_id)
+            if element is None or item is None:
+                raise ValueError(f"Saved Protection runtime element {source.element_id!r} is not present in the active configuration.")
+            function = element.protection_function
+            code = str(getattr(function, "function_code", "")).strip().upper()
+            settings = getattr(function, "settings", {})
+            generator_id = settings.get("generator_id") if isinstance(settings, Mapping) else None
+            if (
+                code not in {"24", "32"} or code != item.function_code
+                or str(element.relay_id) != item.relay_id
+                or generator_id != source.generator_id
+            ):
+                raise ValueError("Saved Protection runtime function, physical relay or generator identity no longer matches.")
+            inputs = function.inputs
+            input_names = ("voltage", "frequency") if code == "24" else tuple(inputs)
+            if code == "32" and len(input_names) != 1:
+                raise ValueError("ANSI 32 restore requires exactly one authenticated input channel.")
+            try:
+                selected_inputs = tuple(inputs[name] for name in input_names)
+            except KeyError as exc:
+                raise ValueError(f"Protection runtime input {exc.args[0]!r} is not composed.") from exc
+            domains = tuple(channel.timestamp_domain for channel in selected_inputs)
+            epochs = tuple(channel.producer_clock_epoch for channel in selected_inputs)
+            if not domains or any(not isinstance(value, str) or not value.strip() for value in domains):
+                raise ProtectionRuntimeRestorePending("Waiting for authenticated sample clock domains.")
+            if len(set(domains)) != 1:
+                raise ValueError("Protection runtime restore inputs do not share one timestamp domain.")
+            if any(not isinstance(value, str) or not value.strip() for value in epochs):
+                raise ProtectionRuntimeRestorePending("Waiting for authenticated producer clock epochs.")
+            maximum_gap = settings.get("max_sample_gap_seconds") if isinstance(settings, Mapping) else None
+            if isinstance(maximum_gap, bool) or not isinstance(maximum_gap, (int, float)) or maximum_gap <= 0:
+                raise ValueError("Protection runtime restore requires the configured positive maximum sample gap.")
+            current_timestamps = []
+            for index, channel in enumerate(selected_inputs):
+                sequence = channel.sample_sequence
+                timestamp = channel.timestamp
+                if (
+                    not channel.available or not channel.is_usable
+                    or isinstance(sequence, bool) or not isinstance(sequence, int)
+                    or sequence != snapshot.sample_sequences[index] + 1
+                    or isinstance(timestamp, bool) or not isinstance(timestamp, (int, float))
+                    or timestamp > snapshot.last_timestamp + maximum_gap
+                    or timestamp < snapshot.last_timestamp - float(settings.get("max_sample_skew_seconds", 0.0))
+                ):
+                    raise ProtectionRuntimeRestorePending(
+                        "Waiting for the first fresh, consecutive sample from the authenticated producer incarnation."
+                    )
+                current_timestamps.append(float(timestamp))
+            if max(current_timestamps) <= snapshot.last_timestamp:
+                raise ProtectionRuntimeRestorePending("Waiting for a sample timestamp later than the saved timer state.")
+            expected = ProtectionRuntimeIdentity(
+                project_id=context.project_id,
+                activation_generation=generation,
+                configuration_revision=revision,
+                relay_id=item.relay_id,
+                element_id=item.element_id,
+                function_code=code,
+                generator_id=generator_id,
+            )
+            validate_protection_runtime_state_restore(
+                element.protection_function, snapshot,
+                expected_identity=expected,
+                expected_timestamp_domain=domains[0],
+                expected_producer_clock_epochs=epochs,
+            )
+            plans.append((element.protection_function, snapshot, expected, domains[0], epochs))
+        # Preflight every snapshot before mutating any RelayBase runtime state.
+        for function, snapshot, expected, domain, epochs in plans:
+            restore_protection_runtime_state(
+                function, snapshot,
+                expected_identity=expected,
+                expected_timestamp_domain=domain,
+                expected_producer_clock_epochs=epochs,
+            )
+        application._pending_protection_runtime_state = ()
+        application.protection_runtime_restore_status = "RESTORED"
+        return application.protection_runtime_restore_status
+
+    application.restore_pending_protection_runtime_state = restore_pending_protection_runtime_state
+
+    def discard_incompatible_protection_runtime_state(authorization: Any):
+        """Apply a signed operator decision to discard one exact stale timer snapshot set."""
+        from core.application.protection_runtime_state import (
+            ProtectionRuntimeDispositionAuthorization,
+            ProtectionRuntimeStateSnapshot,
+            protection_runtime_snapshot_set_digest,
+        )
+        if application.protection_runtime_restore_status != "REJECTED_INCOMPATIBLE_SNAPSHOT":
+            raise PermissionError("Protection timer disposition is allowed only after an incompatible saved snapshot has been rejected.")
+        if protection_runtime_disposition_verifier is None:
+            raise PermissionError("A trusted Protection runtime disposition verifier is not configured.")
+        if not isinstance(authorization, ProtectionRuntimeDispositionAuthorization):
+            raise TypeError("authorization must be ProtectionRuntimeDispositionAuthorization.")
+        pending = tuple(getattr(application, "_pending_protection_runtime_state", ()))
+        if not pending:
+            raise PermissionError("There is no pending Protection runtime snapshot set to disposition.")
+        context = lifecycle.context
+        configuration = protection_configuration_service.configuration
+        runtime = application.protection_runtime
+        if context is None or configuration is None or runtime is None:
+            raise PermissionError("Protection runtime disposition requires the active project composition.")
+        generation = lifecycle.activation_generation
+        revision = configuration.create_snapshot(generation).content_identity
+        digest = protection_runtime_snapshot_set_digest(pending)
+        if (
+            authorization.project_id != context.project_id
+            or authorization.activation_generation != generation
+            or authorization.configuration_revision != revision
+            or authorization.snapshot_set_digest != digest
+            or runtime.project_id != context.project_id
+            or runtime.activation_generation != generation
+            or runtime.configuration is not configuration
+            or not runtime.configuration_matches_composition
+        ):
+            raise PermissionError("Protection runtime disposition authorization does not match the exact active project, revision and pending snapshot set.")
+        try:
+            verified = protection_runtime_disposition_verifier(authorization)
+        except Exception as exc:
+            raise PermissionError("Protection runtime disposition signature/authority verification failed.") from exc
+        if verified is not True:
+            raise PermissionError("Protection runtime disposition was not authenticated.")
+        configured = {item.element_id: item for item in configuration.elements}
+        elements = {str(item.id): item for item in runtime.system.elements}
+        plans = []
+        epoch_mismatch_found = False
+        for payload in pending:
+            snapshot = ProtectionRuntimeStateSnapshot.from_dict(payload)
+            identity = snapshot.identity
+            element = elements.get(identity.element_id)
+            item = configured.get(identity.element_id)
+            if (
+                identity.project_id != context.project_id
+                or identity.configuration_revision != revision
+                or identity.function_code not in {"24", "32"}
+                or element is None or item is None
+                or item.relay_id != identity.relay_id
+                or item.function_code != identity.function_code
+                or str(element.relay_id) != identity.relay_id
+            ):
+                raise ValueError("Pending Protection timer snapshot identity no longer matches the active relay configuration.")
+            if snapshot.operated_latched:
+                raise PermissionError("An operated Protection latch cannot be cleared by timer-snapshot disposition; use the dedicated relay-reset workflow.")
+            function = element.protection_function
+            inputs = function.inputs
+            names = ("voltage", "frequency") if identity.function_code == "24" else tuple(inputs)
+            if len(names) != (2 if identity.function_code == "24" else 1):
+                raise ValueError("Protection timer disposition input shape is invalid.")
+            channels = tuple(inputs[name] for name in names)
+            epochs = tuple(channel.producer_clock_epoch for channel in channels)
+            if any(not isinstance(epoch, str) or not epoch.strip() for epoch in epochs):
+                raise PermissionError("All current producer epochs must be authenticated before timer disposition.")
+            if tuple(channel.timestamp_domain for channel in channels) != (snapshot.timestamp_domain,) * len(channels):
+                raise ValueError("Protection timer disposition clock domain differs from the saved snapshot.")
+            if epochs != snapshot.producer_clock_epochs:
+                epoch_mismatch_found = True
+            prefix = f"ansi{identity.function_code}"
+            keys = (f"{prefix}_sample", f"{prefix}_pickup_started")
+            prior_state = tuple(
+                (key, function.runtime_has(key), function.runtime_get(key) if function.runtime_has(key) else None)
+                for key in keys
+            )
+            plans.append((function, prefix, identity.element_id, prior_state))
+        if not epoch_mismatch_found:
+            raise PermissionError("No producer clock-epoch mismatch exists; this disposition is not applicable.")
+        # Validate the entire target set before removing any timer baseline.
+        try:
+            for function, prefix, _, _ in plans:
+                for key in (f"{prefix}_sample", f"{prefix}_pickup_started"):
+                    if function.runtime_has(key):
+                        function.runtime_remove(key)
+        except BaseException:
+            for function, _, _, prior_state in plans:
+                for key, was_present, value in prior_state:
+                    if was_present:
+                        function.runtime_set(key, value)
+                    elif function.runtime_has(key):
+                        function.runtime_remove(key)
+            raise
+        application._pending_protection_runtime_state = ()
+        application.protection_runtime_restore_status = "DISCARDED_REINITIALIZED"
+        application._event_bus.publish(ProtectionChanged(
+            operation="runtime_snapshot_discarded_reinitialized",
+            metadata={
+                "project_id": context.project_id,
+                "activation_generation": generation,
+                "configuration_revision": revision,
+                "authorization_id": authorization.authorization_id,
+                "authorized_by": authorization.authorized_by,
+                "reason": authorization.reason,
+                "snapshot_set_digest": digest,
+                "authorization_payload_digest": authorization.signed_payload_digest,
+                "element_ids": tuple(element_id for _, _, element_id, _ in plans),
+                "producer_epoch_mismatch": True,
+                "operated_latches_preserved": True,
+            },
+        ))
+        return application.protection_runtime_restore_status
+
+    application.discard_incompatible_protection_runtime_state = discard_incompatible_protection_runtime_state
+
+    def control_snapshot_for_project(project_id: str, generation: int):
+        context = lifecycle.context
+        if (
+            context is None
+            or context.project_id != project_id
+            or lifecycle.activation_generation != generation
+        ):
+            raise RuntimeError("Control snapshot request does not match the active project activation.")
+        configuration = control_service.configuration
+        if configuration.project_id != project_id:
+            raise RuntimeError("Control configuration project_id does not match the project being saved.")
+        _validate_control_feedback_channels(
+            configuration,
+            measurement_channel_service.serialize_definitions(),
+        )
+        mapping = application.control_signal_mapping
+        mapping_owner = application._control_signal_mapping_project_id
+        if mapping is not None:
+            if mapping_owner != project_id:
+                raise RuntimeError("Control signal mapping belongs to a different project and cannot be saved.")
+            application._validate_control_signal_mapping(mapping, configuration)
+        detached_configuration = ControlConfiguration.from_dict(configuration.to_dict())
+        detached_mapping = (
+            ControlSignalMapping.from_dict(mapping.to_dict())
+            if mapping is not None else None
+        )
+        return (
+            project_id,
+            generation,
+            detached_configuration,
+            detached_mapping,
+            mapping_owner,
+        )
+
     lifecycle.configure_protection_snapshot_provider(protection_snapshot_for_project)
-    application.attach_project_lifecycle(lifecycle)
+    lifecycle.configure_protection_runtime_snapshot_provider(protection_runtime_snapshot_for_project)
+    lifecycle.configure_control_snapshot_provider(control_snapshot_for_project)
+    application.attach_project_lifecycle(
+        lifecycle,
+        measurement_activation_managed_by_project_state=True,
+    )
     # Draft initialization reads Application.presentation, which is lifecycle-owned.
     # Attach the lifecycle first so initial composition does not access an unconfigured service.
     application.set_draft_network(DraftNetwork.empty(initial_context.project_id, lifecycle.activation_generation))
@@ -1323,6 +2035,15 @@ def create_application(
             )
         return configuration
 
+    def configured_power_flow_options(configuration: PowerFlowStudyConfiguration):
+        """Translate the Study Case convergence contract into solver options."""
+        from core.solver.power_flow.solver_options import SolverOptions
+
+        return SolverOptions(
+            tolerance=configuration.tolerance,
+            max_iterations=configuration.max_iterations,
+        )
+
     def run_power_flow(request: StudyRequest, execution_context, token: StudyCancellationToken) -> Any:
         if token.cancelled:
             return None
@@ -1330,8 +2051,10 @@ def create_application(
         prepared = StudyPreparationService(execution_context).prepare_power_flow(configuration)
         if token.cancelled:
             return None
-        analysis = PowerFlowAnalysis.from_prepared(prepared)
-        numerical_result = analysis.solve()
+        analysis = PowerFlowAnalysis.from_prepared(
+            prepared, configured_power_flow_options(configuration)
+        )
+        numerical_result = analysis.solve(should_cancel=lambda: token.cancelled)
         if token.cancelled:
             return None
         if not numerical_result.success:
@@ -1356,6 +2079,7 @@ def create_application(
             voltage_min=request_configuration.get("voltage_min", 0.95),
             voltage_max=request_configuration.get("voltage_max", 1.05),
             thermal_limit=request_configuration.get("thermal_limit", 100.0),
+            should_cancel=lambda: token.cancelled,
         )
         if token.cancelled:
             return None
@@ -1489,8 +2213,13 @@ def create_application(
             prepared_power_flow = preparation.prepare_power_flow(initial_power_flow_configuration)
             if token.cancelled:
                 return None
-            initial_power_flow_analysis = PowerFlowAnalysis.from_prepared(prepared_power_flow)
-            power_flow_result = initial_power_flow_analysis.solve()
+            initial_power_flow_analysis = PowerFlowAnalysis.from_prepared(
+                prepared_power_flow,
+                configured_power_flow_options(initial_power_flow_configuration),
+            )
+            power_flow_result = initial_power_flow_analysis.solve(should_cancel=lambda: token.cancelled)
+            if token.cancelled:
+                return None
             if not bool(getattr(power_flow_result, "success", False)):
                 raise ValueError(
                     "Transient Stability initialization Power Flow did not converge; "
@@ -1507,6 +2236,48 @@ def create_application(
         network_runtime = TransientNetworkRuntime(event_state, machine_system, thermal_environment=prepared.thermal_environment, base_mva=prepared.base_mva, bus_voltage_bases_kv=prepared.bus_voltage_bases_kv)
         event_manager = EventManager()
         configure_transient_events(request, event_manager, event_state)
+        # Build the immutable scenario manifest from the exact validated runtime
+        # registrations. Scheduler metadata includes canonical targets and
+        # operation identities that cannot be reconstructed from raw UI fields.
+        from dataclasses import replace
+        from core.analysis.transient_scenario import TransientEventScenario, TransientEventScenarioItem
+        from core.analysis.transient_network import PreparedTransientStability
+
+        event_scenario = TransientEventScenario(tuple(
+            TransientEventScenarioItem(
+                event_id=event.event_id,
+                event_type=event.event_type,
+                time=event.time,
+                priority=event.priority,
+                enabled=event.enabled,
+                description=event.description,
+                metadata=dict(event.metadata),
+                operation=(
+                    None if event.operation is None else {
+                        "target_kind": event.operation.target_kind,
+                        "target_id": event.operation.target_id,
+                        "operation": event.operation.operation,
+                    }
+                ),
+            )
+            for event in event_manager.events
+        ))
+        if configuration.event_scenario.events and configuration.event_scenario != event_scenario:
+            raise ValueError(
+                "Configured TransientEventScenario does not match the validated runtime event registrations."
+            )
+        simulation_window = {
+            "start_time": configuration.start_time,
+            "end_time": configuration.end_time,
+            "dt": configuration.dt,
+        }
+        configuration = replace(configuration, event_scenario=event_scenario)
+        prepared = replace(
+            prepared,
+            event_scenario=PreparedTransientStability._event_scenario_manifest(
+                event_scenario, simulation_window
+            ),
+        )
         dae_solver = DAESolver(machine_system, network_runtime.solve, prepared.mechanical_powers, integrator=Integrator("RK4"))
         solver = TransientStabilitySolver(dae_solver, start_time=configuration.start_time, end_time=configuration.end_time, dt=configuration.dt, event_manager=event_manager)
         analysis = TransientStabilityAnalysis(
@@ -1534,6 +2305,11 @@ def recover_application(
     project_path: str | Path,
     *,
     measurement_source_verifier: Callable[[MeasurementSampleAttestation, Any, float | complex], bool] | None = None,
+    measurement_solver_result_verifier: Callable[[SolverMeasurementResultAttestation, SolverMeasurementBinding, float | complex], bool] | None = None,
+    producer_epoch_transition_verifier: Callable[[ProducerClockEpochTransitionAuthorization, Any], bool] | None = None,
+    protection_runtime_disposition_verifier: Callable[[Any], bool] | None = None,
+    protection_operator_authorization_provider: Any | None = None,
+    protection_operator_authorization_audit_sink: Any | None = None,
     measurement_clock: Callable[[], float] | None = None,
     measurement_clock_domain: str | None = None,
     max_measurement_source_clock_skew_seconds: float = 2.0,
@@ -1579,8 +2355,14 @@ def recover_application(
     replacement = create_application(
         Network(),
         measurement_source_verifier=measurement_source_verifier,
-        measurement_clock=measurement_clock,
-        measurement_clock_domain=measurement_clock_domain,
+        measurement_solver_result_verifier=measurement_solver_result_verifier,
+        producer_epoch_transition_verifier=producer_epoch_transition_verifier,
+        protection_runtime_disposition_verifier=protection_runtime_disposition_verifier,
+        protection_operator_authorization_provider=protection_operator_authorization_provider,
+        protection_operator_authorization_audit_sink=protection_operator_authorization_audit_sink,
+        protection_audit_checkpoint_signer=protection_audit_checkpoint_signer,
+        protection_audit_checkpoint_repository=protection_audit_checkpoint_repository,
+        measurement_clock=measurement_clock,        measurement_clock_domain=measurement_clock_domain,
         max_measurement_source_clock_skew_seconds=max_measurement_source_clock_skew_seconds,
         synchronism_bypass_provider=synchronism_bypass_provider,
     )

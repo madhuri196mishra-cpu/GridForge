@@ -11,7 +11,7 @@ QWidget {
     background: {{window_background}};
     color: {{text_primary}};
     font-family: "{{font_family}}";
-    font-size: {{font_size_pt}}pt;
+    font-size: {{font_size_body_pt}}pt;
 }
 
 QMainWindow {
@@ -652,7 +652,7 @@ QWidget#GridForgePanel_element_list QTableWidget { background: {{table_backgroun
 #GridForgeToolShelfCategory {
     background: transparent;
     color: {{text_secondary}};
-    font-size: 8pt;
+    font-size: {{font_size_caption_pt}}pt;
     font-weight: 600;
     padding: 4px 5px 2px;
 }
@@ -760,7 +760,7 @@ QLineEdit, QComboBox,
 QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit {
     min-height: 30px;
     padding: 5px 9px;
-    font-size: 11pt;
+    font-size: {{font_size_body_pt}}pt;
 }
 QLineEdit#EquipmentSearch,
 QLineEdit#GridForgeProjectSearch {
@@ -771,4 +771,151 @@ QPlainTextEdit, QTextEdit {
     min-height: 84px;
     padding: 7px 9px;
     font-size: 11pt;
+}
+
+/* ============================================================
+   SH-11 — shared visual hierarchy and engineering density
+   ============================================================ */
+
+/* One semantic typography scale is shared by every workspace. */
+QWidget {
+    font-size: {{font_size_body_pt}}pt;
+}
+QLabel[role="pageTitle"] {
+    color: {{text_primary}};
+    font-size: {{font_size_title_pt}}pt;
+    font-weight: 700;
+}
+QLabel[role="panelTitle"],
+QLabel[role="sectionTitle"] {
+    color: {{text_primary}};
+    font-size: {{font_size_section_pt}}pt;
+    font-weight: 600;
+}
+QLabel[role="secondaryText"] {
+    color: {{text_secondary}};
+    font-size: {{font_size_caption_pt}}pt;
+}
+QLabel[role="mutedText"] {
+    color: {{text_muted}};
+    font-size: {{font_size_caption_pt}}pt;
+}
+
+/* Normalize command, input and navigation rhythm across SLD, Control,
+   Protection, Studies, Libraries and Reports. */
+QToolBar {
+    spacing: {{space_sm_px}}px;
+    padding: {{space_xs_px}}px {{space_sm_px}}px;
+}
+QToolBar QToolButton {
+    min-height: {{toolbar_control_height_px}}px;
+}
+QPushButton {
+    min-height: {{control_height_px}}px;
+    padding: {{space_xs_px}}px {{space_lg_px}}px;
+}
+QLineEdit, QComboBox,
+QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit {
+    min-height: {{control_height_px}}px;
+    padding: {{space_xs_px}}px {{space_sm_px}}px;
+}
+QGroupBox {
+    margin-top: {{space_lg_px}}px;
+    padding: {{space_md_px}}px;
+}
+QGroupBox::title {
+    left: {{space_md_px}}px;
+    padding: 0 {{space_xs_px}}px;
+}
+QDockWidget::title {
+    min-height: {{panel_header_height_px}}px;
+    padding: {{space_xs_px}}px {{space_md_px}}px;
+}
+QTabBar::tab {
+    padding: {{space_sm_px}}px {{space_lg_px}}px;
+}
+QHeaderView::section {
+    padding: {{space_sm_px}}px {{space_md_px}}px;
+}
+
+/* The persistent project context is a compact, state-bearing indicator. */
+QLabel#GridForgeProjectState {
+    background: {{panel_background}};
+    color: {{text_secondary}};
+    border: 1px solid {{panel_border}};
+    border-radius: 4px;
+    padding: {{space_xs_px}}px {{space_md_px}}px;
+    font-size: {{font_size_caption_pt}}pt;
+    font-weight: 600;
+}
+QLabel#GridForgeProjectState[saveState="saved"] {
+    color: {{state_valid}};
+    border-color: {{state_valid}};
+}
+QLabel#GridForgeProjectState[saveState="dirty"] {
+    color: {{state_warning}};
+    border-color: {{state_warning}};
+}
+QLabel#GridForgeProjectState[saveState="inactive"] {
+    color: {{text_muted}};
+    border-color: {{separator}};
+}
+
+/* StatusPlugin keeps its existing fields and lifecycle; semantic properties
+   only alter presentation and never become a second status authority. */
+QStatusBar QLabel {
+    padding: 2px {{space_sm_px}}px;
+    border-radius: 3px;
+    font-size: {{font_size_caption_pt}}pt;
+}
+QLabel[statusRole="project"][statusState="saved"],
+QLabel[statusRole="validation"][statusState="valid"] {
+    color: {{state_valid}};
+}
+QLabel[statusRole="project"][statusState="warning"],
+QLabel[statusRole="validation"][statusState="warning"] {
+    color: {{state_warning}};
+}
+QLabel[statusRole="validation"][statusState="invalid"] {
+    color: {{state_invalid}};
+    font-weight: 600;
+}
+QLabel[statusRole="validation"][statusState="info"] {
+    color: {{state_info}};
+}
+QLabel[statusRole="project"][statusState="neutral"] {
+    color: {{text_secondary}};
+}
+/* Tool Shelf uses the same shared density and type scale as the rest of the UI. */
+#GridForgeToolShelfCategory {
+    font-size: {{font_size_caption_pt}}pt;
+    padding: {{space_sm_px}}px {{space_xs_px}}px {{space_xs_px}}px;
+}
+#GridForgeToolShelfSeparator {
+    margin: {{space_xs_px}}px {{space_sm_px}}px;
+}
+#GridForgeToolShelf QToolButton {
+    min-height: {{control_height_px}}px;
+    padding: {{space_xs_px}}px;
+}
+#GridForgeToolShelfSearch {
+    min-height: {{control_height_px}}px;
+    margin: {{space_xs_px}}px;
+}
+
+/* Selection-aware SLD contextual controls use the same active theme and
+   density tokens as the surrounding engineering workbench. */
+QWidget#SLDContextualToolStrip {
+    background: {{panel_surface}};
+    border: 1px solid {{editor_border}};
+    border-radius: 5px;
+}
+QWidget#SLDContextualToolStrip QToolButton {
+    color: {{text_primary}};
+    padding: {{space_xs_px}}px {{space_sm_px}}px;
+    border: 0;
+    min-height: {{toolbar_control_height_px}}px;
+}
+QWidget#SLDContextualToolStrip QToolButton:hover {
+    background: {{hover_background}};
 }

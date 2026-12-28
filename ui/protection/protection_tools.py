@@ -65,7 +65,9 @@ class ProtectionInteractionController:
 
     def click_node(self, node: Any) -> Any:
         if self._active_tool == "select":
-            self._selection_manager.select_single(node.object_id)
+            self._selection_manager.select_single(
+                node.object_id, domain=self._selection_manager.PROTECTION
+            )
             return None
         if self._active_tool == "inspect":
             self._selection_manager.select_single(node.object_id)

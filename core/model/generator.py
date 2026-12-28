@@ -1077,6 +1077,17 @@ class Generator(ElectricalObject, Injection):
         return numeric
 
     @classmethod
+    def _validate_optional_positive(
+        cls,
+        value: float | None,
+        name: str,
+    ) -> float | None:
+        """Validate an optional positive engineering quantity."""
+        if value is None:
+            return None
+        return cls._validate_positive(value, name)
+
+    @classmethod
     def _validate_non_negative(
         cls,
         value: float,

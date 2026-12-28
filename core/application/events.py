@@ -82,10 +82,23 @@ class ElementUpdated(ApplicationEvent):
     def __init__(self, *, element_id: str, element_type: str,
                  changes: Mapping[str, Any] | None = None,
                  correlation_id: UUID | None = None,
-                 causation_id: UUID | None = None) -> None:
+                 causation_id: UUID | None = None,
+                 metadata: Mapping[str, Any] | None = None) -> None:
+        # Keep the change set backward-compatible while promoting event
+        # provenance (project_id / activation_generation / command_id) to the
+        # top-level payload consumed by project-scoped projections.
+        payload = {
+            "element_id": element_id,
+            "element_type": element_type,
+            "changes": dict(changes or {}),
+        }
+        payload.update(dict(metadata or {}))
+        payload["element_id"] = element_id
+        payload["element_type"] = element_type
+        payload["changes"] = dict(changes or {})
         super().__init__(
             "element.updated",
-            {"element_id": element_id, "element_type": element_type, "changes": dict(changes or {})},
+            payload,
             correlation_id=correlation_id,
             causation_id=causation_id,
         )
@@ -188,6 +201,12 @@ _INSTRUMENTATION_WIRING_COLLECTIONS = (
     "signal_bindings",
     "connection_hops",
     "tag_policy",
+    "terminal_blocks",
+    "terminal_points",
+    "terminal_accessories",
+    "endpoint_bindings",
+    "ct_secondary_circuits",
+    "voltage_transformer_secondary_circuits",
 )
 
 
@@ -240,6 +259,31 @@ class InstrumentationWiringChanged(ApplicationEvent):
         })
         super().__init__(
             "instrumentation.wiring.changed",
+            payload,
+            correlation_id=correlation_id,
+            causation_id=causation_id,
+        )
+
+
+@dataclass(frozen=True)
+class CTTransientModelChanged(ApplicationEvent):
+    """Semantic fact that an engineer-authored CT transient model changed."""
+
+    def __init__(
+        self,
+        *,
+        operation: str,
+        ct_id: str,
+        correlation_id: UUID | None = None,
+        causation_id: UUID | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        if not isinstance(ct_id, str) or not ct_id.strip():
+            raise ValueError("ct_id must be a non-empty string.")
+        payload = dict(metadata or {})
+        payload.update({"operation": operation, "ct_id": ct_id.strip()})
+        super().__init__(
+            "measurement.ct_transient_model_changed",
             payload,
             correlation_id=correlation_id,
             causation_id=causation_id,
@@ -327,6 +371,11 @@ class ProjectLoaded(_OperationEvent):
     _EVENT_TYPE = "project.loaded"
 
 
+class ProjectTransitionFailed(_OperationEvent):
+    """A project activation transaction failed; metadata describes rollback state."""
+    _EVENT_TYPE = "project.transition_failed"
+
+
 class ProjectSaved(_OperationEvent):
     _EVENT_TYPE = "project.saved"
 
@@ -338,6 +387,15 @@ class ProjectClosed(_OperationEvent):
 class StudyCaseCreated(_OperationEvent):
     """A structured, runnable Study Case was registered in Application scope."""
     _EVENT_TYPE = "study.case_created"
+
+
+class StudyCaseUpdated(_OperationEvent):
+    """An existing Application-owned Study Case definition was revised."""
+    _EVENT_TYPE = "study.case_updated"
+
+
+class StudyQueued(_OperationEvent):
+    _EVENT_TYPE = "study.queued"
 
 
 class StudyStarted(_OperationEvent):
@@ -381,10 +439,10 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "ApplicationEvent", "ElementCreated", "ElementRemoved", "ElementUpdated",
-    "TopologyChanged", "NetworkChanged", "SimpleWireConnectionCreated", "SimpleWireConnectionRemoved", "MeasurementChannelChanged", "InstrumentationWiringChanged", "ProtectionChanged", "SLDPresentationChanged", "OperationCompleted",
+    "TopologyChanged", "NetworkChanged", "SimpleWireConnectionCreated", "SimpleWireConnectionRemoved", "MeasurementChannelChanged", "InstrumentationWiringChanged", "ProtectionChanged", "CTTransientModelChanged", "SLDPresentationChanged", "OperationCompleted",
     "ProtectionTripRequested",
-    "ProjectLoaded", "ProjectSaved", "ProjectClosed", "DraftChanged",
-    "StudyCaseCreated", "StudyStarted", "StudyCompleted", "StudyFailed", "StudyCancelled", "ValidationChanged",
+    "ProjectLoaded", "ProjectSaved", "ProjectClosed", "ProjectTransitionFailed", "DraftChanged",
+    "StudyCaseCreated", "StudyQueued", "StudyStarted", "StudyCompleted", "StudyFailed", "StudyCancelled", "ValidationChanged",
     "ControlComponentCreated", "ControlComponentUpdated", "ControlComponentRemoved",
     "ControlConnectionCreated", "ControlConnectionRemoved", "ControlDependencyCreated", "ControlDependencyRemoved",
     "ControlProgramChanged", "ControlStateChanged", "ControlExecutionStarted", "ControlExecutionCompleted",

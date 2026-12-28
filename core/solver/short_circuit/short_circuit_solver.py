@@ -617,6 +617,10 @@ class ShortCircuitSolver:
                 transformer_id: dict(records)
                 for transformer_id, records in solution.transformer_delta_loop_currents_a.items()
             },
+            "transformer_earth_return": {
+                winding_id: dict(record)
+                for winding_id, record in solution.transformer_earth_return_reconciliation.items()
+            },
             "conductor_current_status": status,
             "conductor_current_diagnostics": diagnostics,
             "contribution_status": ContributionStatus.UNAVAILABLE,
@@ -639,6 +643,10 @@ class ShortCircuitSolver:
             transformer_delta_loop_currents={
                 transformer_id: dict(records)
                 for transformer_id, records in solution.transformer_delta_loop_currents_a.items()
+            },
+            transformer_earth_return={
+                winding_id: dict(record)
+                for winding_id, record in solution.transformer_earth_return_reconciliation.items()
             },
             conductor_current_status=status,
             conductor_current_diagnostics=diagnostics,

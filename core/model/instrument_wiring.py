@@ -718,6 +718,10 @@ class VoltageTransformerSecondaryCircuit:
                      "earth_accessory_id", "earth_secondary_terminal_point_id",
                      "earth_pe_terminal_point_id"):
             object.__setattr__(self, name, _required_text(getattr(self, name), name))
+        # Phase participates in circuit uniqueness and MeasurementChannel
+        # matching; normalize at the domain boundary so "a" and "A" cannot
+        # become distinct identities for the same physical phase.
+        object.__setattr__(self, "phase", self.phase.upper())
         if not isinstance(self.transformer_kind, VoltageTransformerKind):
             raise TypeError("transformer_kind must be a VoltageTransformerKind.")
         if not isinstance(self.state, VoltageTransformerSecondaryState):
@@ -754,6 +758,52 @@ class VoltageTransformerSecondaryCircuit:
             raise ValueError("PT/CVT fuse input and output terminal points must be distinct.")
         if self.earth_secondary_terminal_point_id == self.earth_pe_terminal_point_id:
             raise ValueError("PT/CVT earth link must connect a secondary point to a distinct PE point.")
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentationWiringFinding:
+    """Structured Core finding for a physical instrumentation circuit."""
+
+    code: str
+    severity: str
+    message: str
+    circuit_id: str
+    equipment_id: str
+    target_kind: str
+    target_id: str
+    leg: str | None = None
+    evidence: tuple[str, ...] = ()
+    corrective_action: str = ""
+
+    def __post_init__(self) -> None:
+        for name in ("code", "severity", "message", "circuit_id", "equipment_id", "target_kind", "target_id"):
+            object.__setattr__(self, name, _required_text(getattr(self, name), name))
+        if self.severity not in {"INFO", "WARNING", "ERROR"}:
+            raise ValueError("severity must be INFO, WARNING or ERROR.")
+        if self.leg is not None and self.leg not in {"A", "B"}:
+            raise ValueError("leg must be A, B or None.")
+        object.__setattr__(self, "evidence", tuple(_required_text(value, "evidence") for value in self.evidence))
+        object.__setattr__(self, "corrective_action", str(self.corrective_action).strip())
+
+
+@dataclass(frozen=True, slots=True)
+class VoltageTransformerSecondaryCircuitDiagnostics:
+    """Core validation result for one PT/CVT secondary circuit."""
+
+    circuit_id: str
+    transformer_id: str
+    status: str
+    findings: tuple[InstrumentationWiringFinding, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "circuit_id", _required_text(self.circuit_id, "circuit_id"))
+        object.__setattr__(self, "transformer_id", _required_text(self.transformer_id, "transformer_id"))
+        if self.status not in {"HEALTHY", "ISOLATED", "INVALID", "UNKNOWN"}:
+            raise ValueError("status must be HEALTHY, ISOLATED, INVALID or UNKNOWN.")
+        findings = tuple(self.findings)
+        if any(not isinstance(item, InstrumentationWiringFinding) for item in findings):
+            raise TypeError("findings must contain InstrumentationWiringFinding values.")
+        object.__setattr__(self, "findings", findings)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1302,6 +1352,152 @@ class InstrumentationWiringInventory:
                         f"CT secondary circuit '{circuit.id}' shorting link must bridge the CT-side S1/S2 test-disconnect poles."
                     )
 
+    def diagnose_voltage_transformer_secondary_circuits(
+        self,
+    ) -> tuple[VoltageTransformerSecondaryCircuitDiagnostics, ...]:
+        """Return structured hop/accessory-state findings for PT/CVT circuits.
+
+        Inventory construction already enforces carrier ownership, ordered route
+        continuity, fuse/earth conductive pairs and service-state constraints.
+        This read-only diagnostic adds the remaining physical-hop evidence check
+        without making the UI reimplement domain rules.
+        """
+        carriers = {item.id: item for item in (*self.cores, *self.panel_wires)}
+        accessories = {item.id: item for item in self.terminal_accessories}
+        results: list[VoltageTransformerSecondaryCircuitDiagnostics] = []
+        active_statuses = _ACTIVE_LIFECYCLE_STATUSES
+
+        for circuit in self.voltage_transformer_secondary_circuits:
+            findings: list[InstrumentationWiringFinding] = []
+            for leg, carrier_ids in (
+                ("A", circuit.a_carrier_ids),
+                ("B", circuit.b_carrier_ids),
+            ):
+                for carrier_id in carrier_ids:
+                    carrier = carriers[carrier_id]
+                    for segment_index, (left, right) in enumerate(
+                        zip(carrier.terminal_path, carrier.terminal_path[1:]), start=1
+                    ):
+                        wanted = frozenset((
+                            left.canonical_identity,
+                            right.canonical_identity,
+                        ))
+                        matches = tuple(
+                            hop for hop in self.connection_hops
+                            if hop.carrier_id == carrier_id
+                            and frozenset((
+                                hop.from_terminal.canonical_identity,
+                                hop.to_terminal.canonical_identity,
+                            )) == wanted
+                        )
+                        active = tuple(
+                            hop for hop in matches
+                            if hop.lifecycle_status in active_statuses
+                        )
+                        if len(active) == 1:
+                            continue
+                        if len(active) > 1:
+                            code = "PHYSICAL_HOP_AMBIGUOUS"
+                            message = (
+                                f"PT/CVT {leg} route carrier {carrier_id} segment "
+                                f"{segment_index} has multiple active physical hops."
+                            )
+                            evidence = tuple(hop.id for hop in active)
+                            action = "Reconcile duplicate active hop identities and retain one authoritative physical connection."
+                        elif matches:
+                            code = "PHYSICAL_HOP_INACTIVE"
+                            message = (
+                                f"PT/CVT {leg} route carrier {carrier_id} segment "
+                                f"{segment_index} has no active physical hop."
+                            )
+                            evidence = tuple(
+                                f"{hop.id}:{hop.lifecycle_status}" for hop in matches
+                            )
+                            action = "Restore or replace the physical hop through the Application wiring revision workflow."
+                        else:
+                            code = "PHYSICAL_HOP_MISSING"
+                            message = (
+                                f"PT/CVT {leg} route carrier {carrier_id} segment "
+                                f"{segment_index} has no registered physical hop."
+                            )
+                            evidence = (
+                                f"{left.canonical_identity}",
+                                f"{right.canonical_identity}",
+                            )
+                            action = "Register exactly one active PhysicalConnectionHop for this carrier segment."
+                        findings.append(InstrumentationWiringFinding(
+                            code=code,
+                            severity="ERROR",
+                            message=message,
+                            circuit_id=circuit.id,
+                            equipment_id=circuit.transformer_id,
+                            target_kind="carrier",
+                            target_id=carrier_id,
+                            leg=leg,
+                            evidence=evidence,
+                            corrective_action=action,
+                        ))
+
+            fuse = accessories[circuit.fuse_accessory_id]
+            if fuse.state is TerminalAccessoryState.OPEN:
+                findings.append(InstrumentationWiringFinding(
+                    code="PTCVT_FUSE_OPEN",
+                    severity="INFO",
+                    message="The declared PT/CVT secondary fuse link is intentionally open.",
+                    circuit_id=circuit.id,
+                    equipment_id=circuit.transformer_id,
+                    target_kind="accessory",
+                    target_id=fuse.id,
+                    evidence=(f"fused_leg={circuit.fused_leg}", f"state={fuse.state.value}"),
+                    corrective_action="Confirm the authorized isolation state before returning the secondary circuit to service.",
+                ))
+
+            earth = accessories[circuit.earth_accessory_id]
+            if earth.state is TerminalAccessoryState.OPEN:
+                findings.append(InstrumentationWiringFinding(
+                    code="PTCVT_PE_BOND_OPEN",
+                    severity="ERROR",
+                    message="The declared PT/CVT secondary protective-earth link is open.",
+                    circuit_id=circuit.id,
+                    equipment_id=circuit.transformer_id,
+                    target_kind="accessory",
+                    target_id=earth.id,
+                    evidence=(
+                        f"secondary_point={circuit.earth_secondary_terminal_point_id}",
+                        f"pe_point={circuit.earth_pe_terminal_point_id}",
+                    ),
+                    corrective_action="Reconcile the protective-earth link through the Application wiring workflow and revalidate the circuit.",
+                ))
+
+            if circuit.state is VoltageTransformerSecondaryState.ISOLATED:
+                findings.append(InstrumentationWiringFinding(
+                    code="PTCVT_CIRCUIT_ISOLATED",
+                    severity="INFO",
+                    message="The PT/CVT secondary circuit is declared isolated.",
+                    circuit_id=circuit.id,
+                    equipment_id=circuit.transformer_id,
+                    target_kind="circuit",
+                    target_id=circuit.id,
+                    evidence=(f"state={circuit.state.value}",),
+                    corrective_action="Review the project isolation state and authorized switching procedure.",
+                ))
+
+            if any(item.severity == "ERROR" for item in findings):
+                status = "INVALID"
+            elif circuit.state is VoltageTransformerSecondaryState.ISOLATED:
+                status = "ISOLATED"
+            elif circuit.state is VoltageTransformerSecondaryState.IN_SERVICE:
+                status = "HEALTHY"
+            else:
+                status = "UNKNOWN"
+            results.append(VoltageTransformerSecondaryCircuitDiagnostics(
+                circuit_id=circuit.id,
+                transformer_id=circuit.transformer_id,
+                status=status,
+                findings=tuple(findings),
+            ))
+        return tuple(results)
+
     @staticmethod
     def _validate_unique_tags(records: tuple, label: str) -> None:
         tags = [record.tag for record in records]
@@ -1333,6 +1529,8 @@ __all__ = [
     "VoltageTransformerKind",
     "VoltageTransformerSecondaryState",
     "VoltageTransformerSecondaryCircuit",
+    "InstrumentationWiringFinding",
+    "VoltageTransformerSecondaryCircuitDiagnostics",
     "WiringTagSeries",
     "WiringTagPolicy",
     "InstrumentationWiringInventory",

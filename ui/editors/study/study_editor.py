@@ -6,13 +6,14 @@
 """Canonical Study/Results Area editor."""
 
 from __future__ import annotations
-from ui.core.qt import QLabel, QHBoxLayout, QSplitter, QVBoxLayout, QWidget, Qt
+from ui.core.qt import QLabel, QHBoxLayout, QSplitter, QVBoxLayout, QWidget, Qt, Signal
 from ui.editors.common.editor_host import EditorRegionFrame
 from ui.editors.common.tool_shelf import ToolShelf, ToolSettingsPanel
 from ui.tools.tool_definition import contextual_tool_definitions
 
 
 class StudyEditor(QWidget):
+    workspace_preferences_changed = Signal()
     editor_type = "study"
     DEFAULT_REGION_ID = "canvas"
 
@@ -89,8 +90,92 @@ class StudyEditor(QWidget):
         self._tool_settings = tool_settings_widget
         self._editor_context = None
         self._region_splitters = {"body": body, "left": left, "center": center, "sidebar": sidebar, "bottom": bottom}
+        for splitter in self._region_splitters.values():
+            splitter.splitterMoved.connect(lambda *_args: self.workspace_preferences_changed.emit())
 
 
+    def workspace_region_visibility(self) -> dict[str, bool]:
+        """Capture effective visibility for canonical workspace regions."""
+        editor = getattr(self._editor_context, "editor", None)
+        allowed = {region.region_id for region in getattr(editor, "regions", ())}
+        return {
+            region_id: bool(self.region_visibility(region_id))
+            if callable(getattr(self, "region_visibility", None))
+            else not frame.isHidden()
+            for region_id, frame in self._region_widgets.items()
+            if frame is not None and region_id in allowed
+        }
+
+    def workspace_splitter_sizes(self) -> dict[str, tuple[int, ...]]:
+        """Capture actual child dimensions for each stable editor splitter."""
+        return {
+            splitter_id: tuple(int(value) for value in splitter.sizes())
+            for splitter_id, splitter in self._region_splitters.items()
+            if splitter is not None and splitter.count() >= 2 and sum(int(value) for value in splitter.sizes()) > 0
+        }
+
+    def reset_workspace_preferences(self, definition: object) -> None:
+        """Discard user overrides so canonical workspace defaults are restored."""
+        if hasattr(self, "_region_user_overrides"):
+            self._region_user_overrides.clear()
+            self._region_user_visibility.clear()
+            self._restore_visibility.clear()
+        for region in getattr(definition, "regions", ()) or ():
+            region_id = getattr(region, "region_id", "")
+            frame = self._region_widgets.get(region_id)
+            if frame is not None and region_id not in {"header", "canvas", "status"}:
+                if callable(getattr(self, "set_region_visible", None)):
+                    self.set_region_visible(region_id, bool(getattr(region, "visible", True)), user=False)
+                else:
+                    frame.setVisible(bool(getattr(region, "visible", True)))
+
+    def apply_workspace_preferences(self, *, region_visibility: object = None, splitter_sizes: object = None) -> None:
+        """Apply validated, workspace-compatible presentation overrides."""
+        if region_visibility is not None and not isinstance(region_visibility, dict):
+            raise TypeError("region_visibility must be a mapping.")
+        if splitter_sizes is not None and not isinstance(splitter_sizes, dict):
+            raise TypeError("splitter_sizes must be a mapping.")
+        visibility = region_visibility or {}
+        sizes_by_splitter = splitter_sizes or {}
+
+        for region_id, visible in visibility.items():
+            if type(visible) is not bool:
+                raise TypeError(f"Visibility for {region_id!r} must be bool.")
+            frame = self._region_widgets.get(region_id)
+            if frame is None:
+                raise ValueError(f"Workspace region {region_id!r} is not realized.")
+            if region_id in {"header", "canvas", "status"}:
+                if not visible:
+                    raise ValueError(f"Structural region {region_id!r} cannot be hidden.")
+                continue
+            setter = getattr(self, "set_region_visible", None)
+            if callable(setter):
+                setter(region_id, visible, user=True)
+            else:
+                frame.setVisible(visible)
+
+        for splitter_id, supplied_sizes in sizes_by_splitter.items():
+            splitter = self._region_splitters.get(splitter_id)
+            if splitter is None:
+                raise ValueError(f"Unsupported workspace splitter {splitter_id!r}.")
+            if not isinstance(supplied_sizes, (tuple, list)):
+                raise TypeError(f"Splitter {splitter_id!r} sizes must be a sequence.")
+            sizes = list(supplied_sizes)
+            if len(sizes) != splitter.count():
+                raise ValueError(f"Splitter {splitter_id!r} child count is incompatible.")
+            if any(type(value) is not int or value < 0 or value > 20000 for value in sizes):
+                raise ValueError(f"Splitter {splitter_id!r} contains invalid dimensions.")
+            if sum(sizes) <= 0:
+                raise ValueError(f"Splitter {splitter_id!r} dimensions have no positive extent.")
+            horizontal = splitter.orientation() == Qt.Orientation.Horizontal
+            for index, value in enumerate(sizes):
+                child = splitter.widget(index)
+                minimum = child.minimumWidth() if horizontal else child.minimumHeight()
+                if value > 0 and value < minimum:
+                    raise ValueError(
+                        f"Splitter {splitter_id!r} child {index} is below its minimum extent."
+                    )
+            splitter.setSizes(sizes)
     def region_widget(self, region_id: str) -> QWidget | None:
         return self._region_widgets.get(region_id)
 
@@ -100,9 +185,11 @@ class StudyEditor(QWidget):
         for region in getattr(definition, "regions", ()) or ():
             region_id = getattr(region, "region_id", "")
             frame = self._region_widgets.get(region_id)
+            if frame is not None and region_id not in {"header", "canvas", "status"}:
+                frame.setVisible(bool(getattr(region, "visible", True)))
             minimum = int(getattr(region, "minimum_size", 0) or 0)
             if frame is not None:
-                if region_id in {"tool_shelf", "sidebar"}:
+                if region_id in {"tool_shelf", "explorer", "sidebar"}:
                     frame.setMinimumWidth(minimum)
                 elif region_id in {"header", "tool_settings", "diagnostics", "status"}:
                     frame.setMinimumHeight(minimum)

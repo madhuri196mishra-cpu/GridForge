@@ -14,12 +14,30 @@ from core.protection import (
     get_protection_function,
     list_protection_functions,
 )
+from ui.styling.presentation_style import resolve_style_tokens
+
+
+def _accessible(
+    widget: Any,
+    name: str,
+    description: str,
+    *,
+    focusable: bool = True,
+) -> None:
+    """Apply a consistent accessible name, description and focus policy."""
+    widget.setAccessibleName(name)
+    widget.setAccessibleDescription(description)
+    widget.setFocusPolicy(
+        Qt.FocusPolicy.StrongFocus if focusable else Qt.FocusPolicy.NoFocus
+    )
+
 from ui.core.qt import (
     QChart,
     QChartView,
     QGroupBox,
     QLabel,
     QLineSeries,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     Qt,
@@ -29,17 +47,40 @@ from ui.core.qt import (
 )
 
 
+def _active_project_scope(application: Any) -> tuple[str, int] | None:
+    """Capture the active project identity for Protection read-model panels."""
+    try:
+        lifecycle = application.project_lifecycle
+        context = lifecycle.context
+        if not lifecycle.has_project or lifecycle.state != "ACTIVE" or context is None:
+            return None
+        generation = int(lifecycle.activation_generation)
+        if generation <= 0:
+            return None
+        return str(context.project_id), generation
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return None
+
+
 class ProtectionFunctionCatalogPanel(QGroupBox):
     """Display every canonical ANSI function and its actual implementation status."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("ANSI Protection Function Catalogue", parent)
+        tokens = resolve_style_tokens()
         self._table = QTableWidget(0, 5, self)
         self._table.setHorizontalHeaderLabels(
             ("ANSI", "Function", "Implementation", "Input contract", "Creation policy")
         )
         self._table.setWordWrap(True)
+        self._table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        _accessible(self._table, "ANSI protection function catalogue", "Read-only catalogue of ANSI function codes, implementation status, input contracts and creation policy.")
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(
+            tokens.space_md_px, tokens.space_md_px,
+            tokens.space_md_px, tokens.space_md_px,
+        )
+        layout.setSpacing(tokens.space_sm_px)
         layout.addWidget(self._table)
         self.refresh()
 
@@ -89,10 +130,12 @@ class ProtectionTCCPanel(QGroupBox):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__("Time-Current Characteristic (TCC)", parent)
+        tokens = resolve_style_tokens()
         self._application = application
         self._selection_manager = selection_manager
         self._summary = QLabel("Select an ANSI 51 or 51N relay with complete settings.", self)
         self._summary.setWordWrap(True)
+        _accessible(self._summary, "Protection TCC status", "Explains the selected relay and the availability or limitations of its time-current characteristic data.", focusable=False)
         self._chart = QChart()
         self._chart.setTitle("IEC 60255 / IEEE C37.112 inverse-time characteristics")
         self._chart.legend().setVisible(True)
@@ -105,14 +148,32 @@ class ProtectionTCCPanel(QGroupBox):
         self._chart.addAxis(self._chart_x_axis, Qt.AlignmentFlag.AlignBottom)
         self._chart.addAxis(self._chart_y_axis, Qt.AlignmentFlag.AlignLeft)
         self._chart_view = QChartView(self._chart, self)
-        self._chart_view.setMinimumHeight(260)
+        self._chart_view.setMinimumHeight(tokens.protection_tcc_chart_min_height_px)
+        self._chart_view.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        _accessible(self._chart_view, "Protection time-current characteristic plot", "Read-only logarithmic plot of current in amperes against operating time in seconds for the selected relay elements.")
         self._table = QTableWidget(0, 5, self)
         self._table.setHorizontalHeaderLabels(("Function element", "Curve", "Current multiple", "Current (A)", "Operating time (s)"))
         self._table.setWordWrap(True)
+        self._table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        _accessible(self._table, "Protection TCC sample table", "Read-only IEC or IEEE curve samples by function element, current multiple, current and operating time.")
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(
+            tokens.space_md_px, tokens.space_md_px,
+            tokens.space_md_px, tokens.space_md_px,
+        )
+        layout.setSpacing(tokens.space_sm_px)
         layout.addWidget(self._summary)
-        layout.addWidget(self._chart_view, 2)
-        layout.addWidget(self._table, 1)
+        self._analysis_splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self._analysis_splitter.setObjectName("ProtectionTCCAnalysisSplitter")
+        self._analysis_splitter.setChildrenCollapsible(False)
+        self._chart_view.setObjectName("ProtectionTCCCurveView")
+        self._table.setObjectName("ProtectionTCCSampleTable")
+        self._table.setMinimumHeight(120)
+        self._analysis_splitter.addWidget(self._chart_view)
+        self._analysis_splitter.addWidget(self._table)
+        self._analysis_splitter.setStretchFactor(0, 2)
+        self._analysis_splitter.setStretchFactor(1, 1)
+        layout.addWidget(self._analysis_splitter, 1)
         selection_manager.selection_changed.connect(self._on_selection_changed)
         self.refresh()
 
@@ -128,9 +189,14 @@ class ProtectionTCCPanel(QGroupBox):
     def refresh(self) -> None:
         self._table.setRowCount(0)
         self._chart.removeAllSeries()
+        project_scope = _active_project_scope(self._application)
+        if project_scope is None:
+            self._summary.setText("No active project; Protection TCC results are unavailable.")
+            return
         selected = self._selection_manager.selected_ids
         if not selected:
-            self._summary.setText("Select a relay to inspect its configured inverse-time function TCCs.")
+            if _active_project_scope(self._application) == project_scope:
+                self._summary.setText("Select a relay to inspect its configured inverse-time function TCCs.")
             return
         relay_id = str(selected[0]).split(":", 1)[0]
         try:
@@ -139,7 +205,10 @@ class ProtectionTCCPanel(QGroupBox):
                 relay_id=relay_id
             )
         except RuntimeError:
-            self._summary.setText("Protection read boundary unavailable.")
+            if _active_project_scope(self._application) == project_scope:
+                self._summary.setText("Protection read boundary unavailable.")
+            return
+        if _active_project_scope(self._application) != project_scope:
             return
         relay = next(
             (item for item in protection.relays if str(item.object_id) == relay_id),
@@ -231,6 +300,8 @@ class ProtectionTCCPanel(QGroupBox):
             summary = f"Relay {relay_id}: no eligible ANSI 51/51N TCC was generated."
         if notices:
             summary += "\n\n" + "\n".join(notices)
+        if _active_project_scope(self._application) != project_scope:
+            return
         self._summary.setText(summary)
 
 
@@ -249,13 +320,17 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
 
     def __init__(self, *, application: Any, parent: QWidget | None = None) -> None:
         super().__init__("Protection Coordination Study Results", parent)
+        tokens = resolve_style_tokens()
         self._application = application
         self._in_progress_study_ids: set[str] = set()
         self._summary = QLabel("No Protection Study coordination results are available.", self)
         self._summary.setWordWrap(True)
+        _accessible(self._summary, "Protection coordination result status", "Reports whether current, completed, evidence-eligible Protection Study coordination results are available.", focusable=False)
         self._table = QTableWidget(0, len(self._COLUMNS), self)
         self._table.setHorizontalHeaderLabels(self._COLUMNS)
         self._table.setWordWrap(True)
+        self._table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        _accessible(self._table, "Protection coordination grading table", "Read-only coordination grades including downstream and upstream operating points, breaker clearing, CTI, tolerance assessment and timing evidence.")
         self._plot = QChart()
         self._plot.setTitle("Study-driven coordination operating points and supplied timing bounds")
         self._plot.legend().setVisible(True)
@@ -268,11 +343,27 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
         self._plot.addAxis(self._plot_x_axis, Qt.AlignmentFlag.AlignBottom)
         self._plot.addAxis(self._plot_y_axis, Qt.AlignmentFlag.AlignLeft)
         self._plot_view = QChartView(self._plot, self)
-        self._plot_view.setMinimumHeight(280)
+        self._plot_view.setMinimumHeight(tokens.protection_coordination_plot_min_height_px)
+        self._plot_view.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        _accessible(self._plot_view, "Protection coordination operating-point plot", "Read-only logarithmic plot of study-derived downstream and upstream function operating points and supplied timing bounds.")
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(
+            tokens.space_md_px, tokens.space_md_px,
+            tokens.space_md_px, tokens.space_md_px,
+        )
+        layout.setSpacing(tokens.space_sm_px)
         layout.addWidget(self._summary)
-        layout.addWidget(self._plot_view, 1)
-        layout.addWidget(self._table, 1)
+        self._analysis_splitter = QSplitter(Qt.Orientation.Vertical, self)
+        self._analysis_splitter.setObjectName("ProtectionCoordinationAnalysisSplitter")
+        self._analysis_splitter.setChildrenCollapsible(False)
+        self._plot_view.setObjectName("ProtectionCoordinationPlotView")
+        self._table.setObjectName("ProtectionCoordinationEvidenceTable")
+        self._table.setMinimumHeight(140)
+        self._analysis_splitter.addWidget(self._plot_view)
+        self._analysis_splitter.addWidget(self._table)
+        self._analysis_splitter.setStretchFactor(0, 1)
+        self._analysis_splitter.setStretchFactor(1, 1)
+        layout.addWidget(self._analysis_splitter, 1)
         self.refresh()
 
     @staticmethod
@@ -314,34 +405,32 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
 
     def refresh(self) -> None:
         self._table.setRowCount(0)
+        project_scope = _active_project_scope(self._application)
+        if project_scope is None:
+            self._summary.setText("No active project; Protection Study coordination results are hidden.")
+            self._refresh_coordination_plot([])
+            return
         reader = getattr(self._application, "read_study_results", None)
         if not callable(reader):
-            self._summary.setText("Application does not expose the Protection Study result read model.")
+            if _active_project_scope(self._application) == project_scope:
+                self._summary.setText("Application does not expose the Protection Study result read model.")
             return
         try:
             results = tuple(reader())
         except Exception as exc:
-            self._summary.setText(f"Protection Study results unavailable: {type(exc).__name__}: {exc}")
+            if _active_project_scope(self._application) == project_scope:
+                self._summary.setText(f"Protection Study results unavailable: {type(exc).__name__}: {exc}")
+            return
+        if _active_project_scope(self._application) != project_scope:
             return
 
         rows: list[tuple[str, ...]] = []
         plot_records: list[dict[str, Any]] = []
         stale_rows = 0
+        ineligible_rows = 0
         in_progress_rows = 0
         reports_seen = 0
-        lifecycle = getattr(self._application, "project_lifecycle", None)
-        context = getattr(lifecycle, "context", None) if lifecycle is not None else None
-        if (
-            lifecycle is None
-            or context is None
-            or not getattr(lifecycle, "has_project", False)
-            or getattr(lifecycle, "state", None) != "ACTIVE"
-        ):
-            self._summary.setText("No active project; Protection Study coordination results are hidden.")
-            self._refresh_coordination_plot([])
-            return
-        active_project_id = str(context.project_id)
-        active_generation = int(lifecycle.activation_generation)
+        active_project_id, active_generation = project_scope
 
         for result in results:
             if str(getattr(result, "study_type", "")).strip().lower() != "protection":
@@ -358,6 +447,10 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                 continue
             current = bool(getattr(result, "current", False))
             completed = str(getattr(result, "status", "")).strip().lower() == "completed"
+            evidence_eligible = bool(getattr(result, "evidence_eligible", False))
+            if not evidence_eligible:
+                ineligible_rows += 1
+                continue
             if not current or not completed:
                 stale_rows += 1
                 continue
@@ -417,6 +510,8 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
 
         # Include study identity in the first visible column without inventing
         # relationships: each row is copied from one explicit Core grade.
+        if _active_project_scope(self._application) != project_scope:
+            return
         self._table.setColumnCount(len(self._COLUMNS) + 1)
         self._table.setHorizontalHeaderLabels(("Study ID",) + self._COLUMNS)
         self._table.setRowCount(len(rows))
@@ -427,16 +522,20 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
         self._summary.setText(
             f"{len(rows)} explicit coordination grade(s) from {reports_seen} current, "
             f"completed Protection Study report(s). {stale_rows} non-current or "
-            "non-completed Protection result(s) and "
+            "non-completed Protection result(s), "
+            f"{ineligible_rows} evidence-ineligible result(s), and "
             f"{in_progress_rows} result(s) superseded by an in-progress rerun were excluded. "
             "Tolerance CTI and reason "
             "and typed manufacturer/test timing envelopes are taken directly from the "
             "immutable Core grade. Evidence references are provenance labels, not authentication."
             if rows else
             "No current, completed Protection Study contains a static coordination report. "
-            f"{stale_rows} non-current or non-completed Protection result(s) and "
+            f"{stale_rows} non-current or non-completed Protection result(s), "
+            f"{ineligible_rows} evidence-ineligible result(s), and "
             f"{in_progress_rows} result(s) superseded by an in-progress rerun were excluded."
         )
+        if _active_project_scope(self._application) != project_scope:
+            return
         self._refresh_coordination_plot(plot_records)
 
     def _refresh_coordination_plot(self, records: list[dict[str, Any]]) -> None:

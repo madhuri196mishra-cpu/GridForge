@@ -223,3 +223,46 @@ def test_typed_diagnostic_navigation_rejects_stale_draft_revision(monkeypatch):
 
     assert selected == []
     assert "older draft revision" in panel._validation_label.text
+
+
+
+def test_inspector_apply_action_requires_an_inspectable_editable_parameter():
+    from ui.projection.projection_state import EngineeringParameterState
+
+    unavailable = EngineeringParameterState(
+        parameter_id="nominal_voltage_kv",
+        value=None,
+        datatype="float",
+        editable=True,
+        inspectable=False,
+    )
+    derived = EngineeringParameterState(
+        parameter_id="calculated_impedance",
+        value=0.12,
+        datatype="float",
+        editable=True,
+        derived=True,
+        inspectable=True,
+    )
+    read_only = EngineeringParameterState(
+        parameter_id="equipment_class",
+        value="BUS",
+        datatype="string",
+        editable=False,
+        inspectable=True,
+    )
+    editable = EngineeringParameterState(
+        parameter_id="nominal_voltage_kv",
+        value=11.0,
+        unit="kV",
+        datatype="float",
+        editable=True,
+        inspectable=True,
+    )
+
+    can_apply = default_panels.PropertiesPanelWidget._has_applicable_parameter_edits
+
+    assert can_apply((unavailable,)) is False
+    assert can_apply((derived,)) is False
+    assert can_apply((read_only,)) is False
+    assert can_apply((unavailable, derived, read_only, editable)) is True

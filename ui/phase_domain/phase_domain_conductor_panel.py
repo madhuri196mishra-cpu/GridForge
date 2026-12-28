@@ -11,12 +11,14 @@ from core.network.phase_domain_conductor_network import (
     PhaseDomainConductorNode,
     PhaseDomainNodeKind,
 )
+from ui.styling import resolve_style_tokens
 from ui.core.qt import (
     QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
     QListWidget, QListWidgetItem, QLineEdit, QPushButton, QTabWidget,
     QVBoxLayout, QWidget, Qt,
 )
 from ui.phase_domain.phase_domain_conductor_editor import PhaseDomainConductorEditorSession
+from ui.projection.projection_state import active_project_activation_scope, is_project_activation_current
 
 
 class PhaseDomainConductorPanel(QWidget):
@@ -27,12 +29,22 @@ class PhaseDomainConductorPanel(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("PhaseDomainConductorInspector")
+        self.setAccessibleName("Phase-domain physical conductor inspector")
+        self.setAccessibleDescription(
+            "Inspect and author explicit physical-conductor graph nodes and impedance-bearing segments. "
+            "Project activation and Application/Core validation govern all edits."
+        )
         self._session: PhaseDomainConductorEditorSession | None = None
+        self._application: Any | None = None
+        self._project_scope: tuple[str, int] | None = None
         self._terminal_references: tuple[Any, ...] = ()
         self._editing_node_id: str | None = None
         self._editing_connection_id: str | None = None
 
         self._tabs = QTabWidget(self)
+        self._tabs.setAccessibleName("Phase-domain conductor workflow tabs")
+        self._tabs.setAccessibleDescription("Navigate the physical-conductor graph overview, node authoring and segment authoring.")
+        self._tabs.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._overview_tab = QWidget(self)
         overview = QVBoxLayout(self._overview_tab)
         self._status = QLabel("Bind an active project to inspect physical conductors.", self)
@@ -50,6 +62,18 @@ class PhaseDomainConductorPanel(QWidget):
         self._remove_button = QPushButton("Remove selected record", self)
         self._remove_button.setEnabled(False)
         self._remove_button.clicked.connect(self.remove_selected)
+        for widget, name, description in (
+            (self._status, "Phase-domain project and operation status", "Reports active project binding, topology revision and Application operation feedback."),
+            (self._records, "Phase-domain conductor graph records", "Browse canonical physical-conductor nodes and impedance-bearing connections by stable record identity."),
+            (self._details, "Selected phase-domain record details", "Read the selected node or segment's engineering identity, terminal references, impedance and service state."),
+            (self._refresh_button, "Refresh physical conductor graph", "Reload the graph from the active Application read model."),
+            (self._edit_button, "Edit selected physical conductor record", "Load the selected canonical node or segment into its corresponding authoring tab."),
+            (self._remove_button, "Remove selected physical conductor record", "Request removal through the bound editor session after project activation validation."),
+        ):
+            widget.setAccessibleName(name)
+            widget.setAccessibleDescription(description)
+            if widget is not self._status and widget is not self._details:
+                widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         overview.addWidget(QLabel("Phase-domain physical conductors", self))
         overview.addWidget(self._status)
         overview.addWidget(self._records)
@@ -63,8 +87,23 @@ class PhaseDomainConductorPanel(QWidget):
         self._tabs.addTab(self._overview_tab, "Graph")
         self._tabs.addTab(self._node_tab, "Add Node")
         self._tabs.addTab(self._segment_tab, "Add Segment")
+        overview_order = (self._records, self._refresh_button, self._edit_button, self._remove_button)
+        node_order = (
+            self._node_id, self._node_kind, self._conductor_role, self._conductor_id,
+            self._bus_id, self._terminal, self._source_reference,
+            self._preview_node_button, self._create_node_button, self._update_node_button,
+        )
+        segment_order = (
+            self._connection_id, self._connection_kind, self._from_node, self._to_node,
+            self._resistance, self._reactance, self._in_service, self._connection_source,
+            self._preview_segment_button, self._create_segment_button, self._update_segment_button,
+        )
+        for order in (overview_order, node_order, segment_order):
+            for previous, current in zip(order, order[1:]):
+                QWidget.setTabOrder(previous, current)
+        tokens = resolve_style_tokens()
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 4, 0, 4)
+        root.setContentsMargins(0, tokens.space_xs_px, 0, tokens.space_xs_px)
         root.addWidget(self._tabs)
 
     @staticmethod
@@ -98,6 +137,18 @@ class PhaseDomainConductorPanel(QWidget):
         self._terminal = QComboBox(group)
         self._source_reference = QLineEdit(group)
         self._source_reference.setPlaceholderText("Optional drawing, schedule or manufacturer reference")
+        for widget, name, description in (
+            (self._node_id, "Physical conductor node identity", "Enter a unique stable node identity within the active phase-domain graph."),
+            (self._node_kind, "Physical conductor node kind", "Select the node's engineering role, such as Bus conductor, equipment terminal, branch terminal, earth or fault node."),
+            (self._conductor_role, "Physical conductor phase or role", "Select the conductor designation; allowed roles depend on the selected node kind."),
+            (self._conductor_id, "Physical conductor identity", "Enter the identity of the physical conductor represented by this node when required."),
+            (self._bus_id, "Canonical Core Bus identity", "Select the existing Core Bus associated with this Bus-conductor node."),
+            (self._terminal, "Canonical equipment terminal reference", "Select an exact equipment terminal reference from the active project's terminal catalogue."),
+            (self._source_reference, "Node engineering source reference", "Optionally identify the drawing, cable schedule or manufacturer record supporting this node."),
+        ):
+            widget.setAccessibleName(name)
+            widget.setAccessibleDescription(description)
+            widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._node_id_label = self._add_form_row(form, "Node identity", self._node_id, group)
         self._node_kind_label = self._add_form_row(form, "Node kind", self._node_kind, group)
         self._role_label = self._add_form_row(form, "Conductor role", self._conductor_role, group)
@@ -107,6 +158,8 @@ class PhaseDomainConductorPanel(QWidget):
         self._source_label = self._add_form_row(form, "Source reference", self._source_reference, group)
         self._node_status = QLabel("Choose a node kind and enter its required engineering identity.", group)
         self._node_status.setWordWrap(True)
+        self._node_status.setAccessibleName("Physical conductor node validation status")
+        self._node_status.setAccessibleDescription("Reports candidate validation and node creation or update results from the editor session.")
         form.addRow(self._node_status)
         actions = QHBoxLayout()
         self._preview_node_button = QPushButton("Validate candidate", group)
@@ -119,6 +172,14 @@ class PhaseDomainConductorPanel(QWidget):
         actions.addWidget(self._preview_node_button)
         actions.addWidget(self._create_node_button)
         actions.addWidget(self._update_node_button)
+        for widget, description in (
+            (self._preview_node_button, "Validate the staged node candidate without creating a graph record."),
+            (self._create_node_button, "Create the node through the active Application-backed editor session."),
+            (self._update_node_button, "Save changes to the selected existing node through the active Application-backed editor session."),
+        ):
+            widget.setAccessibleName(widget.text())
+            widget.setAccessibleDescription(description)
+            widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         form.addRow(actions)
         root.addWidget(group)
         root.addStretch(1)
@@ -144,6 +205,19 @@ class PhaseDomainConductorPanel(QWidget):
         self._in_service.setChecked(True)
         self._connection_source = QLineEdit(group)
         self._connection_source.setPlaceholderText("Optional drawing, schedule or manufacturer reference")
+        for widget, name, description in (
+            (self._connection_id, "Physical conductor segment identity", "Enter a unique stable identity for this phase-domain connection."),
+            (self._connection_kind, "Physical conductor connection kind", "Select the engineering connection type represented by this segment."),
+            (self._from_node, "Segment source node", "Select the canonical graph node at the from end of this segment."),
+            (self._to_node, "Segment destination node", "Select the canonical graph node at the to end of this segment."),
+            (self._resistance, "Segment resistance in ohms", "Enter the explicit series resistance in ohms; values are not inferred from SLD geometry."),
+            (self._reactance, "Segment reactance in ohms", "Enter the explicit series reactance in ohms; values are not inferred from SLD geometry."),
+            (self._in_service, "Segment in-service state", "Set whether this physical-conductor segment is in service."),
+            (self._connection_source, "Segment engineering source reference", "Optionally identify the drawing, schedule or manufacturer record supporting this segment."),
+        ):
+            widget.setAccessibleName(name)
+            widget.setAccessibleDescription(description)
+            widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         form.addRow("Segment identity", self._connection_id)
         form.addRow("Connection kind", self._connection_kind)
         form.addRow("From node", self._from_node)
@@ -157,6 +231,8 @@ class PhaseDomainConductorPanel(QWidget):
             group,
         )
         self._segment_status.setWordWrap(True)
+        self._segment_status.setAccessibleName("Physical conductor segment validation status")
+        self._segment_status.setAccessibleDescription("Explains explicit impedance requirements and reports candidate validation feedback.")
         form.addRow(self._segment_status)
         actions = QHBoxLayout()
         self._preview_segment_button = QPushButton("Validate candidate", group)
@@ -169,6 +245,14 @@ class PhaseDomainConductorPanel(QWidget):
         actions.addWidget(self._preview_segment_button)
         actions.addWidget(self._create_segment_button)
         actions.addWidget(self._update_segment_button)
+        for widget, description in (
+            (self._preview_segment_button, "Validate the staged segment candidate without creating a graph record."),
+            (self._create_segment_button, "Create the impedance-bearing segment through the active Application-backed editor session."),
+            (self._update_segment_button, "Save changes to the selected existing segment through the active Application-backed editor session."),
+        ):
+            widget.setAccessibleName(widget.text())
+            widget.setAccessibleDescription(description)
+            widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         form.addRow(actions)
         root.addWidget(group)
         root.addStretch(1)
@@ -176,10 +260,22 @@ class PhaseDomainConductorPanel(QWidget):
 
     def bind_application(self, application: Any) -> None:
         self._session = PhaseDomainConductorEditorSession(application)
+        self._application = application
+        self._project_scope = active_project_activation_scope(application)
         self.refresh()
+
+    def _project_scope_is_current(self) -> bool:
+        """Return whether this panel still belongs to its originating project activation."""
+        return is_project_activation_current(self._application, self._project_scope)
+
+    def _require_current_project_scope(self) -> None:
+        if not self._project_scope_is_current():
+            raise RuntimeError("Phase-domain edit blocked: originating project activation is no longer active. Rebind the editor to the current project.")
 
     def clear(self) -> None:
         self._session = None
+        self._application = None
+        self._project_scope = None
         self._editing_node_id = None
         self._editing_connection_id = None
         self._records.clear()
@@ -303,7 +399,9 @@ class PhaseDomainConductorPanel(QWidget):
 
     def create_node(self) -> None:
         try:
+            self._require_current_project_scope()
             node = self._build_node()
+            self._require_current_project_scope()
             result = self._session.commit_node(node)  # type: ignore[union-attr]
             self._node_status.setText(result.message if result.success else f"Creation rejected: {result.message}")
             if result.success:
@@ -318,11 +416,13 @@ class PhaseDomainConductorPanel(QWidget):
         try:
             if self._editing_node_id is None:
                 raise RuntimeError("Load an existing node before saving changes.")
+            self._require_current_project_scope()
             node = self._build_node()
             candidate = self._session.preview_updated_node(node)
             self._node_status.setText(
                 f"Replacement candidate is structurally valid at topology revision {candidate.topology_revision}."
             )
+            self._require_current_project_scope()
             result = self._session.commit_updated_node(node)
             self._node_status.setText(result.message if result.success else f"Update rejected: {result.message}")
             if result.success:
@@ -374,7 +474,9 @@ class PhaseDomainConductorPanel(QWidget):
 
     def create_connection(self) -> None:
         try:
+            self._require_current_project_scope()
             connection = self._build_connection()
+            self._require_current_project_scope()
             result = self._session.commit_connection(connection)  # type: ignore[union-attr]
             self._segment_status.setText(result.message if result.success else f"Creation rejected: {result.message}")
             if result.success:
@@ -390,11 +492,13 @@ class PhaseDomainConductorPanel(QWidget):
         try:
             if self._editing_connection_id is None:
                 raise RuntimeError("Load an existing segment before saving changes.")
+            self._require_current_project_scope()
             connection = self._build_connection()
             candidate = self._session.preview_updated_connection(connection)
             self._segment_status.setText(
                 f"Replacement candidate is structurally valid at topology revision {candidate.topology_revision}."
             )
+            self._require_current_project_scope()
             result = self._session.commit_updated_connection(connection)
             self._segment_status.setText(result.message if result.success else f"Update rejected: {result.message}")
             if result.success:
@@ -410,6 +514,15 @@ class PhaseDomainConductorPanel(QWidget):
         session = self._session
         if session is None:
             self._status.setText("Bind an active project to inspect physical conductors.")
+            return
+        if not self._project_scope_is_current():
+            self._records.clear()
+            self._details.setText("Select a physical conductor node or segment.")
+            self._edit_button.setEnabled(False)
+            self._remove_button.setEnabled(False)
+            self._update_node_button.setEnabled(False)
+            self._update_segment_button.setEnabled(False)
+            self._status.setText("Physical conductor view blocked: the originating project activation is no longer active. Rebind the editor.")
             return
         try:
             graph = session.snapshot()
@@ -594,6 +707,7 @@ class PhaseDomainConductorPanel(QWidget):
         if session is None:
             return
         try:
+            self._require_current_project_scope()
             result = session.remove_selected()
             self._status.setText(result.message if result.success else f"Removal rejected: {result.message}")
             self.refresh()

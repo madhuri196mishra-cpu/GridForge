@@ -273,6 +273,27 @@ class ResidualCurrentSourceSample:
         object.__setattr__(self, "provenance", MappingProxyType(dict(self.provenance)))
 
 
+def validate_ct_secondary_reference_basis(
+    sample: Any, *, instrument_id: str, channel_id: str, instrument_ratio: float
+) -> None:
+    """Require a detached CT sample to retain its active secondary reference basis."""
+    if not isinstance(instrument_id, str) or not instrument_id.strip():
+        raise ValueError("CT reference-basis validation requires an instrument identity.")
+    if not isinstance(channel_id, str) or not channel_id.strip():
+        raise ValueError("CT reference-basis validation requires a channel identity.")
+    try:
+        ratio = float(instrument_ratio)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("CT reference-basis validation requires a numeric ratio.") from exc
+    if not isfinite(ratio) or ratio <= 0.0:
+        raise ValueError("CT reference-basis validation requires a positive finite ratio.")
+    expected = f"CT_SECONDARY_A:{instrument_id.strip()}:{channel_id.strip()}:{ratio:.12g}"
+    if getattr(sample, "reference_basis_id", None) != expected:
+        raise ValueError(
+            "CT sample reference basis does not match the active instrument, channel and ratio."
+        )
+
+
 def normalize_residual_current_source(sample: Any, *, measurement_point_id: str, instrument_ratio: float, channel_scale: float, channel_polarity: float) -> ResidualCurrentSourceSample:
     """Normalize a validated CT-secondary sample to signed primary amperes.
     CT orientation and physical CT polarity must already have been applied.

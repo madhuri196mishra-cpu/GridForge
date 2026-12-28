@@ -10,12 +10,15 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from bisect import bisect_left
 from collections.abc import Mapping
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from enum import Enum
+import csv
+import io
 import json
 import math
 from datetime import datetime, timezone
 from typing import Any, Callable
+from types import MappingProxyType
 from uuid import UUID
 
 from .revision import ProjectRevision
@@ -43,11 +46,14 @@ from .read_models import (
     RelayReadModel,
     SimpleWireReadModel,
     StudyResultReadModel,
+    study_evidence_eligibility,
     TransientEventReadModel,
     TransientAlgebraicQualityReadModel,
     TransientSignalReadModel,
     TransientResultPresentationReadModel,
     TransientDiscontinuityReadModel,
+    _find_result_evidence,
+    _freeze,
 )
 
 _ELEMENT_COLLECTIONS = (
@@ -114,6 +120,18 @@ _FIELD_CONTRACTS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
 }
 
 _REQUIRED_FIELDS = {element_type: frozenset(canonical for canonical, _ in fields) for element_type, fields in _FIELD_CONTRACTS.items()}
+# Cable's nameplate and zero-sequence values are optional in the Core model.
+# A valid cable requires its length and positive-sequence series data; missing
+# optional values must remain absent in the read model rather than making a
+# committed branch impossible to inspect.
+_REQUIRED_FIELDS["cables"] = frozenset({
+    "length_km",
+    "r1_ohm_per_km",
+    "x1_ohm_per_km",
+    "b1_us_per_km",
+    "conductor_count",
+    "in_service",
+})
 # Grid short-circuit strength and sequence impedances are optional Core
 # engineering values. Keep them in the projection vocabulary when present,
 # but do not reject a valid Grid when they have not yet been configured.
@@ -417,6 +435,10 @@ class NetworkReadService(ReadService):
     def _to_read_model(element_type: str, model: Any) -> ElementReadModel:
         object_id = str(getattr(model, "id")); name = getattr(model, "name", None); labels = {"name": str(name)} if name is not None else {}
         connectivity_refs, terminal_connectivity = NetworkReadService._connectivity(model); attributes = NetworkReadService._project_attributes(element_type, model)
+        raw_equipment_type = str(getattr(type(model), "TYPE", "")).strip()
+        if not raw_equipment_type or raw_equipment_type.lower() == "electrical_object":
+            raw_equipment_type = type(model).__name__
+        attributes["canonical_equipment_type"] = raw_equipment_type.lower()
         terminal_inventory = NetworkReadService._terminal_inventory(model)
         engineering_parameters = NetworkReadService._engineering_parameters(
             element_type,
@@ -445,7 +467,7 @@ class NetworkReadService(ReadService):
                 attributes.setdefault(optional_field, None)
         basis = str(attributes.get("impedance_basis", "")).lower()
         for parameter_id, value in attributes.items():
-            if parameter_id in {"from_endpoint", "endpoint_from_id", "from_terminal", "to_endpoint", "endpoint_to_id", "to_terminal", "terminal_connectivity", "terminal_inventory"}:
+            if parameter_id in {"from_endpoint", "endpoint_from_id", "from_terminal", "to_endpoint", "endpoint_to_id", "to_terminal", "terminal_connectivity", "terminal_inventory", "canonical_equipment_type"}:
                 continue
             metadata = dict(_PARAMETER_METADATA.get(parameter_id, {}))
             if element_type == "grids" and parameter_id in {
@@ -650,6 +672,33 @@ class ArchivedStudyResultReadModel:
     draft_document_id: str | None = None
     draft_snapshot_id: str | None = None
     draft_revision: int | None = None
+    case_revision: int | None = None
+    case_fingerprint: str | None = None
+    integrity_status: str = "unverified"
+    integrity_message: str = ""
+    evidence_eligible: bool = False
+    eligibility_reasons: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.evidence_eligible, bool):
+            raise TypeError("evidence_eligible must be a boolean.")
+        if not isinstance(self.eligibility_reasons, tuple) or any(
+            not isinstance(reason, str) or not reason.strip()
+            for reason in self.eligibility_reasons
+        ):
+            raise TypeError("eligibility_reasons must be a tuple of non-empty strings.")
+        if self.evidence_eligible and self.eligibility_reasons:
+            raise ValueError("Eligible archived Study Results cannot carry refusal reasons.")
+        object.__setattr__(
+            self, "eligibility_reasons",
+            tuple(reason.strip() for reason in self.eligibility_reasons),
+        )
+
+    @property
+    def transformer_earth_return(self) -> Any:
+        """Winding-specific earth-return evidence from the archived canonical result."""
+        evidence = _find_result_evidence(self.value, "transformer_earth_return")
+        return _freeze(evidence) if isinstance(evidence, Mapping) else MappingProxyType({})
 
     @property
     def transformer_delta_loop_currents(self) -> Any:
@@ -775,7 +824,270 @@ class StudyResultComparisonReadModel:
     transient_compatibility_diagnostics: tuple[str, ...] = ()
     transient_event_matches: tuple[TransientSemanticEventMatchReadModel, ...] = ()
     transient_discontinuity_deltas: tuple[TransientDiscontinuityDeltaReadModel, ...] = ()
+    comparison_scope: str = "UNKNOWN"
+    provenance_diagnostics: tuple[str, ...] = ()
+    transformer_earth_return_deltas: tuple[Mapping[str, Any], ...] = ()
 
+
+def _transformer_earth_return_comparison(
+    left_value: Any, right_value: Any, *, allow_deltas: bool = True,
+) -> tuple[Mapping[str, Any], ...]:
+    """Compare winding evidence using physical identity, not archive mapping keys."""
+    left_records = _find_result_evidence(left_value, "transformer_earth_return")
+    right_records = _find_result_evidence(right_value, "transformer_earth_return")
+    left_records = left_records if isinstance(left_records, Mapping) else {}
+    right_records = right_records if isinstance(right_records, Mapping) else {}
+
+    def number(value: Any) -> complex | None:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float, complex)):
+            result = complex(value)
+            return result if math.isfinite(result.real) and math.isfinite(result.imag) else None
+        if isinstance(value, Mapping):
+            if value.get("$type") == "complex":
+                try:
+                    result = complex(float(value["real"]), float(value["imag"]))
+                except (KeyError, TypeError, ValueError):
+                    return None
+                return result if math.isfinite(result.real) and math.isfinite(result.imag) else None
+            if "real" in value and "imaginary" in value:
+                try:
+                    result = complex(float(value["real"]), float(value["imaginary"]))
+                except (TypeError, ValueError):
+                    return None
+                return result if math.isfinite(result.real) and math.isfinite(result.imag) else None
+        return None
+
+    def get(mapping: Any, key: str, default: Any = None) -> Any:
+        return mapping.get(key, default) if isinstance(mapping, Mapping) else default
+
+    identity_fields = (
+        "transformer_id", "winding", "neutral_terminal_label",
+        "neutral_node_id", "earth_node_id",
+    )
+
+    def physical_identity(record: Any) -> tuple[Any, ...] | None:
+        if not isinstance(record, Mapping):
+            return None
+        values = tuple(get(record, field) for field in identity_fields)
+        if not all(value is not None and str(value).strip() for value in values):
+            return None
+        try:
+            hash(values)
+        except TypeError:
+            return None
+        return values
+
+    left_items = list(left_records.items())
+    right_items = list(right_records.items())
+    unmatched_left = set(range(len(left_items)))
+    unmatched_right = set(range(len(right_items)))
+    pairs: list[tuple[Any, Any, Any, Any, str | None]] = []
+
+    # First match unique, complete physical winding identities. Archive dictionary
+    # keys are storage labels and may legitimately change between snapshots.
+    left_by_identity: dict[tuple[Any, ...], list[int]] = {}
+    right_by_identity: dict[tuple[Any, ...], list[int]] = {}
+    for index, (_, record) in enumerate(left_items):
+        identity = physical_identity(record)
+        if identity is not None:
+            left_by_identity.setdefault(identity, []).append(index)
+    for index, (_, record) in enumerate(right_items):
+        identity = physical_identity(record)
+        if identity is not None:
+            right_by_identity.setdefault(identity, []).append(index)
+    ambiguous_left: set[int] = set()
+    ambiguous_right: set[int] = set()
+    for identity in set(left_by_identity) | set(right_by_identity):
+        left_matches = left_by_identity.get(identity, ())
+        right_matches = right_by_identity.get(identity, ())
+        if len(left_matches) > 1 or len(right_matches) > 1:
+            ambiguous_left.update(left_matches)
+            ambiguous_right.update(right_matches)
+            continue
+        if len(left_matches) == 1 and len(right_matches) == 1:
+            left_index, right_index = left_matches[0], right_matches[0]
+            pairs.append((
+                left_items[left_index][0], left_items[left_index][1],
+                right_items[right_index][0], right_items[right_index][1], None,
+            ))
+            unmatched_left.discard(left_index)
+            unmatched_right.discard(right_index)
+
+    # For remaining records, a shared storage key is useful only as a diagnostic
+    # pairing. If its physical identity changed, the result is explicitly withheld.
+    right_by_key: dict[Any, list[int]] = {}
+    for index in unmatched_right - ambiguous_right:
+        right_by_key.setdefault(right_items[index][0], []).append(index)
+    for left_index in sorted(unmatched_left - ambiguous_left):
+        left_key, left_record = left_items[left_index]
+        candidates = right_by_key.get(left_key, ())
+        if len(candidates) == 1:
+            right_index = candidates[0]
+            right_key, right_record = right_items[right_index]
+            pairs.append((left_key, left_record, right_key, right_record, None))
+            unmatched_left.discard(left_index)
+            unmatched_right.discard(right_index)
+            right_by_key[left_key] = []
+
+    for index in sorted(unmatched_left):
+        key, record = left_items[index]
+        status = "AMBIGUOUS_WINDING_IDENTITY" if index in ambiguous_left else "WINDING_REMOVED"
+        pairs.append((key, record, None, None, status))
+    for index in sorted(unmatched_right):
+        key, record = right_items[index]
+        status = "AMBIGUOUS_WINDING_IDENTITY" if index in ambiguous_right else "WINDING_ADDED"
+        pairs.append((None, None, key, record, status))
+
+    comparisons: list[Mapping[str, Any]] = []
+    for left_key, left, right_key, right, one_sided_status in sorted(
+        pairs, key=lambda item: (str(item[0] if item[0] is not None else item[2]), str(item[0]), str(item[2]))
+    ):
+        winding_id = left_key if left_key is not None else right_key
+        if one_sided_status is not None or not isinstance(left, Mapping) or not isinstance(right, Mapping):
+            identity_source = left if isinstance(left, Mapping) else right
+            status = one_sided_status or "WINDING_EVIDENCE_MISSING"
+            comparisons.append(MappingProxyType({
+                "winding_id": str(winding_id),
+                "left_winding_key": None if left_key is None else str(left_key),
+                "right_winding_key": None if right_key is None else str(right_key),
+                "transformer_id": get(identity_source, "transformer_id"),
+                "winding": get(identity_source, "winding"),
+                "status": status,
+                "configuration_status": status,
+                "evidence_disposition": (
+                    "AMBIGUOUS" if status == "AMBIGUOUS_WINDING_IDENTITY"
+                    else "LEFT_ONLY" if left is not None
+                    else "RIGHT_ONLY"
+                ),
+                "physical_identity_complete": physical_identity(identity_source) is not None,
+                "ambiguous_identity": status == "AMBIGUOUS_WINDING_IDENTITY",
+                "electrode_configuration_changed": False,
+                "return_topology_changed": False,
+                "return_path_configuration_changed": False,
+                "operating_values_comparable": False,
+                "basis_compatible": False,
+                "left": left,
+                "right": right,
+            }))
+            continue
+
+        left_electrode, right_electrode = get(left, "electrode", {}), get(right, "electrode", {})
+        left_return, right_return = get(left, "earth_return", {}), get(right, "earth_return", {})
+        left_segments = tuple(get(left_return, "earth_return_segments", ()) or ())
+        right_segments = tuple(get(right_return, "earth_return_segments", ()) or ())
+
+        def segment_topology(segments: tuple[Any, ...]) -> tuple[Any, ...]:
+            return tuple(
+                (get(segment, "connection_id"), get(segment, "from_node_id"), get(segment, "to_node_id"))
+                for segment in segments
+            )
+
+        def segment_configuration(segments: tuple[Any, ...]) -> tuple[Any, ...]:
+            return tuple(
+                (get(segment, "connection_id"), get(segment, "source_reference"), get(segment, "impedance_ohm"))
+                for segment in segments
+            )
+
+        electrode_basis_left = (
+            get(left_electrode, "connection_id"), get(left_electrode, "source_reference"),
+            get(left_electrode, "impedance_ohm"),
+        )
+        electrode_basis_right = (
+            get(right_electrode, "connection_id"), get(right_electrode, "source_reference"),
+            get(right_electrode, "impedance_ohm"),
+        )
+        return_topology_left = segment_topology(left_segments)
+        return_topology_right = segment_topology(right_segments)
+        return_configuration_left = segment_configuration(left_segments)
+        return_configuration_right = segment_configuration(right_segments)
+        winding_identity_compatible = (
+            physical_identity(left) is not None
+            and physical_identity(left) == physical_identity(right)
+        )
+        electrode_configuration_changed = electrode_basis_left != electrode_basis_right
+        return_topology_changed = return_topology_left != return_topology_right
+        return_path_configuration_changed = return_configuration_left != return_configuration_right
+        reconciled = (
+            str(get(left, "status", "")).upper() == "RECONCILED"
+            and str(get(right, "status", "")).upper() == "RECONCILED"
+        )
+        basis_compatible = (
+            allow_deltas and reconciled and winding_identity_compatible
+            and not electrode_configuration_changed and not return_topology_changed
+            and not return_path_configuration_changed
+            and bool(electrode_basis_left[0]) and bool(return_topology_left)
+        )
+        if not allow_deltas:
+            structural_status = "EXECUTION_NOT_ELIGIBLE"
+        elif not reconciled:
+            structural_status = "UNRECONCILED_EVIDENCE"
+        elif not winding_identity_compatible:
+            structural_status = "WINDING_IDENTITY_CHANGED"
+        elif electrode_configuration_changed and return_topology_changed:
+            structural_status = "ELECTRODE_AND_RETURN_TOPOLOGY_CHANGED"
+        elif electrode_configuration_changed and return_path_configuration_changed:
+            structural_status = "ELECTRODE_AND_RETURN_PATH_CONFIGURATION_CHANGED"
+        elif electrode_configuration_changed:
+            structural_status = "ELECTRODE_CONFIGURATION_CHANGED"
+        elif return_topology_changed:
+            structural_status = "RETURN_TOPOLOGY_CHANGED"
+        elif return_path_configuration_changed:
+            structural_status = "RETURN_PATH_CONFIGURATION_CHANGED"
+        elif not electrode_basis_left[0] or not return_topology_left:
+            structural_status = "GROUNDING_BASIS_INCOMPLETE"
+        else:
+            structural_status = "BASE_COMPATIBLE"
+        item: dict[str, Any] = {
+            "winding_id": str(winding_id),
+            "left_winding_key": str(left_key),
+            "right_winding_key": str(right_key),
+            "transformer_id": get(left, "transformer_id"),
+            "winding": get(left, "winding"),
+            "status": structural_status,
+            "configuration_status": structural_status,
+            "evidence_disposition": (
+                "KEY_PAIRED_IDENTITY_CHANGED"
+                if not winding_identity_compatible
+                else "MATCHED_PHYSICAL_IDENTITY"
+            ),
+            "physical_identity_complete": winding_identity_compatible,
+            "ambiguous_identity": False,
+            "electrode_configuration_changed": electrode_configuration_changed,
+            "return_topology_changed": return_topology_changed,
+            "return_path_configuration_changed": return_path_configuration_changed,
+            "operating_values_comparable": basis_compatible,
+            "basis_compatible": basis_compatible,
+            "left": left,
+            "right": right,
+            "left_current_residual_a": get(left, "current_reconciliation_residual_a"),
+            "right_current_residual_a": get(right, "current_reconciliation_residual_a"),
+            "left_earth_node_kcl": get(left, "earth_node_kcl"),
+            "right_earth_node_kcl": get(right, "earth_node_kcl"),
+        }
+        if basis_compatible:
+            for name, left_source, right_source, field in (
+                ("electrode_current_delta_a", left_electrode, right_electrode, "current_leaving_neutral_a"),
+                ("electrode_voltage_drop_delta_v", left_electrode, right_electrode, "voltage_drop_v"),
+                ("earth_return_voltage_drop_delta_v", left_return, right_return, "voltage_drop_v"),
+            ):
+                left_number, right_number = number(get(left_source, field)), number(get(right_source, field))
+                item[name] = None if left_number is None or right_number is None else right_number - left_number
+            segment_deltas = []
+            for left_segment, right_segment in zip(left_segments, right_segments):
+                left_current, right_current = number(get(left_segment, "current_a")), number(get(right_segment, "current_a"))
+                left_drop, right_drop = number(get(left_segment, "voltage_drop_v")), number(get(right_segment, "voltage_drop_v"))
+                segment_deltas.append(MappingProxyType({
+                    "connection_id": get(left_segment, "connection_id"),
+                    "current_delta_a": None if left_current is None or right_current is None else right_current - left_current,
+                    "voltage_drop_delta_v": None if left_drop is None or right_drop is None else right_drop - left_drop,
+                    "left_voltage_drop_residual_v": get(left_segment, "voltage_drop_residual_v"),
+                    "right_voltage_drop_residual_v": get(right_segment, "voltage_drop_residual_v"),
+                }))
+            item["segment_deltas"] = tuple(segment_deltas)
+        comparisons.append(MappingProxyType(item))
+    return tuple(comparisons)
 
 def _study_result_numeric_observations(value: Any) -> dict[str, tuple[complex | float, str, tuple[Any, ...]]]:
     """Extract only solver values whose unit and engineering bases are explicit."""
@@ -895,6 +1207,7 @@ class StudyReadService:
         archive: Any | None = None,
         *,
         draft_version_provider: Callable[[str], tuple[str, int] | None] | None = None,
+        study_case_provider: Callable[[UUID], Any | None] | None = None,
     ) -> None:
         if studies is None or not callable(getattr(studies, "get_result", None)):
             raise TypeError("studies must provide get_result().")
@@ -902,9 +1215,12 @@ class StudyReadService:
             raise TypeError("studies must provide results().")
         if draft_version_provider is not None and not callable(draft_version_provider):
             raise TypeError("draft_version_provider must be callable or None.")
+        if study_case_provider is not None and not callable(study_case_provider):
+            raise TypeError("study_case_provider must be callable or None.")
         self._studies = studies
         self._archive = None
         self._draft_version_provider = draft_version_provider
+        self._study_case_provider = study_case_provider
         self.configure_archive(archive)
 
     def configure_archive(self, archive: Any | None) -> None:
@@ -912,6 +1228,8 @@ class StudyReadService:
             raise TypeError("archive must provide load_all().")
         if archive is not None and not callable(getattr(archive, "load_latest", None)):
             raise TypeError("archive must provide load_latest().")
+        if archive is not None and not callable(getattr(archive, "load_record", None)):
+            raise TypeError("archive must provide load_record() for individual execution retrieval.")
         self._archive = archive
 
     @staticmethod
@@ -922,6 +1240,7 @@ class StudyReadService:
         current_activation_generation: int | None = None,
         current_revision: ProjectRevision | None = None,
         current_draft_version: tuple[str, int] | None = None,
+        current_study_case: Any | None = None,
     ) -> StudyResultReadModel | None:
         if result is None:
             return None
@@ -939,6 +1258,31 @@ class StudyReadService:
                 result.draft_snapshot_id,
                 result.draft_revision,
             )
+        manifest = getattr(result, "execution_manifest", None)
+        case_revision = getattr(manifest, "case_revision", None)
+        case_fingerprint = getattr(manifest, "case_fingerprint", None)
+        current_case_revision = getattr(current_study_case, "case_revision", None)
+        current_case_fingerprint = getattr(current_study_case, "case_fingerprint", None)
+        case_current = (
+            case_revision is not None and case_fingerprint is not None
+            and current_case_revision is not None and current_case_fingerprint is not None
+            and case_revision == current_case_revision
+            and case_fingerprint == current_case_fingerprint
+        )
+        current = bool(current and case_current)
+        evidence_eligible, eligibility_reasons = study_evidence_eligibility(
+            status=result.status, metadata=result.metadata, current=bool(current),
+            case_revision=case_revision, case_fingerprint=case_fingerprint,
+            current_case_revision=current_case_revision,
+            current_case_fingerprint=current_case_fingerprint,
+        )
+        if str(result.study_type).strip().casefold() == "protection":
+            protection_status = getattr(result.value, "status", None)
+            if protection_status != "evaluated":
+                evidence_eligible = False
+                eligibility_reasons = tuple(eligibility_reasons) + (
+                    "PROTECTION_STUDY_ENGINEERING_EVIDENCE_INCOMPLETE",
+                )
         return StudyResultReadModel(
             study_id=result.study_id,
             project_id=result.project_id,
@@ -950,14 +1294,64 @@ class StudyReadService:
             message=result.message,
             metadata=result.metadata,
             current=current,
+            evidence_eligible=evidence_eligible,
+            eligibility_reasons=eligibility_reasons,
             draft_document_id=result.draft_document_id,
             draft_snapshot_id=result.draft_snapshot_id,
             draft_revision=result.draft_revision,
+            case_revision=case_revision,
+            case_fingerprint=case_fingerprint,
         )
 
     @staticmethod
     def _archived_to_read_model(record: Any) -> ArchivedStudyResultReadModel:
         result = record.result
+        manifest = getattr(result, "execution_manifest", None)
+        case_revision = getattr(manifest, "case_revision", None)
+        case_fingerprint = getattr(manifest, "case_fingerprint", None)
+        metadata = result.metadata if isinstance(result.metadata, Mapping) else {}
+        eligibility_reasons: list[str] = []
+        if result.status != "completed":
+            eligibility_reasons.append(
+                f"EXECUTION_NOT_COMPLETED:{result.status or 'unknown'}"
+            )
+        if metadata.get("result_discarded") is True:
+            eligibility_reasons.append("RESULT_DISCARDED")
+        if metadata.get("draft_snapshot_stale") is True:
+            eligibility_reasons.append("DRAFT_SNAPSHOT_STALE")
+        if manifest is None:
+            eligibility_reasons.append("STUDY_EXECUTION_MANIFEST_UNAVAILABLE")
+        else:
+            manifest_identity = (
+                getattr(manifest, "study_id", None),
+                getattr(manifest, "project_id", None),
+                getattr(manifest, "activation_generation", None),
+                getattr(manifest, "study_type", None),
+                getattr(manifest, "source_revision", None),
+            )
+            result_identity = (
+                result.study_id,
+                result.project_id,
+                result.activation_generation,
+                result.study_type,
+                result.source_revision,
+            )
+            if manifest_identity != result_identity:
+                eligibility_reasons.append("STUDY_EXECUTION_MANIFEST_IDENTITY_MISMATCH")
+        # StudyCaseDefinition.study_id is the stable Study Case identity. The
+        # execution manifest must bind that same identity to the archived result.
+        if manifest is None or case_revision is None or case_fingerprint is None:
+            eligibility_reasons.append("STUDY_CASE_PROVENANCE_UNAVAILABLE")
+        elif (
+            isinstance(case_revision, bool)
+            or not isinstance(case_revision, int)
+            or case_revision < 1
+            or not isinstance(case_fingerprint, str)
+            or len(case_fingerprint) != 64
+            or any(character not in "0123456789abcdef" for character in case_fingerprint)
+            or getattr(manifest, "study_id", None) != result.study_id
+        ):
+            eligibility_reasons.append("STUDY_CASE_PROVENANCE_INVALID")
         return ArchivedStudyResultReadModel(
             record_id=record.record_id,
             saved_at=record.saved_at,
@@ -973,6 +1367,10 @@ class StudyReadService:
             draft_document_id=result.draft_document_id,
             draft_snapshot_id=result.draft_snapshot_id,
             draft_revision=result.draft_revision,
+            case_revision=case_revision,
+            case_fingerprint=case_fingerprint,
+            evidence_eligible=not eligibility_reasons,
+            eligibility_reasons=tuple(eligibility_reasons),
         )
 
     @staticmethod
@@ -1763,6 +2161,7 @@ class StudyReadService:
             project_id=project_id,
             activation_generation=activation_generation,
         )
+        current_case = self._study_case_provider(result.study_id) if result is not None and self._study_case_provider is not None else None
         draft_version = (
             self._draft_version_provider(result.draft_document_id)
             if result is not None
@@ -1776,6 +2175,7 @@ class StudyReadService:
             current_activation_generation=activation_generation,
             current_revision=current_revision,
             current_draft_version=draft_version,
+            current_study_case=current_case,
         )
 
     def results(
@@ -1790,6 +2190,7 @@ class StudyReadService:
             project_id=project_id,
             activation_generation=activation_generation,
         ):
+            current_case = self._study_case_provider(result.study_id) if self._study_case_provider is not None else None
             draft_version = (
                 self._draft_version_provider(result.draft_document_id)
                 if result.draft_document_id is not None
@@ -1802,6 +2203,7 @@ class StudyReadService:
                 current_activation_generation=activation_generation,
                 current_revision=current_revision,
                 current_draft_version=draft_version,
+                current_study_case=current_case,
             ))
         return tuple(row for row in rows if row is not None)
 
@@ -1840,6 +2242,7 @@ class StudyReadService:
             project_id,
             activation_generation=activation_generation,
             study_id=study_id,
+            skip_invalid_records=True,
         )
         needle = search.strip().casefold() if isinstance(search, str) else ""
         rows = []
@@ -1855,27 +2258,101 @@ class StudyReadService:
             if before is not None and (saved_at is None or saved_at > before):
                 continue
             if needle:
+                # Search immutable execution provenance as well as descriptive
+                # fields so archived runs remain discoverable after the active
+                # project revision or activation generation advances.
                 haystack = " ".join((
-                    str(row.study_id), row.study_type, row.status, row.message,
-                    str(row.metadata), str(row.record_id),
+                    str(row.record_id), str(row.study_id), row.project_id,
+                    str(row.activation_generation), str(row.source_revision),
+                    row.study_type, row.status, row.message,
+                    str(row.draft_document_id or ""),
+                    str(row.draft_snapshot_id or ""),
+                    str(row.draft_revision if row.draft_revision is not None else ""),
+                    str(row.metadata),
                 )).casefold()
                 if needle not in haystack:
                     continue
             rows.append(row)
+        if rows:
+            verification = self.verify_archived_results(
+                project_id=project_id,
+                activation_generation=activation_generation,
+            )
+            verified_ids = set(verification.valid_record_ids)
+            diagnostics = tuple(verification.invalid_records)
+            annotated = []
+            for row in rows:
+                if row.record_id in verified_ids:
+                    annotated.append(replace(
+                        row,
+                        integrity_status="verified",
+                        integrity_message="Archive envelope, checksum and execution provenance verified.",
+                    ))
+                    continue
+                matching = tuple(
+                    message for path, message in diagnostics
+                    if str(row.record_id) in path
+                )
+                annotated.append(replace(
+                    row,
+                    integrity_status="invalid" if matching else "unverified",
+                    integrity_message=(
+                        "; ".join(matching)
+                        if matching
+                        else "Record was retrieved, but the verification scan did not confirm its identity."
+                    ),
+                ))
+            rows = annotated
         return tuple(sorted(rows, key=lambda row: (row.saved_at, str(row.record_id)), reverse=True))
 
     def archived_result(
         self, record_id: UUID, *, project_id: str,
         activation_generation: int | None = None,
     ) -> ArchivedStudyResultReadModel:
+        """Read one exact archive identity without enumerating unrelated executions."""
         if not isinstance(record_id, UUID):
             raise TypeError("record_id must be a UUID.")
-        for row in self.archived_results(
-            project_id=project_id, activation_generation=activation_generation
-        ):
-            if row.record_id == record_id:
-                return row
-        raise KeyError(f"Archived Study Result record '{record_id}' was not found in this project scope.")
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError("project_id must be a non-empty string.")
+        if self._archive is None:
+            raise RuntimeError("Study Result archive is not configured.")
+        record = self._archive.load_record(
+            project_id.strip(),
+            record_id,
+            activation_generation=activation_generation,
+        )
+        if record is None:
+            raise KeyError(
+                f"Archived Study Result record '{record_id}' was not found in this project scope."
+            )
+        row = self._archived_to_read_model(record)
+        if row.project_id != project_id.strip():
+            raise KeyError("Archived Study Result belongs to another project.")
+        if activation_generation is not None and row.activation_generation != activation_generation:
+            raise KeyError("Archived Study Result belongs to another activation generation.")
+        verification = self.verify_archived_results(
+            project_id=project_id.strip(),
+            activation_generation=row.activation_generation,
+        )
+        if row.record_id in verification.valid_record_ids:
+            integrity_status = "verified"
+            integrity_message = "Archive envelope, checksum and execution provenance verified."
+        else:
+            matching_diagnostics = tuple(
+                message for path, message in verification.invalid_records
+                if str(row.record_id) in path
+            )
+            integrity_status = "invalid" if matching_diagnostics else "unverified"
+            integrity_message = (
+                "; ".join(matching_diagnostics)
+                if matching_diagnostics
+                else "Record was retrieved, but the verification scan did not confirm its identity."
+            )
+        return replace(
+            row,
+            integrity_status=integrity_status,
+            integrity_message=integrity_message,
+        )
 
     def compare_study_results(
         self, left_record_id: UUID | StudyResultReadModel | ArchivedStudyResultReadModel,
@@ -1888,17 +2365,71 @@ class StudyReadService:
             if isinstance(reference, ArchivedStudyResultReadModel):
                 if reference.project_id != project_id:
                     raise KeyError("Archived Study Result belongs to another project.")
-                return reference
+                if (
+                    activation_generation is not None
+                    and reference.activation_generation != activation_generation
+                ):
+                    raise KeyError("Archived Study Result belongs to another activation generation.")
+                # Never trust a caller-supplied detached archive row as proof
+                # of integrity. Re-resolve its immutable record identity from
+                # the configured archive so status, payload and verification
+                # evidence all come from the authoritative persistence boundary.
+                return self.archived_result(
+                    reference.record_id,
+                    project_id=project_id,
+                    activation_generation=(
+                        activation_generation
+                        if activation_generation is not None
+                        else reference.activation_generation
+                    ),
+                )
             if isinstance(reference, StudyResultReadModel):
                 if reference.project_id != project_id:
                     raise KeyError("Live Study Result belongs to another project.")
                 if activation_generation is not None and reference.activation_generation != activation_generation:
                     raise KeyError("Live Study Result belongs to another activation generation.")
                 return reference
-            return self.archived_result(reference, project_id=project_id)
+            return self.archived_result(
+                reference,
+                project_id=project_id,
+                activation_generation=activation_generation,
+            )
 
         left = resolve(left_record_id)
         right = resolve(right_record_id)
+        provenance_diagnostics: list[str] = []
+        same_source_revision = left.source_revision == right.source_revision
+        same_activation_generation = left.activation_generation == right.activation_generation
+        if not same_source_revision:
+            provenance_diagnostics.append("SOURCE_REVISION_MISMATCH")
+        if not same_activation_generation:
+            provenance_diagnostics.append("ACTIVATION_GENERATION_MISMATCH")
+        comparison_scope = (
+            "SAME_REVISION_AND_GENERATION"
+            if same_source_revision and same_activation_generation
+            else "CROSS_REVISION_AND_GENERATION"
+            if not same_source_revision and not same_activation_generation
+            else "CROSS_REVISION"
+            if not same_source_revision
+            else "CROSS_GENERATION"
+        )
+        # Archive rows remain inspectable/exportable, and comparisons across
+        # revisions/generations remain possible when engineering bases match.
+        # The scope is always surfaced so historical deltas cannot be mistaken
+        # for same-revision results.
+        # Archive rows remain inspectable/exportable when integrity is not
+        # confirmed, but numerical comparison must fail closed: otherwise a
+        # damaged, ambiguous, or unverified historical payload could produce
+        # apparently authoritative engineering deltas.
+        for label, record in (("Left", left), ("Right", right)):
+            if isinstance(record, ArchivedStudyResultReadModel):
+                integrity_status = str(getattr(record, "integrity_status", "unverified")).strip().lower()
+                if integrity_status != "verified":
+                    detail = str(getattr(record, "integrity_message", "") or "No integrity diagnostic is available.")
+                    raise ValueError(
+                        f"{label} archived Study Result cannot be compared because archive integrity "
+                        f"is {integrity_status or 'unverified'}: {detail}"
+                    )
         left_is_historical = isinstance(left, ArchivedStudyResultReadModel)
         right_is_historical = isinstance(right, ArchivedStudyResultReadModel)
         # Result comparison is an explicit exact analytical operation, not a
@@ -1924,16 +2455,12 @@ class StudyReadService:
                 diagnostics.append("STUDY_TYPE_MISMATCH")
             if left.status != "completed" or right.status != "completed":
                 diagnostics.append("INCOMPLETE_OR_NON_SUCCESSFUL_EXECUTION")
-            if isinstance(left, StudyResultReadModel) and (
-                not left.current
-                or (current_revision is not None and not left.source_revision.matches_study_state(current_revision))
-            ):
-                diagnostics.append("LEFT_LIVE_RESULT_NOT_CURRENT")
-            if isinstance(right, StudyResultReadModel) and (
-                not right.current
-                or (current_revision is not None and not right.source_revision.matches_study_state(current_revision))
-            ):
-                diagnostics.append("RIGHT_LIVE_RESULT_NOT_CURRENT")
+            for label, record in (("LEFT", left), ("RIGHT", right)):
+                if isinstance(record, (StudyResultReadModel, ArchivedStudyResultReadModel)) and not record.evidence_eligible:
+                    diagnostics.extend(
+                        f"{label}_EVIDENCE_INELIGIBLE:{reason}"
+                        for reason in record.eligibility_reasons
+                    )
             if left_transient is not None and right_transient is not None:
                 if left_transient.time_s != right_transient.time_s:
                     diagnostics.append("TIME_GRID_MISMATCH")
@@ -2183,12 +2710,21 @@ class StudyReadService:
                 right=right,
                 compatible=compatible_transient,
                 compatibility_message=(
-                    "Transient trajectories are compatible on the exact recorded time grid."
-                    if compatible_transient else
-                    "Transient trajectory comparison rejected: " + "; ".join(diagnostics)
+                    (
+                        "Transient trajectories are compatible on the exact recorded time grid."
+                        if compatible_transient else
+                        "Transient trajectory comparison rejected: " + "; ".join(diagnostics)
+                    )
+                    + (
+                        " Provenance scope: " + comparison_scope + "."
+                        if provenance_diagnostics else
+                        " Provenance scope: " + comparison_scope + "."
+                    )
                 ),
-                same_source_revision=left.source_revision == right.source_revision,
-                same_activation_generation=left.activation_generation == right.activation_generation,
+                same_source_revision=same_source_revision,
+                same_activation_generation=same_activation_generation,
+                comparison_scope=comparison_scope,
+                provenance_diagnostics=tuple(provenance_diagnostics),
                 numeric_deltas=(),
                 numeric_comparison_status="TRANSIENT_COMPARABLE" if compatible_transient else "TRANSIENT_INCOMPATIBLE",
                 transient_signal_deltas=tuple(deltas),
@@ -2196,15 +2732,57 @@ class StudyReadService:
                 transient_event_matches=tuple(event_matches),
                 transient_discontinuity_deltas=tuple(discontinuity_deltas),
             )
-        compatible = left.project_id == right.project_id and left.study_type == right.study_type
+        eligibility_diagnostics: list[str] = []
+        for label, record in (("LEFT", left), ("RIGHT", right)):
+            status = str(getattr(record, "status", "")).strip().lower()
+            if status != "completed":
+                eligibility_diagnostics.append(f"{label}_EXECUTION_NOT_COMPLETED:{status or 'unknown'}")
+            metadata = getattr(record, "metadata", {})
+            if isinstance(metadata, Mapping):
+                if metadata.get("result_discarded") is True:
+                    eligibility_diagnostics.append(f"{label}_RESULT_DISCARDED")
+                if metadata.get("draft_snapshot_stale") is True:
+                    eligibility_diagnostics.append(f"{label}_DRAFT_SNAPSHOT_STALE")
+            if isinstance(record, StudyResultReadModel) and not record.evidence_eligible:
+                eligibility_diagnostics.extend(
+                    f"{label}_EVIDENCE_INELIGIBLE:{reason}"
+                    for reason in record.eligibility_reasons
+                )
+            elif isinstance(record, StudyResultReadModel) and (
+                not record.current
+                or (current_revision is not None and not record.source_revision.matches_study_state(current_revision))
+            ):
+                eligibility_diagnostics.append(f"{label}_LIVE_RESULT_NOT_CURRENT")
+            elif isinstance(record, ArchivedStudyResultReadModel):
+                if not record.evidence_eligible:
+                    eligibility_diagnostics.extend(
+                        f"{label}_ARCHIVED_EVIDENCE_INELIGIBLE:{reason}"
+                        for reason in record.eligibility_reasons
+                    )
+                if record.integrity_status != "verified":
+                    eligibility_diagnostics.append(
+                        f"{label}_ARCHIVE_INTEGRITY_NOT_VERIFIED:{record.integrity_status}"
+                    )
+
+        compatible = (
+            left.project_id == right.project_id
+            and left.study_type == right.study_type
+            and not eligibility_diagnostics
+        )
         if left.project_id != right.project_id:
             message = "Comparison rejected: records belong to different projects."
-            compatible = False
         elif left.study_type != right.study_type:
             message = "Comparison rejected: study types differ."
-            compatible = False
+        elif eligibility_diagnostics:
+            message = (
+                "Numerical comparison rejected: execution evidence is not eligible: "
+                + "; ".join(eligibility_diagnostics)
+            )
         else:
-            message = "Same project and study type; compare values with source-revision and activation provenance shown."
+            message = (
+                "Same project, study type and eligible completed evidence; compare values with engineering bases shown. "
+                f"Provenance scope: {comparison_scope}."
+            )
         numeric_deltas: list[StudyResultNumericDeltaReadModel] = []
         if compatible:
             left_values = _study_result_numeric_observations(left.value)
@@ -2230,9 +2808,14 @@ class StudyReadService:
             right=right,
             compatible=compatible,
             compatibility_message=message,
-            same_source_revision=left.source_revision == right.source_revision,
-            same_activation_generation=left.activation_generation == right.activation_generation,
+            same_source_revision=same_source_revision,
+            same_activation_generation=same_activation_generation,
             numeric_deltas=tuple(numeric_deltas),
+            transformer_earth_return_deltas=_transformer_earth_return_comparison(
+                left.value, right.value, allow_deltas=compatible,
+            ),
+            comparison_scope=comparison_scope,
+            provenance_diagnostics=tuple(provenance_diagnostics),
             numeric_comparison_status="COMPARABLE" if numeric_deltas else "NO_BASE_COMPATIBLE_VALUES",
         )
 
@@ -2247,6 +2830,252 @@ class StudyReadService:
             left_record_id, right_record_id, project_id=project_id,
             activation_generation=activation_generation, current_revision=current_revision,
         )
+
+    def export_transformer_earth_return_comparison(
+        self, left_record_id: UUID | StudyResultReadModel | ArchivedStudyResultReadModel,
+        right_record_id: UUID | StudyResultReadModel | ArchivedStudyResultReadModel, *,
+        project_id: str, activation_generation: int | None = None,
+        current_revision: ProjectRevision | None = None,
+    ) -> str:
+        """Export winding-specific earth-return comparison with both source evidence sets."""
+        comparison = self.compare_study_results(
+            left_record_id, right_record_id, project_id=project_id,
+            activation_generation=activation_generation, current_revision=current_revision,
+        )
+        if not comparison.transformer_earth_return_deltas:
+            raise ValueError("Comparison contains no matched transformer earth-return winding evidence.")
+
+        def encode(value: Any) -> Any:
+            if value is None or isinstance(value, (str, bool, int)):
+                return value
+            if isinstance(value, float):
+                return value if math.isfinite(value) else {"non_finite": repr(value)}
+            if isinstance(value, complex):
+                if not math.isfinite(value.real) or not math.isfinite(value.imag):
+                    return {"non_finite_complex": repr(value)}
+                return {"real": value.real, "imaginary": value.imag}
+            if isinstance(value, UUID):
+                return str(value)
+            if isinstance(value, Enum):
+                return encode(value.value)
+            if isinstance(value, Mapping):
+                return {str(key): encode(item) for key, item in value.items()}
+            if isinstance(value, (tuple, list)):
+                return [encode(item) for item in value]
+            if is_dataclass(value) and not isinstance(value, type):
+                return {
+                    item.name: encode(getattr(value, item.name))
+                    for item in fields(value)
+                }
+            return repr(value)
+
+        def execution(record: Any) -> dict[str, Any]:
+            return {
+                "source_kind": "archive" if isinstance(record, ArchivedStudyResultReadModel) else "live",
+                "record_id": encode(getattr(record, "record_id", None)),
+                "saved_at": getattr(record, "saved_at", None),
+                "study_id": encode(record.study_id),
+                "project_id": record.project_id,
+                "activation_generation": record.activation_generation,
+                "source_revision": encode(record.source_revision),
+                "study_type": record.study_type,
+                "status": record.status,
+                "integrity_status": getattr(record, "integrity_status", "not_applicable"),
+                "integrity_message": getattr(record, "integrity_message", ""),
+                "transformer_earth_return": encode(
+                    _find_result_evidence(record.value, "transformer_earth_return") or {}
+                ),
+            }
+
+        payload = {
+            "format": "GridForgeTransformerEarthReturnComparison",
+            "schema_version": 1,
+            "project_id": project_id,
+            "comparison": {
+                "compatible": comparison.compatible,
+                "compatibility_message": comparison.compatibility_message,
+                "comparison_scope": comparison.comparison_scope,
+                "same_source_revision": comparison.same_source_revision,
+                "same_activation_generation": comparison.same_activation_generation,
+                "provenance_diagnostics": encode(comparison.provenance_diagnostics),
+                "winding_comparisons": encode(comparison.transformer_earth_return_deltas),
+                "evidence_summary": {
+                    "matched_physical_identity": sum(
+                        item.get("evidence_disposition") == "MATCHED_PHYSICAL_IDENTITY"
+                        for item in comparison.transformer_earth_return_deltas
+                    ),
+                    "key_paired_identity_changed": sum(
+                        item.get("evidence_disposition") == "KEY_PAIRED_IDENTITY_CHANGED"
+                        for item in comparison.transformer_earth_return_deltas
+                    ),
+                    "left_only": sum(
+                        item.get("evidence_disposition") == "LEFT_ONLY"
+                        for item in comparison.transformer_earth_return_deltas
+                    ),
+                    "right_only": sum(
+                        item.get("evidence_disposition") == "RIGHT_ONLY"
+                        for item in comparison.transformer_earth_return_deltas
+                    ),
+                    "ambiguous": sum(
+                        item.get("evidence_disposition") == "AMBIGUOUS"
+                        for item in comparison.transformer_earth_return_deltas
+                    ),
+                },
+            },
+            "left": execution(comparison.left),
+            "right": execution(comparison.right),
+        }
+        try:
+            return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Transformer earth-return comparison export is not canonical JSON: {exc}") from exc
+
+    def export_transformer_earth_return_comparison_csv(
+        self, left_record_id: UUID | StudyResultReadModel | ArchivedStudyResultReadModel,
+        right_record_id: UUID | StudyResultReadModel | ArchivedStudyResultReadModel, *,
+        project_id: str, activation_generation: int | None = None,
+        current_revision: ProjectRevision | None = None,
+    ) -> str:
+        """Export a winding-grouped, side-explicit CSV engineering comparison report."""
+        payload = json.loads(self.export_transformer_earth_return_comparison(
+            left_record_id, right_record_id, project_id=project_id,
+            activation_generation=activation_generation, current_revision=current_revision,
+        ))
+        output = io.StringIO(newline="")
+        columns = (
+            "record_type", "transformer_id", "winding", "winding_id",
+            "comparison_status", "configuration_status", "evidence_disposition",
+            "left_winding_key", "right_winding_key", "physical_identity_complete",
+            "ambiguous_identity", "electrode_configuration_changed",
+            "return_topology_changed", "return_path_configuration_changed",
+            "operating_values_comparable", "evidence_side", "element_id", "source_reference",
+            "from_node_id", "to_node_id", "impedance_ohm", "current_a",
+            "voltage_drop_v", "voltage_drop_residual_v",
+            "current_reconciliation_residual_a", "earth_node_kcl",
+            "delta_name", "delta_value", "evidence_json",
+        )
+        writer = csv.DictWriter(output, fieldnames=columns, lineterminator="\n")
+        writer.writeheader()
+        def compact(value: Any) -> str:
+            return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+        def write(**values: Any) -> None:
+            writer.writerow({key: compact(value) if isinstance(value, (dict, list, tuple)) else value
+                             for key, value in values.items()})
+
+        write(
+            record_type="comparison_metadata",
+            comparison_status="COMPATIBLE" if payload["comparison"].get("compatible") else "INCOMPATIBLE",
+            evidence_json={
+                "comparison": payload.get("comparison", {}),
+                "project_id": payload.get("project_id"),
+            },
+        )
+        for side in ("left", "right"):
+            execution = payload.get(side, {})
+            write(
+                record_type="execution_metadata",
+                evidence_side=side,
+                comparison_status=execution.get("status"),
+                evidence_json=execution,
+            )
+
+        for winding in payload["comparison"]["winding_comparisons"]:
+            transformer_id = winding.get("transformer_id")
+            winding_name = winding.get("winding")
+            winding_id = winding.get("winding_id", "")
+            status = winding.get("status", "UNKNOWN")
+            write(
+                record_type="winding_summary", transformer_id=transformer_id,
+                winding=winding_name, winding_id=winding_id,
+                comparison_status=status,
+                configuration_status=winding.get("configuration_status", status),
+                evidence_disposition=winding.get("evidence_disposition"),
+                left_winding_key=winding.get("left_winding_key"),
+                right_winding_key=winding.get("right_winding_key"),
+                physical_identity_complete=winding.get("physical_identity_complete"),
+                ambiguous_identity=winding.get("ambiguous_identity"),
+                current_reconciliation_residual_a={
+                    "left": winding.get("left_current_residual_a"),
+                    "right": winding.get("right_current_residual_a"),
+                },
+                earth_node_kcl={
+                    "left": winding.get("left_earth_node_kcl"),
+                    "right": winding.get("right_earth_node_kcl"),
+                },
+                evidence_json=winding,
+            )
+            for side in ("left", "right"):
+                record = winding.get(side)
+                if not isinstance(record, Mapping):
+                    write(
+                        record_type="missing_winding_evidence", transformer_id=transformer_id,
+                        winding=winding_name, winding_id=winding_id,
+                        comparison_status=status, evidence_side=side,
+                    )
+                    continue
+                electrode = record.get("electrode")
+                if isinstance(electrode, Mapping):
+                    write(
+                        record_type="grounding_electrode", transformer_id=transformer_id,
+                        winding=winding_name, winding_id=winding_id,
+                        comparison_status=status, evidence_side=side,
+                        element_id=electrode.get("connection_id"),
+                        source_reference=electrode.get("source_reference"),
+                        impedance_ohm=electrode.get("impedance_ohm"),
+                        current_a=electrode.get("current_leaving_neutral_a"),
+                        voltage_drop_v=electrode.get("voltage_drop_v"),
+                        voltage_drop_residual_v=electrode.get("voltage_drop_residual_v"),
+                        evidence_json=electrode,
+                    )
+                earth_return = record.get("earth_return")
+                segments = earth_return.get("earth_return_segments", ()) if isinstance(earth_return, Mapping) else ()
+                for segment in segments:
+                    if not isinstance(segment, Mapping):
+                        continue
+                    write(
+                        record_type="earth_return_segment", transformer_id=transformer_id,
+                        winding=winding_name, winding_id=winding_id,
+                        comparison_status=status, evidence_side=side,
+                        element_id=segment.get("connection_id"),
+                        source_reference=segment.get("source_reference"),
+                        from_node_id=segment.get("from_node_id"),
+                        to_node_id=segment.get("to_node_id"),
+                        impedance_ohm=segment.get("impedance_ohm"),
+                        current_a=segment.get("current_a"),
+                        voltage_drop_v=segment.get("voltage_drop_v"),
+                        voltage_drop_residual_v=segment.get("voltage_drop_residual_v"),
+                        evidence_json=segment,
+                    )
+            for delta_name in (
+                "electrode_current_delta_a", "electrode_voltage_drop_delta_v",
+                "earth_return_voltage_drop_delta_v",
+            ):
+                if delta_name in winding:
+                    write(
+                        record_type="winding_delta", transformer_id=transformer_id,
+                        winding=winding_name, winding_id=winding_id,
+                        comparison_status=status, delta_name=delta_name,
+                        delta_value=winding.get(delta_name),
+                    )
+            for segment in winding.get("segment_deltas", ()):
+                write(
+                    record_type="segment_delta", transformer_id=transformer_id,
+                    winding=winding_name, winding_id=winding_id,
+                    comparison_status=status, element_id=segment.get("connection_id"),
+                    delta_name="current_delta_a",
+                    delta_value=segment.get("current_delta_a"),
+                    evidence_json=segment,
+                )
+                write(
+                    record_type="segment_delta", transformer_id=transformer_id,
+                    winding=winding_name, winding_id=winding_id,
+                    comparison_status=status, element_id=segment.get("connection_id"),
+                    delta_name="voltage_drop_delta_v",
+                    delta_value=segment.get("voltage_drop_delta_v"),
+                    evidence_json=segment,
+                )
+        return output.getvalue()
 
     def export_study_comparison(
         self, left_record_id: UUID | StudyResultReadModel | ArchivedStudyResultReadModel,
@@ -2375,6 +3204,39 @@ class StudyReadService:
                 f"Transient comparison export cannot encode {type(value).__module__}.{type(value).__qualname__}."
             )
 
+        archive_verification: Any | None = None
+        archive_verification_error: str | None = None
+
+        def archive_integrity(record: Any) -> dict[str, Any]:
+            nonlocal archive_verification, archive_verification_error
+            if not isinstance(record, ArchivedStudyResultReadModel):
+                return {"status": "not_applicable", "diagnostics": []}
+            if archive_verification is None and archive_verification_error is None:
+                try:
+                    if self._archive is None or not callable(getattr(self._archive, "verify", None)):
+                        raise RuntimeError("Archive verification is unavailable.")
+                    archive_verification = self._archive.verify(project_id)
+                except Exception as exc:
+                    archive_verification_error = f"{type(exc).__name__}: {exc}"
+            if archive_verification_error is not None:
+                return {"status": "unavailable", "diagnostics": [archive_verification_error]}
+            record_id = str(record.record_id)
+            valid_ids = tuple(getattr(archive_verification, "valid_record_ids", ()) or ())
+            invalid = tuple(getattr(archive_verification, "invalid_records", ()) or ())
+            matching = [
+                {"record": str(name), "message": str(message)}
+                for name, message in invalid
+                if record_id in str(name) or record_id in str(message)
+            ]
+            if any(str(value) == record_id for value in valid_ids):
+                return {"status": "verified", "diagnostics": []}
+            if matching:
+                return {"status": "failed", "diagnostics": matching}
+            return {
+                "status": "not_confirmed",
+                "diagnostics": ["Record identity was not present in the verifier's valid or invalid record set."],
+            }
+
         def record_payload(record: Any) -> dict[str, Any]:
             return {
                 "source_kind": "archive" if isinstance(record, ArchivedStudyResultReadModel) else "live",
@@ -2387,13 +3249,27 @@ class StudyReadService:
                 "study_type": record.study_type,
                 "status": record.status,
                 "message": record.message,
+                "draft_document_id": getattr(record, "draft_document_id", None),
+                "draft_snapshot_id": getattr(record, "draft_snapshot_id", None),
+                "draft_revision": getattr(record, "draft_revision", None),
+                "integrity_status": getattr(record, "integrity_status", "not_applicable"),
+                "integrity_message": getattr(record, "integrity_message", ""),
                 "metadata": encode(record.metadata),
+                "archive_integrity": archive_integrity(record),
                 "value": encode(record.value),
             }
 
+        comparison_status = str(comparison.numeric_comparison_status).strip().upper()
+        numeric_comparable = comparison.compatible and comparison_status == "COMPARABLE"
+        transient_comparable = (
+            comparison.compatible and comparison_status == "TRANSIENT_COMPARABLE"
+        )
         payload = {
             "format": "GridForgeTransientComparison",
-            "schema_version": 1,
+            "schema_version": 3,
+            "provenance_schema": "gridforge.study-execution-provenance",
+            "provenance_schema_version": 1,
+            "project_id": project_id,
             "left": record_payload(left),
             "right": record_payload(right),
             "comparison": {
@@ -2401,12 +3277,22 @@ class StudyReadService:
                 "compatibility_message": comparison.compatibility_message,
                 "same_source_revision": comparison.same_source_revision,
                 "same_activation_generation": comparison.same_activation_generation,
+                "comparison_scope": comparison.comparison_scope,
+                "provenance_diagnostics": encode(comparison.provenance_diagnostics),
                 "numeric_comparison_status": comparison.numeric_comparison_status,
                 "transient_compatibility_diagnostics": encode(comparison.transient_compatibility_diagnostics),
-                "transient_signal_deltas": encode(comparison.transient_signal_deltas),
-                "transient_event_matches": encode(comparison.transient_event_matches),
-                "transient_discontinuity_deltas": encode(comparison.transient_discontinuity_deltas),
-                "numeric_deltas": encode(comparison.numeric_deltas),
+                "transient_signal_deltas": encode(
+                    comparison.transient_signal_deltas if transient_comparable else ()
+                ),
+                "transient_event_matches": encode(
+                    comparison.transient_event_matches if transient_comparable else ()
+                ),
+                "transient_discontinuity_deltas": encode(
+                    comparison.transient_discontinuity_deltas if transient_comparable else ()
+                ),
+                "numeric_deltas": encode(
+                    comparison.numeric_deltas if numeric_comparable else ()
+                ),
             },
         }
         try:
@@ -2447,10 +3333,18 @@ class StudyReadService:
 class MeasurementChannelReadService:
     """Detached read boundary over the Application-owned channel lifecycle service."""
 
-    def __init__(self, measurement_service: Any) -> None:
+    def __init__(
+        self,
+        measurement_service: Any,
+        *,
+        commissioning_qualification_provider: Callable[[Any], tuple[str, tuple[str, ...]]] | None = None,
+    ) -> None:
         if measurement_service is None or not callable(getattr(measurement_service, "get", None)):
             raise TypeError("measurement_service must provide get(channel_id).")
+        if commissioning_qualification_provider is not None and not callable(commissioning_qualification_provider):
+            raise TypeError("commissioning_qualification_provider must be callable or None.")
         self._measurement_service = measurement_service
+        self._commissioning_qualification_provider = commissioning_qualification_provider
 
     def channel(self, channel_id: str) -> MeasurementChannelReadModel:
         normalized = str(channel_id).strip()
@@ -2460,6 +3354,26 @@ class MeasurementChannelReadService:
         if channel is None:
             raise KeyError(f"MeasurementChannel '{normalized}' is not available.")
         validity = channel.validity()
+        source_reference = getattr(channel, "source_terminal", None)
+        equipment_type = getattr(source_reference, "equipment_type", None)
+        equipment_type = getattr(equipment_type, "value", equipment_type)
+        source_equipment_type = str(equipment_type).strip().casefold() if equipment_type is not None else None
+        instrument_types = {
+            "ct", "current_transformer", "current_transformers",
+            "pt", "potential_transformer", "potential_transformers",
+            "cvt", "capacitive_voltage_transformer", "capacitive_voltage_transformers",
+        }
+        if source_equipment_type in instrument_types:
+            if self._commissioning_qualification_provider is None:
+                commissioning_status = "NOT COMMISSIONED"
+                commissioning_diagnostics = (
+                    "No Application commissioning-qualification provider is configured for this instrument-backed channel.",
+                )
+            else:
+                commissioning_status, commissioning_diagnostics = self._commissioning_qualification_provider(channel)
+        else:
+            commissioning_status = "NOT_REQUIRED"
+            commissioning_diagnostics = ()
         return MeasurementChannelReadModel(
             channel_id=str(channel.id),
             value=channel.engineering_value,
@@ -2474,6 +3388,9 @@ class MeasurementChannelReadService:
             stale_after=channel.stale_after,
             producer_id=getattr(channel, "producer_id", None),
             validity=validity.value,
+            source_equipment_type=source_equipment_type,
+            commissioning_status=commissioning_status,
+            commissioning_diagnostics=tuple(commissioning_diagnostics),
         )
 
     def configuration(self, channel_id: str) -> MeasurementChannelConfigurationReadModel:

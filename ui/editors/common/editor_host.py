@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ui.styling import resolve_style_tokens
 from ui.core.qt import QFrame, QGraphicsView, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget
 
 
@@ -100,17 +101,8 @@ class EngineeringEditorHost(QWidget):
         previous_widget = self._editors.get(previous_id or "")
         previous_workspace = getattr(previous_context, "workspace", None)
         next_workspace = getattr(context, "workspace", None)
-        # Project-scoped canvas cleanup belongs to the committed
-        # ProjectWorkspaceChanged projection handler. Editor activation can
-        # still be part of a transition that later rolls back, so clearing
-        # state here would both duplicate cleanup and break rollback semantics.
-        if previous_widget is not None and (
-            previous_id != editor_id
-            or (previous_workspace is not None and next_workspace is not None and previous_workspace != next_workspace)
-        ):
-            deactivate = getattr(previous_widget, "deactivate_workspace", None)
-            if callable(deactivate):
-                deactivate()
+
+        # Validate and prepare the candidate before disturbing the active editor.
         if context is not None and getattr(context, "editor", None) is not None:
             canonical_editor_id = getattr(context.editor, "editor_id", editor_id)
             if canonical_editor_id != editor_id:
@@ -129,17 +121,64 @@ class EngineeringEditorHost(QWidget):
                 raise KeyError(f"Editor {editor_id!r} does not realize Region {resolved_region_id!r}.")
         if context is not None and callable(getattr(context, "with_updates", None)):
             context = context.with_updates(view_state=self._read_view_state(widget))
-        self._stack.setCurrentWidget(widget)
         configure = getattr(widget, "apply_editor_definition", None)
         if callable(configure) and context is not None and getattr(context, "editor", None) is not None:
             configure(context.editor)
+        apply_context = getattr(widget, "set_editor_context", None)
+        if callable(apply_context):
+            apply_context(context)
+
+        # Maximization belongs to the outgoing Area. Restore it before changing
+        # the active Area/editor, and never publish stale maximize metadata.
+        maximized_area_id = self._maximized_area_id
+        next_area_id = getattr(area, "area_id", None)
+        leaving_maximized_area = maximized_area_id is not None and (
+            previous_id != editor_id
+            or (previous_workspace is not None and next_workspace is not None and previous_workspace != next_workspace)
+            or next_area_id != maximized_area_id
+        )
+        if leaving_maximized_area:
+            restore_presentation = getattr(previous_widget, "set_presentation_maximized", None)
+            if callable(restore_presentation):
+                try:
+                    restore_presentation(False)
+                except BaseException as presentation_error:
+                    self._maximized_area_id = None
+                    self.setProperty("gridforge_area_maximized", False)
+                    try:
+                        restore_presentation(False)
+                    except BaseException as rollback_error:
+                        add_note = getattr(presentation_error, "add_note", None)
+                        if callable(add_note):
+                            add_note(f"Outgoing editor presentation rollback also failed: {rollback_error!r}")
+                    raise
+            self._maximized_area_id = None
+            self.setProperty("gridforge_area_maximized", False)
+
+        # Project-scoped canvas cleanup belongs to the committed
+        # ProjectWorkspaceChanged projection handler. Activation may roll back,
+        # so this host must not duplicate project/document cleanup.
+        leaving_editor = previous_widget is not None and (
+            previous_id != editor_id
+            or (previous_workspace is not None and next_workspace is not None and previous_workspace != next_workspace)
+        )
+        if leaving_editor:
+            deactivate_workspace = getattr(previous_widget, "deactivate_workspace", None)
+            if callable(deactivate_workspace):
+                try:
+                    deactivate_workspace()
+                except BaseException:
+                    # Teardown may have partially released the outgoing editor.
+                    # Do not advertise it, or the uncommitted candidate, as active.
+                    self._stack.setCurrentIndex(-1)
+                    self._clear_active_identity()
+                    raise
+
+        self._stack.setCurrentWidget(widget)
         self._active_editor_id = editor_id
         self._active_area = area
         self._active_region_id = resolved_region_id
         self._editor_context = context
-        apply_context = getattr(widget, "set_editor_context", None)
-        if callable(apply_context):
-            apply_context(context)
 
     @staticmethod
     def _read_view_state(widget: QWidget) -> dict[str, object]:
@@ -170,19 +209,41 @@ class EngineeringEditorHost(QWidget):
         value = resolver() if callable(resolver) else getattr(widget, "DEFAULT_REGION_ID", None)
         return str(value) if value is not None else None
 
-    def deactivate(self) -> None:
-        """Deactivate the active editor before dropping its immutable context."""
-        widget = self._editors.get(self._active_editor_id or "")
-        deactivate = getattr(widget, "deactivate_workspace", None) if widget is not None else None
-        try:
-            if callable(deactivate):
-                deactivate()
-        finally:
-            self._active_editor_id = None
+    def _clear_active_identity(self) -> None:
+        """Drop host metadata when the active editor realization is no longer trustworthy."""
+        self._active_editor_id = None
         self._active_area = None
         self._active_region_id = None
         self._editor_context = None
         self._maximized_area_id = None
+        self.setProperty("gridforge_area_maximized", False)
+
+    def deactivate(self) -> None:
+        """Deactivate the active editor and clear all host identity, even on failure."""
+        widget = self._editors.get(self._active_editor_id or "")
+        restore_presentation = getattr(widget, "set_presentation_maximized", None) if widget is not None else None
+        deactivate_workspace = getattr(widget, "deactivate_workspace", None) if widget is not None else None
+        first_error: BaseException | None = None
+        try:
+            if self._maximized_area_id is not None and callable(restore_presentation):
+                try:
+                    restore_presentation(False)
+                except BaseException as exc:
+                    first_error = exc
+            if callable(deactivate_workspace):
+                try:
+                    deactivate_workspace()
+                except BaseException as exc:
+                    if first_error is None:
+                        first_error = exc
+                    else:
+                        add_note = getattr(first_error, "add_note", None)
+                        if callable(add_note):
+                            add_note(f"Editor workspace teardown also failed: {exc!r}")
+        finally:
+            self._clear_active_identity()
+        if first_error is not None:
+            raise first_error
 
     def set_editor_context(self, context: Any | None) -> None:
         """Install the current immutable EditorContext snapshot."""
@@ -194,18 +255,27 @@ class EngineeringEditorHost(QWidget):
                 raise ValueError("area_id is required when maximizing an Area.")
             if self._active_area is not None and getattr(self._active_area, "area_id", area_id) != area_id:
                 raise RuntimeError(f"Area {area_id!r} is not the active Area.")
-            self._maximized_area_id = area_id
-            self.setProperty("gridforge_area_maximized", True)
-        else:
-            self._maximized_area_id = None
-            self.setProperty("gridforge_area_maximized", False)
 
-        # Maximization is a presentation operation on the already-realized
-        # editor. The editor remains mounted; no scene/document is recreated.
+        # Apply editor presentation before publishing host metadata. A callback
+        # may fail after a partial widget change; clear the claim and attempt restore.
         editor = self._editors.get(self._active_editor_id or "")
         apply_presentation_state = getattr(editor, "set_presentation_maximized", None)
         if callable(apply_presentation_state):
-            apply_presentation_state(bool(maximized))
+            try:
+                apply_presentation_state(bool(maximized))
+            except BaseException as activation_error:
+                self._maximized_area_id = None
+                self.setProperty("gridforge_area_maximized", False)
+                try:
+                    apply_presentation_state(False)
+                except BaseException as restore_error:
+                    add_note = getattr(activation_error, "add_note", None)
+                    if callable(add_note):
+                        add_note(f"Editor presentation rollback also failed: {restore_error!r}")
+                raise
+
+        self._maximized_area_id = area_id if maximized else None
+        self.setProperty("gridforge_area_maximized", bool(maximized))
 
     def widget(self, editor_id: str) -> QWidget | None:
         return self._editors.get(editor_id)
@@ -217,8 +287,9 @@ class EditorRegionFrame(QFrame):
     def __init__(self, title: str = "", *, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName(f"GridForgeRegion_{title.lower().replace(' ', '_') or 'region'}")
+        tokens = resolve_style_tokens()
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setContentsMargins(tokens.space_xs_px, tokens.space_xs_px, tokens.space_xs_px, tokens.space_xs_px)
         self._title_label = None
         if title:
             label = QLabel(title, self)
