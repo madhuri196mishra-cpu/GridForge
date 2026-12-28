@@ -531,3 +531,9 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 
 
 [2026-12-28 — PR #2094 VIS-WIRE-02 integration] Integrated `ui/canvas/mouse_event_adapter.py` commit `f5e586a7a127105d9f712f729f7c8f6d62141726`. Simple Wire selection now has a fixed 6-DIP acquisition tolerance, inverse-transform-derived broad-phase scene query, and exact closest-route-point distance in viewport coordinates. Existing terminal/node priority and fail-closed equal-distance crossings remain. SH-11 reference matrix and remaining-task entries were reconciled append-only; source and records are source-fetch verified only. Zoom/rotation/high-DPI GUI acceptance remains open; no tests/imports/compilation/CI/startup/runtime/GUI/numerical checks performed.
+
+
+### 2026-12-28 — SH-11 VIS-DRAW-04 symbol bounds and clipping
+- Added one renderer-neutral SymbolDefinition.local_bounds contract including declared dimensions, primitive paint extents, line stroke expansion and committed hit-test envelope.
+- Applied the same bounds to committed EquipmentItem, transient SymbolPreviewItem and PaletteSymbolAdapter fitting. Precise committed selection shape and all symbol/terminal identities remain unchanged.
+- Source implementation only; catalogue-wide palette/preview/committed visual and high-DPI acceptance remains pending. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
