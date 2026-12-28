@@ -3051,3 +3051,29 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [ ] Compare rendered MainWindow dimensions, toolbar density, pane proportions, icon legibility and canvas allocation against the 57-image reference pack.
 
 **Status:** SOURCE CORRECTED / VISUAL AND INTERACTION ACCEPTANCE PENDING. Source fetch-back only; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+## 2026-12-28 — Exclusive operating-mode enforcement follow-on
+
+### Completed in source
+- [x] Application owns Edit/Study mode; mode is independent of active discipline and defaults to Edit.
+- [x] Edit Mode is state-only; it never redirects to SLD.
+- [x] Study Mode is a global state and can be selected without changing the active workspace; selecting SLD/Control/Protection/Studies in the Study Mode submenu also activates Study Mode.
+- [x] Application rejects generic command execution, undo/redo, synchronous/asynchronous draft commit, project discard/merge and SLD presentation mutation in Study Mode.
+- [x] Application requires Study Mode for Study Case creation/re-authoring, supported execution/submission, Protection snapshot studies and differential Protection study evaluation.
+- [x] Application guards Control runtime execution/scheduling/reset, live Protection cycle execution, Control feedback evaluation, field feedback recording and instrumentation tag allocation against Study Mode.
+- [x] Stop Control scheduler before entering Study Mode; Application setter also rejects a direct transition while scheduler remains running/paused.
+- [x] Control and Protection Inspector editors/mutation buttons disabled in Study Mode; read-only inspection/navigation remains.
+- [x] Study Case authoring and run controls disabled in Edit Mode; enabled in Study Mode. Result inspection and cancellation remain available.
+- [x] Study Editor Tool Shelf and settings enabled only in Study Mode.
+- [x] Both global toolbar rows respond to mode; project Undo/Redo hidden in Study Mode; contextual tools filtered by mode and discipline.
+- [x] Study workspace canonical ID 'study' and navigation alias 'studies' normalized for checked-state and contextual toolbar selection.
+
+### Still open before mode-policy acceptance
+- [ ] Complete exhaustive public Application mutator, lifecycle and plugin/shortcut entry-point audit; verify no direct mutation bypass remains.
+- [ ] Confirm project switching in Study Mode preserves SAVE/CANCEL and rejects DISCARD when base data is dirty.
+- [ ] Confirm Study Case authoring/results do not alter source engineering revision, topology or persisted base equipment/logic/settings.
+- [ ] Complete SLD Inspector/read-only affordance audit; source property panel currently remains a presentation-only target and command guards remain authoritative.
+- [ ] Audit all tool shelves, internal toolbars, context actions, keyboard shortcuts and menu actions in both modes.
+- [ ] Obtain authorized tests and GUI acceptance; none run in this batch.
+
+**Current status:** implementation substantially advanced but not accepted. Source fetch-back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks.
