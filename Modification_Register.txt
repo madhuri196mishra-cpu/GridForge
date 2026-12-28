@@ -25064,3 +25064,34 @@ Date: 2026-12-26
 [2026-12-28] Phase 0 usability correction — removed the generic `EngineeringCanvasView` navigation context menu (Zoom In, Zoom Out, Fit to Content, Reset View) and its now-unused QMenu import. The shared viewport's `zoom_in()`, `zoom_out()`, `fit_content()`, `reset_view()` methods and NavigationController remain intact for explicit toolbar/utility/shortcut access. SLD's separate selection-aware context menu is unchanged; discipline-specific context actions remain available where they have engineering value. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
 
 [2026-12-28] SH-11 MainWindow integration correction — `ui/main_window.py`: utility-rail action projections now resolve canonical workspace IDs through the same focused-navigation alias contract used by the contextual toolbar. This fixes the `study` (canonical workspace) versus `studies` (navigation/action-map key) mismatch that previously hid the utility rail in Studies. MainWindow now retains the utility rail's own UIActionRouter reference rather than borrowing the contextual toolbar router, and fails closed by disabling utility actions if the router is unavailable. Contextual action-state refresh now also refreshes the first-row Save/Undo/Redo command group so enabled state does not remain stale after project/history transitions. `refresh_engineering_chrome()` explicitly refreshes project command state after project lifecycle updates. Source fetch-back confirms all corrections. The current SLD contextual action list is curated (selection/move/wire/navigation/edit commands); it does not enumerate the full SLD equipment catalogue, so no duplicate full equipment toolbar was present in this integrated composition. The Tool Shelf remains the full equipment-placement catalogue. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run; SH-11 remains PARTIAL pending visual and interaction acceptance.
+
+## 2026-12-28 — Exclusive Edit / Study Mode enforcement and Inspector gating (follow-on to merged PR #2090)
+
+**Branch:** workbench/study-mode-inspector-enforcement-2026-12-28, based on canonical PR #2022 head 22e1eb415f71ff3f98fd4d2e453b144c2044c3fa.
+
+### User-approved operating rule
+- Edit Mode is the only mode for base engineering authoring across SLD, Control and Protection. Study Case authoring/re-authoring/execution is disabled.
+- Study Mode is the only mode for study authoring/execution. Base engineering data, Control logic and Protection settings remain immutable.
+- Both modes retain project navigation, object selection for inspection, equipment/property viewing and non-mutating navigation.
+- Study Mode is global and independent of the active SLD/Control/Protection/Studies surface.
+- Both toolbar rows adapt to mode and active discipline; Study tools/Study Case controls are Study-only; base authoring tools and Undo/Redo are Edit-only.
+
+### Implemented in this follow-on batch
+- Added Application-level _require_study_mode() and guarded Study Case create/update/execute/submit, draft-study submit, general Study submit/execute, Protection snapshot study evaluation and non-actuating differential Protection study evaluation.
+- Added additional Edit Mode guards for Control runtime/scheduling/reset, Protection live cycle execution, Control feedback evaluation, Protection field feedback recording and instrumentation tag allocation. Existing guards cover generic command execution, undo/redo, draft commit, project discard/merge and presentation mutation.
+- Application mode setter rejects entering Study Mode while a Control scheduler is still running/paused; MainWindow mode transition stops the scheduler before applying the new state.
+- Control Inspector configuration editors and mutation buttons become disabled in Study Mode while read-model lists, selection and wiring navigation remain available.
+- Protection Inspector settings form, add/apply/discard and dependency-baseline controls become disabled in Study Mode; relay details, measurement provenance and navigation remain available.
+- Control internal authoring/runtime toolbar is disabled in Study Mode; transient Ladder and Protection previews are cancelled on transition.
+- Study Cases panel disables authoring/re-authoring/run controls in Edit Mode and enables them only in Study Mode; cancellation and result inspection remain available.
+- Study Editor Tool Shelf and tool settings are enabled only in Study Mode; result/provenance inspection remains in the editor.
+- MainWindow mode propagation updates Control, Protection and Study editors from the Application-owned mode. Edit Mode remains a state-only action; Study Mode can be selected without changing the active discipline or by selecting a Study Mode discipline destination.
+
+### Remaining
+- Exhaustively audit every public Application mutator, lifecycle adapter and external plugin/shortcut route for any direct base-model mutation bypass.
+- Audit save/project switching and ensure Study Mode allows navigation with SAVE/CANCEL but rejects DISCARD of dirty base engineering data.
+- Confirm study-case/result operations never advance source engineering revision or mutate Core network state.
+- Review all mode-dependent actions in menus, utility rail, shortcuts, palette and any internal discipline toolbar.
+- GUI acceptance and authorized tests remain unperformed.
+
+**Verification:** GitHub source fetch-back only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
