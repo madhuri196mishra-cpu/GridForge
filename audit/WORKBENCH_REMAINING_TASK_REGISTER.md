@@ -3209,3 +3209,11 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 **Decision:** SLD is the persistent authoring document; it is not the Core electrical network. The Application translates validated engineering intent into Core commands and coordinates the transaction. Incomplete work remains saveable in SLD and does not create phantom Core equipment or connectivity. The existing DraftNetwork path is a migration dependency, not an approved parallel workflow.
 
 **Status:** ARCHITECTURE OUTCOME RECORDED / DOWNSTREAM TRACE AND IMPLEMENTATION OPEN. No production code changed. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+## 2026-12-28 — SH-11 VIS-WIRE-01 committed-wire stale realization
+
+- [x] On committed connection route/graphics realization failure, retire the previous visible route through the renderer's ownership-aware cleanup path.
+- [x] Clear the obsolete render signature so a later synchronization retries realization instead of reusing a stale graphic.
+- [x] Preserve the canonical Core connection, source/target endpoint identities and topology; report CONNECTION_REALIZATION_FAILED after retirement.
+- [ ] Verify failed route calculation, failed graphics construction, snap/selection unregistration retry and subsequent successful synchronization in the authorized GUI/test tranche.
+- **Disposition:** source correction implemented on Madhuri continuation branch from canonical PR #2022 head; not runtime/GUI accepted. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
