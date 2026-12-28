@@ -367,6 +367,10 @@ class Application:
             raise ValueError("Workbench mode must be 'edit' or 'study'.") from exc
         with self._execution_lock:
             self._reject_during_async_commit()
+            if selected is WorkbenchMode.STUDY and self._control_scheduler_state in {"running", "paused"}:
+                raise RuntimeError(
+                    "Stop the periodic Control scheduler before entering Study Mode."
+                )
             self._workbench_mode = selected
         return selected
 
@@ -1569,6 +1573,7 @@ class Application:
     ) -> DynamicControlCycleResult:
         """Resolve fresh external inputs and evaluate active dynamic controllers."""
         self._ensure_active()
+        self._require_edit_mode("execute dynamic control cycle")
         lifecycle = self.project_lifecycle
         active_context = lifecycle.context
         if active_context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
@@ -1595,6 +1600,7 @@ class Application:
     ) -> Mapping[str, tuple[float, ...]]:
         """Initialize active dynamic controllers from freshness-validated inputs."""
         self._ensure_active()
+        self._require_edit_mode("initialize dynamic control state")
         lifecycle = self.project_lifecycle
         active_context = lifecycle.context
         if active_context is None or not lifecycle.has_project or lifecycle.state != "ACTIVE":
@@ -2073,6 +2079,7 @@ class Application:
         a valid evaluation timestamp and active project are available.
         """
         self._ensure_active()
+        self._require_edit_mode("evaluate protection cycle")
         with self._execution_lock:
             trusted_clock_domain = self.measurement_channel_service.clock_domain
             if not isinstance(trusted_clock_domain, str) or not trusted_clock_domain.strip():
@@ -7574,6 +7581,7 @@ class Application:
         The supplied simulation_time must be expressed in that same domain.
         """
         self._ensure_active()
+        self._require_edit_mode("execute control cycle")
         # Hold the same re-entrant boundary used by Application.execute() for
         # the entire read/evaluate/interlock/dispatch sequence. Control dispatch
         # re-enters Application.execute on this thread; external user/script
@@ -7761,6 +7769,7 @@ class Application:
     ) -> Mapping[str, Any]:
         """Start periodic Control stepping; the caller only supplies policy values."""
         self._ensure_active()
+        self._require_edit_mode("start control scheduler")
         for name, value in (("time_step", time_step), ("period_seconds", period_seconds)):
             if (
                 isinstance(value, bool) or not isinstance(value, (int, float))
@@ -7830,6 +7839,7 @@ class Application:
 
     def resume_control_scheduler(self) -> Mapping[str, Any]:
         self._ensure_active()
+        self._require_edit_mode("resume control scheduler")
         with self._execution_lock:
             if self._control_scheduler_state != "paused":
                 raise RuntimeError("Only a paused Control scheduler can be resumed.")
@@ -8029,6 +8039,7 @@ class Application:
     ) -> Future[ControlCycleResult]:
         """Execute one manual Control step on the Application-owned worker."""
         self._ensure_active()
+        self._require_edit_mode("advance control cycle async")
         if (
             isinstance(time_step, bool)
             or not isinstance(time_step, (int, float))
@@ -8078,6 +8089,7 @@ class Application:
         individual action dispatches report failures.
         """
         self._ensure_active()
+        self._require_edit_mode("advance control cycle")
         if (
             isinstance(time_step, bool)
             or not isinstance(time_step, (int, float))
@@ -11142,6 +11154,7 @@ class Application:
         reset runtime.
         """
         self._ensure_active()
+        self._require_edit_mode("reset control runtime")
         self._control_scheduler_cancel.set()
         self._control_manual_cancel.set()
         self._control_scheduler_pause_requested.clear()
