@@ -108,6 +108,27 @@ class ProtectionGraphicsSurface(EngineeringCanvasView):
         self._disposed = False
         self.setMinimumHeight(resolve_style_tokens().protection_canvas_min_height_px)
 
+    def set_editing_enabled(self, enabled: bool) -> None:
+        """Keep Protection properties visible while disabling base-model editors."""
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be bool.")
+        self._editing_enabled = enabled
+        self._editor_scroll.setEnabled(enabled)
+        if not enabled:
+            for widget in (
+                self._add_function_button,
+                self._apply_button,
+                self._discard_button,
+                self._dependency_baseline_button,
+            ):
+                widget.setEnabled(False)
+            self._editor_status.setText(
+                "Study Mode — base Protection configuration is read-only. "
+                "Relay details, measurement provenance and navigation remain available."
+            )
+            return
+        self.refresh()
+
     def bind_selection_manager(self) -> None:
         if self._disposed or self._selection_bound:
             return
@@ -1026,6 +1047,7 @@ class ProtectionInspector(QGroupBox):
         tokens = resolve_style_tokens()
         self._application = application
         self._selection_manager = selection_manager
+        self._editing_enabled = True
         self.setObjectName("ProtectionInspector")
         self.setAccessibleName("Protection relay and function inspector")
         self.setAccessibleDescription(
@@ -1351,7 +1373,7 @@ class ProtectionInspector(QGroupBox):
 
         self._active_element_id = str(configuration.element_id)
         self._active_relay_id = str(configuration.relay_id)
-        self._add_function_button.setEnabled(True)
+        self._add_function_button.setEnabled(self._editing_enabled)
         self._active_setting_snapshot = tuple(configuration.settings)
         editor_focus_widgets: list[QWidget] = []
         for setting in configuration.settings:
@@ -1475,8 +1497,8 @@ class ProtectionInspector(QGroupBox):
             refresh_choices(selector.currentText())
 
         self._apply_button.setText("Apply Function Settings")
-        self._apply_button.setEnabled(bool(self._setting_controls))
-        self._discard_button.setEnabled(bool(self._setting_controls))
+        self._apply_button.setEnabled(self._editing_enabled and bool(self._setting_controls))
+        self._discard_button.setEnabled(self._editing_enabled and bool(self._setting_controls))
         editor_focus_widgets.extend((self._apply_button, self._discard_button))
         for previous, current in zip(editor_focus_widgets, editor_focus_widgets[1:]):
             if previous.window() is current.window():
@@ -1511,8 +1533,8 @@ class ProtectionInspector(QGroupBox):
             relay_focus_widgets.append(control)
             self._editor_form.addRow(label, control)
         self._apply_button.setText("Apply Physical Relay Configuration")
-        self._apply_button.setEnabled(True)
-        self._discard_button.setEnabled(True)
+        self._apply_button.setEnabled(self._editing_enabled)
+        self._discard_button.setEnabled(self._editing_enabled)
         relay_focus_widgets.extend((self._apply_button, self._discard_button))
         for previous, current in zip(relay_focus_widgets, relay_focus_widgets[1:]):
             if previous.window() is current.window():
