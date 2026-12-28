@@ -240,3 +240,12 @@ Static source inspection only. Shared CT preview/commit terminal mapping, explic
 ### Pass 4 validation status
 
 Static source inspection only. The separate Core/SLD persistence boundary, endpoint-and-route serialization, project document rehydration, immutable projection transfer and authored-versus-automatic rendering behavior are source-present. VIS-WIRE-04 and VIS-WIRE-05 remain acceptance gaps. VIS-WIRE-01 is reconfirmed and remains open. No production code changed; no tests, imports, compilation, lint, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+
+## 2026-12-28 — VIS-DRAW-04 canonical symbol bounds correction
+
+The built-in catalogue uses a 56×40 declared logical frame while line primitives can reach x=±28. The visible pen therefore extends outside the frame, and EquipmentItem's larger line-selection stroker extends farther. Before this correction, SymbolPreviewItem.boundingRect used only the declared frame, EquipmentItem.boundingRect used its hit-path bounds, and PaletteSymbolAdapter scaled only against width/height. Those three consumers could clip or disagree about the same symbol's outer extent.
+
+Added SymbolDefinition.local_bounds as a renderer-neutral union of the declared frame, primitive geometry, paint pen expansion, committed line-hit stroker envelope and antialias allowance. EquipmentItem and SymbolPreviewItem now return that same local rectangle; PaletteSymbolAdapter scales and centers against it. EquipmentItem.shape() remains the precise existing hit path. No symbol primitive coordinates, terminal anchors, catalogue identities, Core equipment or electrical endpoints were changed.
+
+Status: source implementation and fetch-back only. Catalogue-wide visual/clipping acceptance, high-DPI palette checks, collision spacing and text glyph review remain open. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
