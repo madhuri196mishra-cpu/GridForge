@@ -1249,6 +1249,19 @@ class SLDEditor(QWidget):
             f"Selected: {len(selected)}"
         )
 
+    def set_workbench_mode(self, mode: str) -> None:
+        """Keep SLD inspection available while gating authoring-only controls."""
+        normalized = str(mode).strip().lower()
+        if normalized not in {"edit", "study"}:
+            raise ValueError("mode must be 'edit' or 'study'.")
+        editing_enabled = normalized == "edit"
+        self._workbench_mode = normalized
+        # Selection, canvas navigation, Explorer and Inspector remain usable
+        # in Study Mode. Only the equipment/tool catalogue and its settings
+        # are disabled; Application authorization remains the final guard.
+        self._tool_shelf.setEnabled(editing_enabled)
+        self._tool_settings.setEnabled(editing_enabled)
+
     def set_editor_context(self, context: object | None) -> None:
         self._editor_context = context
         setter = getattr(self._tool_shelf, "refresh_runtime_state", None)
