@@ -377,6 +377,13 @@ class Application:
                 f"{operation} is unavailable in Study Mode; switch to Edit Mode to change base engineering data."
             )
 
+    def _require_study_mode(self, operation: str) -> None:
+        """Reject Study workflows while the workbench is in Edit Mode."""
+        if self._workbench_mode is not WorkbenchMode.STUDY:
+            raise RuntimeError(
+                f"{operation} is available only in Study Mode; switch modes to run or author studies."
+            )
+
     @property
     def integrity_state(self) -> str:
         """Expose the command/Core consistency state for a read-only degraded workspace."""
@@ -1664,6 +1671,7 @@ class Application:
     ) -> StudyCaseDefinition:
         """Register a validated Study Case without executing its solver."""
         self._ensure_active()
+        self._require_study_mode("create study case")
         with self._execution_lock:
             lifecycle = self.project_lifecycle
             context = lifecycle.context
@@ -1729,6 +1737,7 @@ class Application:
         addressable through the Study result/archive services.
         """
         self._ensure_active()
+        self._require_study_mode("update study case")
         if not isinstance(study_id, UUID):
             try:
                 study_id = UUID(str(study_id))
@@ -1841,6 +1850,7 @@ class Application:
     def execute_study_case(self, study_id: UUID) -> StudyResult:
         """Rebuild an immutable StudyRequest from an Application-owned Study Case."""
         self._ensure_active()
+        self._require_study_mode("execute study case")
         case = self.study_case(study_id)
         lifecycle = self.project_lifecycle
         context = lifecycle.context
@@ -1868,6 +1878,7 @@ class Application:
     def submit_study_case(self, study_id: UUID):
         """Prepare a Study Case synchronously and queue numerical work asynchronously."""
         self._ensure_active()
+        self._require_study_mode("submit study case")
         case = self.study_case(study_id)
         lifecycle = self.project_lifecycle
         context = lifecycle.context
@@ -1895,6 +1906,7 @@ class Application:
     def submit_draft_study_case(self, study_id: UUID):
         """Queue Power Flow/Short-Circuit against one atomic active-document draft capture."""
         self._ensure_active()
+        self._require_study_mode("submit draft study case")
         case = self.study_case(study_id)
         with self._execution_lock:
             lifecycle = self.project_lifecycle
@@ -5429,6 +5441,7 @@ class Application:
 
     def execute_study(self, request: StudyRequest) -> StudyResult:
         self._ensure_active()
+        self._require_study_mode("execute study")
         if not isinstance(request, StudyRequest):
             raise TypeError("request must be a StudyRequest.")
         lifecycle = self.project_lifecycle
@@ -5495,6 +5508,7 @@ class Application:
 
     def submit_study(self, request: StudyRequest):
         self._ensure_active()
+        self._require_study_mode("submit study")
         if not isinstance(request, StudyRequest):
             raise TypeError("request must be a StudyRequest.")
         lifecycle = self.project_lifecycle
