@@ -13,7 +13,7 @@ from typing import Any, Mapping
 
 from ui.core.qt import QBrush, QGraphicsEllipseItem, QGraphicsItem, QLineF, QPainter, QPen, QRectF, QTransform, Qt
 from ui.equipment.symbol.symbol_definition import SymbolDefinition
-from ui.styling.presentation_style import VisualState, visual_brush, visual_pen, visual_font
+from ui.styling.presentation_style import VisualState, visual_brush, visual_pen, visual_font, token_color
 from ui.sld.bus_presentation import SLDBusPresentationDefinition
 
 
@@ -385,11 +385,38 @@ class SymbolPreviewItem(QGraphicsItem):
                     )
                 )
             elif kind == "text":
+                # Match committed EquipmentItem: drafting labels and numbers
+                # remain readable when the symbol geometry is mirrored.
+                painter.setPen(QPen(token_color("text_inverse")))
+                painter.setFont(visual_font("engineering"))
+                text_x = float(primitive["x"])
+                text_y = float(primitive["y"])
+                text_width = float(primitive["width"])
+                text_height = float(primitive["height"])
+                text_rect = QRectF(text_x, text_y, text_width, text_height)
+                mirror_x = bool(self._presentation_state.get("mirror_x", False))
+                mirror_y = bool(self._presentation_state.get("mirror_y", False))
+                # The parent graphics transform reflects X for X-only and Y
+                # for the combined X+Y state; cancel that reflection locally
+                # around the text rectangle, exactly as the committed renderer.
+                reflect_text_x = mirror_x and not mirror_y
+                reflect_text_y = mirror_x and mirror_y
+                painter.save()
+                if reflect_text_x or reflect_text_y:
+                    center_x = text_x + text_width / 2.0
+                    center_y = text_y + text_height / 2.0
+                    painter.translate(center_x, center_y)
+                    painter.scale(
+                        -1.0 if reflect_text_x else 1.0,
+                        -1.0 if reflect_text_y else 1.0,
+                    )
+                    painter.translate(-center_x, -center_y)
                 painter.drawText(
-                    QRectF(float(primitive["x"]), float(primitive["y"]), float(primitive["width"]), float(primitive["height"])),
+                    text_rect,
                     Qt.AlignmentFlag.AlignCenter,
                     str(primitive["text"]),
                 )
+                painter.restore()
 
     @staticmethod
     def _point(value: Any):
