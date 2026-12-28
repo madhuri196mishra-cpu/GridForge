@@ -65,6 +65,8 @@ class StudyCasesPanelWidget(QWidget):
         self._case_rows: tuple[object, ...] = ()
         # Preserve an explicit Inspector/Explorer clear across case-list refreshes.
         self._case_selection_explicitly_cleared = False
+        # Study authoring/execution is available only in the Application's Study Mode.
+        self._study_mode_enabled = False
         self._run_future = None
         self._run_timer = QTimer(self)
         self._run_timer.setInterval(100)
@@ -690,6 +692,16 @@ class StudyCasesPanelWidget(QWidget):
         """Return the existing controller-bound Run/Run Draft/Cancel commands."""
         return self._command_widget
 
+    def set_workbench_mode(self, mode: str) -> None:
+        """Enable study authoring/execution only in Study Mode; retain result inspection."""
+        normalized = str(mode).strip().lower()
+        if normalized not in {"edit", "study"}:
+            raise ValueError("mode must be 'edit' or 'study'.")
+        self._study_mode_enabled = normalized == "study"
+        self._authoring_widget.setEnabled(self._study_mode_enabled)
+        self._update_edit_enabled()
+        self._update_draft_run_enabled()
+
     def specialized_results_widget(self) -> QWidget:
         """Return detailed result projections for the canonical Reports canvas."""
         return self._specialized_results_widget
@@ -874,13 +886,16 @@ class StudyCasesPanelWidget(QWidget):
             selected_id = self.selected_case_id()
             selected_row = next((row for row in self._case_rows if getattr(row, "study_id", None) == selected_id), None)
         self._edit_selected.setEnabled(
-            selected_row is not None
+            self._study_mode_enabled
+            and selected_row is not None
             and str(getattr(selected_row, "status", "")).strip().lower() not in {"started", "running"}
             and callable(self._read_case_handler)
             and callable(self._update_handler)
         )
 
     def _begin_edit_selected_case(self) -> None:
+        if not self._study_mode_enabled:
+            return
         study_id = self.selected_case_id()
         if study_id is None or self._read_case_handler is None:
             self._authoring_feedback.setText("Select a Study Case and ensure its Application read service is available.")
@@ -2281,11 +2296,12 @@ class StudyCasesPanelWidget(QWidget):
         selection_runnable = row is not None and status not in {"queued", "started", "running"}
         idle = self._run_future is None
         self._run.setEnabled(
-            idle and selection_runnable and self._run_handler is not None
+            self._study_mode_enabled and idle and selection_runnable and self._run_handler is not None
         )
         supported_draft = getattr(row, "study_type", None) in {"power_flow", "short_circuit"}
         self._run_draft.setEnabled(
-            idle and selection_runnable and self._run_draft_handler is not None and supported_draft
+            self._study_mode_enabled
+            and idle and selection_runnable and self._run_draft_handler is not None and supported_draft
         )
         self._cancel.setEnabled(
             self._run_future is not None
@@ -2313,7 +2329,7 @@ class StudyCasesPanelWidget(QWidget):
         )
 
     def _create_study_case(self) -> None:
-        if self._create_handler is None:
+        if not self._study_mode_enabled or self._create_handler is None:
             return
         self._authoring_feedback.setText("")
         try:
@@ -2377,6 +2393,8 @@ class StudyCasesPanelWidget(QWidget):
         handler: Callable[[UUID], object] | None,
         button: QPushButton,
     ) -> None:
+        if not self._study_mode_enabled:
+            return
         if study_id is None or handler is None or self._run_future is not None:
             return
         submitted = handler(study_id)
