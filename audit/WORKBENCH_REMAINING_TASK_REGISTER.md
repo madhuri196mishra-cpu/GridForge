@@ -3096,3 +3096,21 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [ ] Keep PRO-04 and CAD-03H acceptance tasks open for their remaining engineering/GUI/ODA/interoperability work.
 
 **Disposition:** All nine incoming contributor PRs have been assigned an explicit integrate/supersede/defer path; the #2022 continuation remains the sole active integration PR. Closing a contributor PR does not close its still-open engineering issue or claim release acceptance. No tests, imports, compilation, CI/workflows, startup, runtime, GUI, ODA, persistence, numerical or security checks were run.
+
+## 2026-12-28 — Study Mode Inspector and Study Case enforcement (reconciled PR #2022 baseline)
+
+- [x] Reconcile from latest canonical PR #2022 head 457ffa2b214a1b4f8393d37f584713b9f59c0985; preserve the newer Protection Zone Panel implementation.
+- [x] Application is the single operating-mode owner; Edit/Study state is independent of active workspace/discipline.
+- [x] Edit Mode is the only mode for base SLD/Control/Protection authoring; Study Case authoring/execution is disabled.
+- [x] Study Mode is the only mode for Study Case authoring/re-authoring/execution; base-model and live Control/Protection operations are blocked.
+- [x] Control/Protection Inspector mutation controls are disabled in Study Mode while read-only property/provenance views remain available.
+- [x] Study Case authoring/run controls and Study Editor Tool Shelf/settings are disabled in Edit Mode.
+- [x] Both toolbar rows respond to mode and discipline; Study tools are hidden in Edit Mode, base editing tools/history hidden in Study Mode.
+- [x] Cancel transient canvas interactions and stop Control scheduler before mode transition.
+- [ ] Complete exhaustive public Application mutator, lifecycle, plugin, shortcut and alternate action-route audit.
+- [ ] Confirm source engineering revision/topology/equipment/logic/settings remain unchanged through every Study workflow.
+- [ ] Confirm project switching in Study Mode permits SAVE/CANCEL and rejects DISCARD of dirty base data.
+- [ ] Complete SLD Inspector and all discipline-specific UI acceptance, plus toolbar visual acceptance.
+- [ ] Run authorized verification and GUI acceptance; none was run in this source-only batch.
+
+**Status:** substantial source implementation; not yet fully accepted.
