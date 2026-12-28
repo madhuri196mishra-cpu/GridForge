@@ -1827,7 +1827,7 @@ def _build_application_impl(
                 if callable(cancel):
                     cancel()
         gridforge_application.set_workbench_mode(normalized)
-        for editor in (control_workspace, protection_workspace):
+        for editor in (control_workspace, protection_workspace, workspace_surface_host.widget("study-editor")):
             apply_mode = getattr(editor, "set_workbench_mode", None)
             if callable(apply_mode):
                 apply_mode(normalized)
@@ -3003,6 +3003,10 @@ def _build_application_impl(
     study_tool_runtime.bind_study_case_controller(study_case_controller)
     study_tool_runtime.bind_study_case_selection_provider(study_cases_panel.selected_case_id)
     workspace_surface_host.bind_study_case_panel(study_cases_panel)
+    study_editor = workspace_surface_host.widget("study-editor")
+    apply_initial_study_mode = getattr(study_editor, "set_workbench_mode", None)
+    if callable(apply_initial_study_mode):
+        apply_initial_study_mode(gridforge_application.workbench_mode.value)
     study_result_export_service = StudyResultExportService()
     def export_selected_study_result(result: object, destination: str) -> object:
         """Use typed Application JSON for live/archive records and the shared CSV exporter."""
