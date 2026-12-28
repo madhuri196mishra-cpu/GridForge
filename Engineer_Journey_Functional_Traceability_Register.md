@@ -4064,3 +4064,19 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 - Generic navigation context menu removed from `EngineeringCanvasView`; common zoom/fit/reset methods remain available through the existing viewport contract.
 - SLD selection-aware context actions are unchanged. Context menus are reserved for object-/discipline-specific actions with contextual value.
 - **Status:** source correction integrated in the SH-11 contribution branch; exact primary access points for Zoom/Fit/Reset across menus, toolbars, utility rail and shortcuts remain under Phase 0 inventory. No GUI acceptance claimed.
+
+## 2026-12-28 — Edit Mode / Study Mode source implementation traceability
+
+| Journey / rule | Implementation evidence | Status |
+|---|---|---|
+| Edit Mode independent of workspace | Application-owned WorkbenchMode; MainWindow Edit Mode action calls state setter without workspace activation | Source implemented; GUI acceptance pending |
+| Study Mode discipline selection | Study submenu sets Study Mode then activates SLD/Control/Protection/Studies; rollback restores prior mode on failed activation | Source implemented; transition acceptance pending |
+| Base command rejection | Application.execute guard plus in-lock recheck rejects all ordinary Command execution in Study Mode | Initial guard implemented; exhaustive direct API bypass audit remains open |
+| Base authoring action availability | UIActionRouter mode policy blocks base tools, edit commands and undo/redo; contextual toolbar filters actions | Source implemented; shortcuts/alternate-entry audit pending |
+| Read-only canvas inspection | Select/navigation remain enabled in Study Mode across discipline canvases | Source policy implemented; GUI acceptance pending |
+| Study workflows | Study tools appear in Studies workspace in Study Mode; Study Case/Application study APIs remain available | Partial; end-to-end workflow and source-revision isolation audit pending |
+| Inspector property viewing | Existing read models/selection remain; Application commands reject edits | Property reads preserved; visible disabled/read-only Inspector affordances still open |
+| Mode transition safety | SLD ToolManager/palette, Control Ladder and Protection transient previews cancelled; active Control scheduler stopped before Study Mode | Source hooks implemented; lifecycle acceptance pending |
+| Project history | Undo/Redo hidden and Application history calls rejected in Study Mode | Source implemented; verification pending |
+
+**Verification boundary:** source fetch-back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks.
