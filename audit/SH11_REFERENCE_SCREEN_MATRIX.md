@@ -731,3 +731,9 @@ The newly supplied ETAP Load Flow Analysis screenshot is a direct main-window ar
 - Removed SLD, Control, Protection and Studies from the persistent top navigation toolbar to avoid duplicate selectors. Project, Libraries and Reports remain separate focused destinations.
 - Study Mode check state follows the active canonical workspace. No new workspace/action authority was added.
 - Source-level implementation only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI checks. Visual menu spacing and interaction acceptance remain pending.
+
+
+### SH-11 SLD — VIS-WIRE-02 viewport-stable Simple Wire selection (2026-12-28)
+- The visible wire pen remains independent from the interaction envelope. MouseEventAdapter now uses a fixed 6-DIP wire selection tolerance, broadens candidate discovery with an inverse-transform-derived scene rectangle, and applies the final nearest-route distance in viewport coordinates.
+- Terminal acquisition and node stacking priority are unchanged. Distinct equally-near wire routes continue to fail closed rather than resolving by z-order or connection identity. The interaction result retains the original Core/draft connection and segment identities.
+- **Disposition:** source implementation only. Validate low/high zoom, rotated/non-uniform viewport transforms, dense crossings, overlapping wires and high-DPI displays against the 57-reference SH-11 pack in an authorized GUI session. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run; SH-11 remains PARTIAL.
