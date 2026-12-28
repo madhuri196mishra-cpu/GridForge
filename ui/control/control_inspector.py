@@ -45,6 +45,7 @@ class ControlInspector(QWidget):
         super().__init__(parent)
         self.setObjectName("ControlInspector")
         self._application = application
+        self._editing_enabled = True
         self._selected_id: str | None = None
         self._selected_instance_id: str | None = None
         self._selected_type: str | None = None
@@ -223,6 +224,34 @@ class ControlInspector(QWidget):
         root.addWidget(self._sections, 1)
         self._set_enabled(False)
 
+    def set_editing_enabled(self, enabled: bool) -> None:
+        """Keep Control properties inspectable while gating all base-data editors."""
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be bool.")
+        self._editing_enabled = enabled
+        self._configuration_editor.setEnabled(enabled)
+        mutation_controls = (
+            self._apply,
+            self._bind_button,
+            self._interlock_button,
+            self._remove_interlock_button,
+            self._remove_action_binding_button,
+            self._update_action_binding_button,
+            self._add_signal_binding_button,
+            self._remove_signal_binding_button,
+        )
+        if not enabled:
+            for widget in mutation_controls:
+                widget.setEnabled(False)
+            self._mode_label.setText("Study Mode — base Control data is read-only.")
+            return
+        self._mode_label.setText("Edit Mode — Control authoring enabled.")
+        if self._selected_id is not None:
+            try:
+                self.show_read_model(self._application.read_control(), self._selected_id)
+            except (RuntimeError, TypeError, ValueError):
+                self._set_enabled(False)
+
     def reset_project_context(self) -> None:
         """Clear selection-bound Inspector state before a project is rebound."""
         self._selected_id = None
@@ -354,16 +383,19 @@ class ControlInspector(QWidget):
             "Apply Configuration" if self._configuration_fields else "No Editable Configuration"
         )
         self._apply.setEnabled(
-            bool(self._configuration_fields)
+            self._editing_enabled
+            and bool(self._configuration_fields)
             and self._application.supports("control.update_component")
         )
         self._bind_button.setEnabled(
-            bool(self._outputs.currentItem())
+            self._editing_enabled
+            and bool(self._outputs.currentItem())
             and bool(self._targets.count())
             and self._application.supports("control.add_action_binding")
         )
         self._interlock_button.setEnabled(
-            self._application.supports("control.add_interlock")
+            self._editing_enabled
+            and self._application.supports("control.add_interlock")
         )
 
     def show_rung(self, read_model: Any, rung_id: str | None) -> None:
@@ -431,7 +463,8 @@ class ControlInspector(QWidget):
         self._actions.clear()
         self._set_enabled(False)
         self._interlock_button.setEnabled(
-            component is not None and bool(component.inputs)
+            self._editing_enabled
+            and component is not None and bool(component.inputs)
             and self._application.supports("control.add_interlock")
         )
         self._interlocks.setEnabled(True)
@@ -703,7 +736,8 @@ class ControlInspector(QWidget):
 
     def _refresh_action_binding_edit_state(self) -> None:
         self._update_action_binding_button.setEnabled(
-            self._selected_id is not None
+            self._editing_enabled
+            and self._selected_id is not None
             and self._signal_actions.currentItem() is not None
             and self._application.supports("control.update_action_binding")
         )
@@ -955,7 +989,8 @@ class ControlInspector(QWidget):
 
     def _refresh_interlock_remove_state(self) -> None:
         self._remove_interlock_button.setEnabled(
-            self._interlocks.currentItem() is not None
+            self._editing_enabled
+            and self._interlocks.currentItem() is not None
             and self._application.supports("control.remove_interlock")
         )
 
@@ -1166,7 +1201,8 @@ class ControlInspector(QWidget):
             ):
                 self._signal_actions.setCurrentItem(action_item)
         self._remove_action_binding_button.setEnabled(
-            self._selected_id is not None and self._signal_actions.count() > 0
+            self._editing_enabled
+            and self._selected_id is not None and self._signal_actions.count() > 0
         )
         self._refresh_action_binding_edit_state()
         for index, binding in enumerate(mapping.bindings):
@@ -1179,11 +1215,14 @@ class ControlInspector(QWidget):
                 Qt.ItemDataRole.UserRole, binding
             )
         self._add_signal_binding_button.setEnabled(
-            self._signal_sources.count() > 0
+            self._editing_enabled
+            and self._signal_sources.count() > 0
             and self._signal_inputs.count() > 0
             and self._signal_actions.count() > 0
         )
-        self._remove_signal_binding_button.setEnabled(self._signal_bindings.count() > 0)
+        self._remove_signal_binding_button.setEnabled(
+            self._editing_enabled and self._signal_bindings.count() > 0
+        )
 
     def focus_diagnostic_mapping(
         self,
@@ -1546,10 +1585,21 @@ class ControlInspector(QWidget):
             self._signal_status.setText(f"Signal mapping error: {type(exc).__name__}: {exc}")
 
     def _set_enabled(self, enabled: bool) -> None:
-        for widget in (
-            self._bind_button, self._interlock_button, self._interlocks,
-        ):
-            widget.setEnabled(bool(enabled))
+        active = bool(enabled)
+        self._bind_button.setEnabled(active and self._editing_enabled)
+        self._interlock_button.setEnabled(active and self._editing_enabled)
+        # Keep the interlock list selectable for inspection in either mode.
+        self._interlocks.setEnabled(active)
+        if not self._editing_enabled:
+            for widget in (
+                self._apply,
+                self._remove_interlock_button,
+                self._remove_action_binding_button,
+                self._update_action_binding_button,
+                self._add_signal_binding_button,
+                self._remove_signal_binding_button,
+            ):
+                widget.setEnabled(False)
 
 
 __all__ = ["ControlInspector"]
