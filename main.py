@@ -1828,6 +1828,11 @@ def _build_application_impl(
                 if callable(cancel):
                     cancel()
         gridforge_application.set_workbench_mode(normalized)
+        for editor_id in ("control", "protection"):
+            editor = workspace_surface_host.widget(editor_id)
+            apply_mode = getattr(editor, "set_workbench_mode", None)
+            if callable(apply_mode):
+                apply_mode(normalized)
         window.set_workbench_mode_display(normalized)
 
     window.configure_engineering_chrome(
