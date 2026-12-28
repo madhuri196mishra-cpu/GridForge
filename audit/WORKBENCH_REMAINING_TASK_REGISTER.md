@@ -3209,3 +3209,9 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 **Decision:** SLD is the persistent authoring document; it is not the Core electrical network. The Application translates validated engineering intent into Core commands and coordinates the transaction. Incomplete work remains saveable in SLD and does not create phantom Core equipment or connectivity. The existing DraftNetwork path is a migration dependency, not an approved parallel workflow.
 
 **Status:** ARCHITECTURE OUTCOME RECORDED / DOWNSTREAM TRACE AND IMPLEMENTATION OPEN. No production code changed. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+## 2026-12-28 — SH-11 SLD VIS-DRAW-03 preview/committed mirror-text parity
+- [x] Align transient SymbolPreviewItem text handling with committed EquipmentItem: counter-reflect text locally for X-only and combined X+Y mirror states while retaining mirrored symbol geometry.
+- [x] Preserve canonical SymbolDefinition primitives, transform ownership and terminal/endpoint identity.
+- [ ] Visually accept preview → placed draft → committed symbol for unmirrored, X-mirrored, Y-mirrored, combined-mirror and rotated combinations; confirm text readability and terminal-anchor parity.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
