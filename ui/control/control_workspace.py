@@ -1765,6 +1765,9 @@ class ControlWorkspace(QWidget):
         if normalized not in {"edit", "study"}:
             raise ValueError("mode must be 'edit' or 'study'.")
         self._inspector.set_editing_enabled(normalized == "edit")
+        # This embedded toolbar contains Control authoring/runtime actions;
+        # Study Mode uses the Studies workspace and leaves Control inspectable.
+        self._toolbar.setEnabled(normalized == "edit")
         if normalized == "study":
             self.cancel_transient_interactions()
 
