@@ -525,3 +525,9 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 
 
 [2026-12-28 — PR #2093 enhanced VIS-WIRE-01 reconciliation] The PR #2093 variant adds an essential retry safeguard beyond the overlapping #2092 change: after retiring the old realized route, clear `_render_signatures[connection_id]` so the next synchronization cannot reuse the obsolete signature and skip reconstruction. Integrated in `ui/canvas/sld_canvas_render_system.py` commit `754fe561ff48264f7c060ee4be807147362e693d`. #2093 also proposes SH-11 reference-matrix and remaining-task traceability entries; these are being reconciled append-only. PR #2093 remains open until the source and records are fetched back and the duplicate disposition is confirmed.
+
+
+### 2026-12-28 — SH-11 VIS-DRAW-04 symbol bounds and clipping
+- Added one renderer-neutral SymbolDefinition.local_bounds contract including declared dimensions, primitive paint extents, line stroke expansion and committed hit-test envelope.
+- Applied the same bounds to committed EquipmentItem, transient SymbolPreviewItem and PaletteSymbolAdapter fitting. Precise committed selection shape and all symbol/terminal identities remain unchanged.
+- Source implementation only; catalogue-wide palette/preview/committed visual and high-DPI acceptance remains pending. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
