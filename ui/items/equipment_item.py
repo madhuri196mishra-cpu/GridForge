@@ -449,21 +449,14 @@ class EquipmentItem(BaseItem):
         return QPainterPath(self._hit_shape)
 
     def boundingRect(self) -> QRectF:
-        """Return bounds for the actual hit/paint geometry in local space.
+        """Return the canonical catalogue bounds for paint and scene indexing.
 
-        QGraphicsItem maps these bounds through its current transform for
-        scene indexing, so rotated and mirrored symbols retain aligned
-        selection geometry without a manually cached axis-aligned frame.
+        The SymbolDefinition bounds include primitive pen expansion and the
+        same line-hit envelope used by this item's shape(). Qt maps this one
+        local rectangle through the active symbol transform.
         """
-        if self._hit_shape.isEmpty():
-            margin = 2.0
-            return QRectF(
-                -self._symbol_definition.width / 2 - margin,
-                -self._symbol_definition.height / 2 - margin,
-                self._symbol_definition.width + 2 * margin,
-                self._symbol_definition.height + 2 * margin,
-            )
-        return self._hit_shape.boundingRect().adjusted(-0.5, -0.5, 0.5, 0.5)
+        x, y, width, height = self._symbol_definition.local_bounds
+        return QRectF(x, y, width, height)
 
     def _effective_state(self) -> VisualState:
         if self._visual_state not in {VisualState.NORMAL, VisualState.HOVER}:
