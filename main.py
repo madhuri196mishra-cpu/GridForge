@@ -1830,7 +1830,12 @@ def _build_application_impl(
                 if callable(cancel):
                     cancel()
         gridforge_application.set_workbench_mode(normalized)
-        for editor in (control_workspace, protection_workspace, workspace_surface_host.widget("study-editor")):
+        for editor in (
+            workspace_surface_host.widget("sld-editor"),
+            control_workspace,
+            protection_workspace,
+            workspace_surface_host.widget("study-editor"),
+        ):
             apply_mode = getattr(editor, "set_workbench_mode", None)
             if callable(apply_mode):
                 apply_mode(normalized)
