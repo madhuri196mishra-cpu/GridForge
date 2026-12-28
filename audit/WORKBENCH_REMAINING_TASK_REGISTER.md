@@ -3217,3 +3217,12 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [x] Preserve the canonical Core connection, source/target endpoint identities and topology; report CONNECTION_REALIZATION_FAILED after retirement.
 - [ ] Verify failed route calculation, failed graphics construction, snap/selection unregistration retry and subsequent successful synchronization in the authorized GUI/test tranche.
 - **Disposition:** source correction integrated on the #2022 working branch; not runtime/GUI accepted. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+
+## 2026-12-28 — SH-11 SLD VIS-DRAW-04 canonical symbol bounds
+- [x] Add a renderer-neutral SymbolDefinition.local_bounds union of declared logical dimensions, primitive geometry, line stroke expansion and committed line-hit/antialias envelope.
+- [x] Use the same local bounds in committed EquipmentItem and transient SymbolPreviewItem QGraphics boundingRect implementations.
+- [x] Fit/center PaletteSymbolAdapter icons against the same canonical bounds so primitive strokes do not clip at catalogue edges.
+- [x] Preserve precise EquipmentItem.shape(), SymbolDefinition geometry/anchors and all electrical identities.
+- [ ] Visually inspect every built-in and selected variant at normal/high-DPI palette, preview and committed scales; confirm label glyphs, pen caps, collision spacing and selection edges.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
