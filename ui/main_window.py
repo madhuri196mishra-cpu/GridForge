@@ -770,6 +770,7 @@ class MainWindow(QMainWindow):
         self._sync_workspace_navigation()
         self._sync_study_mode_menu()
         self._refresh_contextual_toolbar()
+        self.refresh_project_command_toolbar()
 
     def _sync_study_mode_menu(self) -> None:
         """Reflect the active canonical workspace in the Study Mode submenu."""
