@@ -383,16 +383,19 @@ class ControlInspector(QWidget):
             "Apply Configuration" if self._configuration_fields else "No Editable Configuration"
         )
         self._apply.setEnabled(
-            bool(self._configuration_fields)
+            self._editing_enabled
+            and bool(self._configuration_fields)
             and self._application.supports("control.update_component")
         )
         self._bind_button.setEnabled(
-            bool(self._outputs.currentItem())
+            self._editing_enabled
+            and bool(self._outputs.currentItem())
             and bool(self._targets.count())
             and self._application.supports("control.add_action_binding")
         )
         self._interlock_button.setEnabled(
-            self._application.supports("control.add_interlock")
+            self._editing_enabled
+            and self._application.supports("control.add_interlock")
         )
 
     def show_rung(self, read_model: Any, rung_id: str | None) -> None:
@@ -460,7 +463,8 @@ class ControlInspector(QWidget):
         self._actions.clear()
         self._set_enabled(False)
         self._interlock_button.setEnabled(
-            component is not None and bool(component.inputs)
+            self._editing_enabled
+            and component is not None and bool(component.inputs)
             and self._application.supports("control.add_interlock")
         )
         self._interlocks.setEnabled(True)
@@ -985,7 +989,8 @@ class ControlInspector(QWidget):
 
     def _refresh_interlock_remove_state(self) -> None:
         self._remove_interlock_button.setEnabled(
-            self._interlocks.currentItem() is not None
+            self._editing_enabled
+            and self._interlocks.currentItem() is not None
             and self._application.supports("control.remove_interlock")
         )
 
@@ -1196,7 +1201,8 @@ class ControlInspector(QWidget):
             ):
                 self._signal_actions.setCurrentItem(action_item)
         self._remove_action_binding_button.setEnabled(
-            self._selected_id is not None and self._signal_actions.count() > 0
+            self._editing_enabled
+            and self._selected_id is not None and self._signal_actions.count() > 0
         )
         self._refresh_action_binding_edit_state()
         for index, binding in enumerate(mapping.bindings):
@@ -1209,11 +1215,14 @@ class ControlInspector(QWidget):
                 Qt.ItemDataRole.UserRole, binding
             )
         self._add_signal_binding_button.setEnabled(
-            self._signal_sources.count() > 0
+            self._editing_enabled
+            and self._signal_sources.count() > 0
             and self._signal_inputs.count() > 0
             and self._signal_actions.count() > 0
         )
-        self._remove_signal_binding_button.setEnabled(self._signal_bindings.count() > 0)
+        self._remove_signal_binding_button.setEnabled(
+            self._editing_enabled and self._signal_bindings.count() > 0
+        )
 
     def focus_diagnostic_mapping(
         self,
