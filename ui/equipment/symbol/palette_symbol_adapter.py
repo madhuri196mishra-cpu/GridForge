@@ -88,11 +88,16 @@ class PaletteSymbolAdapter:
             painter.setPen(palette_visual_pen(visual_state, width={"disabled": 1.0, "normal": 1.5, "active": 1.8, "selected": 2.2}[state]))
             painter.setBrush(QBrush())
 
-            scale_x = (logical_width - 8.0) / definition.width
-            scale_y = (logical_height - 8.0) / definition.height
+            bounds_x, bounds_y, bounds_width, bounds_height = definition.local_bounds
+            scale_x = (logical_width - 8.0) / bounds_width
+            scale_y = (logical_height - 8.0) / bounds_height
             transform_scale = min(scale_x, scale_y)
             painter.translate(logical_width / 2.0, logical_height / 2.0)
             painter.scale(transform_scale, transform_scale)
+            painter.translate(
+                -(bounds_x + bounds_width / 2.0),
+                -(bounds_y + bounds_height / 2.0),
+            )
 
             for primitive in definition.primitives:
                 self._draw_primitive(painter, primitive, visual_state)
