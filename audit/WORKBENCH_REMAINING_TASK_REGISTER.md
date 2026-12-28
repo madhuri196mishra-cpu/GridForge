@@ -3209,3 +3209,10 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 **Decision:** SLD is the persistent authoring document; it is not the Core electrical network. The Application translates validated engineering intent into Core commands and coordinates the transaction. Incomplete work remains saveable in SLD and does not create phantom Core equipment or connectivity. The existing DraftNetwork path is a migration dependency, not an approved parallel workflow.
 
 **Status:** ARCHITECTURE OUTCOME RECORDED / DOWNSTREAM TRACE AND IMPLEMENTATION OPEN. No production code changed. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+## 2026-12-28 — SH-11 SLD VIS-WIRE-02 viewport-stable wire acquisition
+- [x] Separate Simple Wire selection tolerance from the visible wire stroke and fixed scene-space graphics shape.
+- [x] Query a conservative candidate envelope using the inverse viewport transform, then enforce the final 6-DIP distance in viewport coordinates.
+- [x] Preserve terminal/node priority, route identity, segment metadata and fail-closed equal-distance crossing behavior.
+- [ ] Confirm selection feel at minimum/maximum supported zoom, non-uniform scaling/rotation, dense crossings, overlapping routes and high-DPI displays in the GUI.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. VIS-WIRE-02 is not considered accepted until interactive zoom-level verification is authorized.
