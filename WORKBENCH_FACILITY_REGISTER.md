@@ -506,3 +506,9 @@ Baseline: #1696 head 799aa57b97f2555b2f61d318febaf02f78866cf8.
 ## 2026-12-28 — SLD single-document/no-Draft implementation programme
 
 Consolidated the accepted no-Draft SLD decision and all related source studies into `audit/SLD_NO_DRAFT_OUTCOME_ANALYSIS_AND_IMPLEMENTATION_PLAN_2026-12-28.md` (commit `f4f4a8c4c0b9430465623d9afced38de8d1989df`). The implementation is explicitly an ownership migration, not deletion/renaming of DraftNetwork. SLD document ownership, Application transaction boundary, Core authority and UI projection responsibilities are reconciled. The plan defines the renderer-neutral authoring schema/identity contract, six dependency-ordered phases (source baseline; schema freeze; document aggregate/API; user-journey migration; single projection/cross-workspace read models; persistence migration; lifecycle retirement), failure semantics and acceptance matrix. Immediate prerequisite is Phase 0: trace ordinary ModelPlacementTool/CreationContext placement and inventory every DraftNetwork consumer. Status: DESIGN/PLAN RECORDED; no production code changed; no tests, runtime, GUI or numerical acceptance claimed.
+
+
+### 2026-12-28 — SH-11 VIS-DRAW-04 symbol bounds and clipping
+- Added one renderer-neutral SymbolDefinition.local_bounds contract including declared dimensions, primitive paint extents, line stroke expansion and committed hit-test envelope.
+- Applied the same bounds to committed EquipmentItem, transient SymbolPreviewItem and PaletteSymbolAdapter fitting. Precise committed selection shape and all symbol/terminal identities remain unchanged.
+- Source implementation only; catalogue-wide palette/preview/committed visual and high-DPI acceptance remains pending. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
