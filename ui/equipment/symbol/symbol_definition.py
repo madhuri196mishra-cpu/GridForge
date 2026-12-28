@@ -259,6 +259,109 @@ class SymbolDefinition:
             tuple(frozen_primitives),
         )
 
+    @property
+    def local_bounds(self) -> tuple[float, float, float, float]:
+        """Return one conservative local rectangle for paint, hit and indexing.
+
+        The declared width/height are the logical design frame, not a
+        guarantee that primitive strokes stop at its edge. Union that frame
+        with every supported primitive's paint extent and the committed
+        renderer's line-hit envelope. Preview, committed graphics, palette
+        fitting and scene collision/index bounds can therefore share one
+        catalogue-owned coordinate contract.
+        """
+        left = -float(self.width) / 2.0
+        top = -float(self.height) / 2.0
+        right = float(self.width) / 2.0
+        bottom = float(self.height) / 2.0
+        found_geometry = False
+
+        for index, primitive in enumerate(self.primitives):
+            kind = primitive.get("kind")
+            if kind not in {"line", "rect", "circle", "text"}:
+                continue
+
+            def number(field: str) -> float:
+                value = primitive.get(field)
+                if isinstance(value, bool):
+                    raise TypeError(
+                        f"Symbol {self.symbol_id!r} primitive {index} field {field!r} must be numeric."
+                    )
+                try:
+                    result = float(value)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise TypeError(
+                        f"Symbol {self.symbol_id!r} primitive {index} field {field!r} must be numeric."
+                    ) from exc
+                if not isfinite(result):
+                    raise ValueError(
+                        f"Symbol {self.symbol_id!r} primitive {index} field {field!r} must be finite."
+                    )
+                return result
+
+            if kind == "line":
+                x_values = (number("x1"), number("x2"))
+                y_values = (number("y1"), number("y2"))
+                stroke_width = number("stroke_width") if "stroke_width" in primitive else 1.8
+                if stroke_width <= 0.0:
+                    raise ValueError(
+                        f"Symbol {self.symbol_id!r} primitive {index} stroke_width must be positive."
+                    )
+                # Match EquipmentItem's QPainterPathStroker selection width
+                # and include a half-pixel antialias allowance.
+                margin = max(4.0, stroke_width + 2.0) / 2.0 + 0.5
+            elif kind == "rect":
+                x = number("x")
+                y = number("y")
+                width = number("width")
+                height = number("height")
+                x_values = (x, x + width)
+                y_values = (y, y + height)
+                margin = 1.8 / 2.0 + 0.5
+            elif kind == "circle":
+                cx = number("cx")
+                cy = number("cy")
+                radius = number("r")
+                x_values = (cx - radius, cx + radius)
+                y_values = (cy - radius, cy + radius)
+                margin = 1.8 / 2.0 + 0.5
+            else:
+                x = number("x")
+                y = number("y")
+                width = number("width")
+                height = number("height")
+                x_values = (x, x + width)
+                y_values = (y, y + height)
+                margin = 1.8 / 2.0 + 0.5
+
+            if kind in {"rect", "circle"} and (
+                (kind == "rect" and (width <= 0.0 or height <= 0.0))
+                or (kind == "circle" and radius <= 0.0)
+            ):
+                raise ValueError(
+                    f"Symbol {self.symbol_id!r} primitive {index} dimensions must be positive."
+                )
+            if kind == "text" and (width <= 0.0 or height <= 0.0):
+                raise ValueError(
+                    f"Symbol {self.symbol_id!r} primitive {index} text bounds must be positive."
+                )
+
+            left = min(left, min(x_values) - margin)
+            top = min(top, min(y_values) - margin)
+            right = max(right, max(x_values) + margin)
+            bottom = max(bottom, max(y_values) + margin)
+            found_geometry = True
+
+        if not found_geometry:
+            # Retain the committed renderer's historical empty-symbol safety
+            # inset while giving preview and committed items identical bounds.
+            left -= 2.0
+            top -= 2.0
+            right += 2.0
+            bottom += 2.0
+
+        return (left, top, right - left, bottom - top)
+
     # ========================================================
     # TERMINALS
     # ========================================================
