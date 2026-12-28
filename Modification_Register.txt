@@ -25161,3 +25161,11 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 
 
 [2026-12-28 — PR #2097 disposition] VIS-DRAW-05 draft Bus attachment transform correction and its SH-11/equipment-transform traceability updates are integrated and fetched back on the #2022 working branch. PR #2097 was closed (not merged) after source/record verification; contribution history was not merged or rewritten. Cardinal-orientation, attachment-index and wire endpoint visual acceptance remains open.
+
+## 2026-12-28 — SH-11 SLD authoring controls follow Application WorkbenchMode
+
+- Added SLDEditor.set_workbench_mode() as a presentation projection of the Application-owned Edit/Study mode.
+- In Study Mode, the SLD Tool Shelf and Tool Settings are disabled; the SLD canvas, selection/navigation, Project Explorer and read-only Inspector remain available.
+- Extended the composition-root mode projection to the canonical sld-editor, alongside Control, Protection and Study editors. No second mode state owner or command authorization path was introduced.
+- Application command authorization remains authoritative; this UI correction prevents ordinary SLD authoring entry points from appearing actionable in Study Mode.
+- Source fetch-back only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. SLD mode-state and visual acceptance remain open.
