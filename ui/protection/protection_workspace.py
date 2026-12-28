@@ -2742,6 +2742,15 @@ class ProtectionWorkspace(QWidget):
         except ValueError:
             pass
 
+    def set_workbench_mode(self, mode: str) -> None:
+        """Project the Application operating mode into the Protection Inspector."""
+        normalized = str(mode).strip().lower()
+        if normalized not in {"edit", "study"}:
+            raise ValueError("mode must be 'edit' or 'study'.")
+        self._inspector.set_editing_enabled(normalized == "edit")
+        if normalized == "study":
+            self.cancel_transient_interactions()
+
     def cancel_transient_interactions(self) -> None:
         """Cancel uncommitted Protection tool and measurement-connection previews."""
         self._interaction.cancel()
