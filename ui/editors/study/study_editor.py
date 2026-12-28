@@ -92,7 +92,25 @@ class StudyEditor(QWidget):
         self._region_splitters = {"body": body, "left": left, "center": center, "sidebar": sidebar, "bottom": bottom}
         for splitter in self._region_splitters.values():
             splitter.splitterMoved.connect(lambda *_args: self.workspace_preferences_changed.emit())
+        self._workbench_mode = "edit"
+        self.set_workbench_mode("edit")
 
+    def set_workbench_mode(self, mode: str) -> None:
+        """Expose Study authoring tools only while the Application is in Study Mode."""
+        normalized = str(mode).strip().lower()
+        if normalized not in {"edit", "study"}:
+            raise ValueError("mode must be 'edit' or 'study'.")
+        self._workbench_mode = normalized
+        study_enabled = normalized == "study"
+        self._tool_shelf.setEnabled(study_enabled)
+        self._tool_settings.setEnabled(study_enabled)
+        for frame in self._region_widgets.values():
+            if frame is None:
+                continue
+            contained = getattr(frame, "contained_widget", None)
+            setter = getattr(contained, "set_workbench_mode", None)
+            if callable(setter):
+                setter(normalized)
 
     def workspace_region_visibility(self) -> dict[str, bool]:
         """Capture effective visibility for canonical workspace regions."""
