@@ -6,6 +6,7 @@ separate authorities. This projection joins their detached evidence only.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Iterable, Mapping
 
 
@@ -56,6 +57,17 @@ class TemperatureSignalConsumerReconciliationReadModel:
     sensor_route_status: str
     consumer_status: str
     overall_status: str
+    acquisition_profile_id: str | None = None
+    acquisition_profile_kind: str | None = None
+    acquisition_profile_status: str = "MISSING"
+    producer_id: str | None = None
+    producer_identity_status: str = "MISSING"
+    producer_health_status: str = "UNAVAILABLE"
+    producer_health_quality: str | None = None
+    producer_health_available: bool = False
+    producer_sample_age_seconds: float | None = None
+    producer_freshness_limit_seconds: float | None = None
+    acquisition_diagnostics: tuple[str, ...] = ()
     consumers: tuple[TemperatureSignalConsumerEndpointReadModel, ...] = ()
     diagnostics: tuple[str, ...] = ()
 
@@ -73,6 +85,27 @@ class TemperatureSignalConsumerReconciliationReadModel:
             raise ValueError("channel_id must be a non-empty string or None.")
         if not isinstance(self.sample_available, bool):
             raise TypeError("sample_available must be bool.")
+        for name in ("acquisition_profile_status", "producer_identity_status", "producer_health_status"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string.")
+            object.__setattr__(self, name, value.strip().upper())
+        for name in ("acquisition_profile_id", "acquisition_profile_kind", "producer_id", "producer_health_quality"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"{name} must be a non-empty string or None.")
+            if isinstance(value, str):
+                object.__setattr__(self, name, value.strip())
+        if not isinstance(self.producer_health_available, bool):
+            raise TypeError("producer_health_available must be bool.")
+        for name in ("producer_sample_age_seconds", "producer_freshness_limit_seconds"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < 0
+            ):
+                raise ValueError(f"{name} must be finite and non-negative or None.")
+        object.__setattr__(self, "acquisition_diagnostics", tuple(str(item) for item in self.acquisition_diagnostics))
         consumers = tuple(self.consumers)
         if any(not isinstance(item, TemperatureSignalConsumerEndpointReadModel) for item in consumers):
             raise TypeError("consumers must contain TemperatureSignalConsumerEndpointReadModel values.")
@@ -90,6 +123,9 @@ def build_temperature_signal_consumer_reconciliation(
     channel_configurations: Iterable[Any],
     channel_samples: Iterable[Any],
     consumer_endpoints: Iterable[Any],
+    acquisition_profiles: Iterable[Any] = (),
+    producer_health: Iterable[Any] = (),
+    acquisition_diagnostics: Iterable[Any] = (),
 ) -> tuple[TemperatureSignalConsumerReconciliationReadModel, ...]:
     """Join active project evidence without mutating any source authority."""
     if not isinstance(project_id, str) or not project_id.strip():
@@ -104,6 +140,9 @@ def build_temperature_signal_consumer_reconciliation(
     configurations = {item.channel_id: item for item in channel_configurations}
     samples = {item.channel_id: item for item in channel_samples}
     endpoints = tuple(consumer_endpoints)
+    profiles = tuple(acquisition_profiles)
+    health_by_channel = {item.channel_id: item for item in producer_health}
+    health_diagnostics = tuple(acquisition_diagnostics)
     interfaces = {item.id: item for item in inventory.interfaces}
     route_index = {(item.equipment_id, item.terminal_role): item for item in routes}
     terminal_index = {(item.equipment_id, item.terminal_role): item for item in terminals}
@@ -125,6 +164,7 @@ def build_temperature_signal_consumer_reconciliation(
         actual_source = getattr(channel, "source_id", None) if channel is not None else None
         signal_type = getattr(channel, "signal_type", None) if channel is not None else None
         unit = getattr(channel, "unit", None) if channel is not None else None
+        producer_id = getattr(channel, "producer_id", None) if channel is not None else None
 
         if channel_id is None:
             channel_status = "NOT_BOUND"
@@ -153,6 +193,60 @@ def build_temperature_signal_consumer_reconciliation(
                     diagnostics.append("MeasurementChannel unit does not match the declared temperature instrument/interface output unit.")
                 else:
                     channel_status = "MATCHED"
+
+        sensor_profiles = tuple(
+            item for item in profiles
+            if getattr(item, "source_id", None) == instrument.sensor_equipment_id
+        )
+        acquisition_profile = sensor_profiles[0] if len(sensor_profiles) == 1 else None
+        if channel_id is None:
+            acquisition_profile_status = "CHANNEL_NOT_BOUND"
+        elif not sensor_profiles:
+            acquisition_profile_status = "MISSING"
+            diagnostics.append("No acquisition profile is commissioned for this canonical temperature sensor identity.")
+        elif len(sensor_profiles) > 1:
+            acquisition_profile_status = "AMBIGUOUS"
+            diagnostics.append("More than one acquisition profile claims this temperature sensor identity.")
+        elif acquisition_profile.channel_id != channel_id:
+            acquisition_profile_status = "CHANNEL_MISMATCH"
+            diagnostics.append("Acquisition profile is bound to a different MeasurementChannel.")
+        elif str(acquisition_profile.profile_kind).strip().upper() != str(instrument.sensor_technology.value).strip().upper():
+            acquisition_profile_status = "KIND_MISMATCH"
+            diagnostics.append("Acquisition profile kind does not match the Core sensor technology.")
+        elif getattr(acquisition_profile.configuration, "sensor_id", None) != instrument.sensor_equipment_id:
+            acquisition_profile_status = "SOURCE_MISMATCH"
+            diagnostics.append("Acquisition profile configuration does not retain the exact Core sensor identity.")
+        else:
+            acquisition_profile_status = "MATCHED"
+
+        if producer_id == instrument.sensor_equipment_id:
+            producer_identity_status = "MATCHED"
+        elif producer_id is None:
+            producer_identity_status = "NOT_CONFIGURED"
+            diagnostics.append("MeasurementChannel has no configured producer identity for the Core temperature sensor.")
+        else:
+            producer_identity_status = "MISMATCH"
+            diagnostics.append("MeasurementChannel producer identity does not match the canonical Core temperature sensor.")
+        producer_health = health_by_channel.get(channel_id) if channel_id else None
+        producer_health_status = (
+            str(getattr(getattr(producer_health, "validity", None), "value", getattr(producer_health, "validity", ""))).strip().upper()
+            if producer_health is not None else "UNAVAILABLE"
+        ) or "UNAVAILABLE"
+        producer_health_quality = (
+            str(getattr(getattr(producer_health, "quality", None), "value", getattr(producer_health, "quality", ""))).strip().upper()
+            if producer_health is not None else None
+        ) or None
+        producer_health_available = bool(getattr(producer_health, "available", False)) if producer_health is not None else False
+        producer_sample_age_seconds = getattr(producer_health, "age_seconds", None) if producer_health is not None else None
+        producer_freshness_limit_seconds = getattr(producer_health, "stale_after_seconds", None) if producer_health is not None else None
+        acquisition_diagnostic_messages = tuple(
+            f"{getattr(item, 'code', 'ACQUISITION_DIAGNOSTIC')}: {getattr(item, 'message', str(item))}"
+            for item in health_diagnostics
+            if (
+                acquisition_profile is not None
+                and getattr(item, "profile_id", None) == acquisition_profile.profile_id
+            ) or (channel_id is not None and getattr(item, "channel_id", None) == channel_id)
+        )
 
         sensor_route_states = []
         for reference in tuple(instrument.sensor_terminals):
@@ -216,6 +310,10 @@ def build_temperature_signal_consumer_reconciliation(
             overall = channel_status
         elif sensor_route_status != "HEALTHY":
             overall = "SENSOR_ROUTE_" + sensor_route_status
+        elif acquisition_profile_status != "MATCHED":
+            overall = "ACQUISITION_PROFILE_" + acquisition_profile_status
+        elif producer_identity_status != "MATCHED":
+            overall = "PRODUCER_IDENTITY_" + producer_identity_status
         elif consumer_status == "AMBIGUOUS":
             overall = "CONSUMER_AMBIGUOUS"
         elif consumer_status == "UNRESOLVED":
@@ -246,6 +344,17 @@ def build_temperature_signal_consumer_reconciliation(
             sensor_route_status=sensor_route_status,
             consumer_status=consumer_status,
             overall_status=overall,
+            acquisition_profile_id=getattr(acquisition_profile, "profile_id", None) if acquisition_profile is not None else None,
+            acquisition_profile_kind=getattr(acquisition_profile, "profile_kind", None) if acquisition_profile is not None else None,
+            acquisition_profile_status=acquisition_profile_status,
+            producer_id=producer_id,
+            producer_identity_status=producer_identity_status,
+            producer_health_status=producer_health_status,
+            producer_health_quality=producer_health_quality,
+            producer_health_available=producer_health_available,
+            producer_sample_age_seconds=producer_sample_age_seconds,
+            producer_freshness_limit_seconds=producer_freshness_limit_seconds,
+            acquisition_diagnostics=acquisition_diagnostic_messages,
             consumers=tuple(consumer_records),
             diagnostics=tuple(dict.fromkeys(diagnostics)),
         ))
