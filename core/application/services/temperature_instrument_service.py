@@ -9,6 +9,7 @@ from core.application.commands.temperature_instrument_commands import (
     SET_TEMPERATURE_INSTRUMENT_INVENTORY, SetTemperatureInstrumentInventoryCommand,
 )
 from core.application.results import ApplicationResult
+from core.application.read_models import TemperatureSensorTerminalReadModel
 from core.application.transaction import Transaction
 from core.model.temperature_instrument import (
     TemperatureAlarmTripBinding, TemperatureInstrument, TemperatureInstrumentInventory,
@@ -111,6 +112,60 @@ class TemperatureInstrumentService:
     @property
     def inventory(self) -> TemperatureInstrumentInventory:
         return self._inventory
+
+    def sensor_terminal_catalog(self) -> tuple[TemperatureSensorTerminalReadModel, ...]:
+        """Return canonical RTD/Thermocouple terminals for Instrumentation projection.
+
+        This is a detached read-only catalogue. It neither creates physical
+        wiring nor adds synthetic SLD nodes; carrier continuity remains owned
+        by InstrumentationWiringService.
+        """
+        if self._project_id is None or self._network is None:
+            raise RuntimeError("Temperature sensor terminal reads require an active project.")
+        records: list[TemperatureSensorTerminalReadModel] = []
+        collections = (
+            ("RTD", tuple(getattr(self._network, "rtds", ()))),
+            ("THERMOCOUPLE", tuple(getattr(self._network, "thermocouples", ()))),
+        )
+        for equipment_type, equipment_values in collections:
+            for equipment in equipment_values:
+                registered = self._network.get_by_identity(equipment.id)
+                if registered is not equipment:
+                    raise ValueError(
+                        f"Temperature sensor {equipment.id!r} is not the exact active Network object."
+                    )
+                terminals = tuple(getattr(equipment, "terminals", ()))
+                roles: set[str] = set()
+                configuration = (
+                    getattr(getattr(equipment, "wiring_configuration", None), "value", None)
+                    or getattr(getattr(equipment, "thermocouple_type", None), "value", None)
+                )
+                if not isinstance(configuration, str) or not configuration:
+                    raise ValueError(f"Temperature sensor {equipment.id!r} has no canonical configuration.")
+                for order, terminal in enumerate(terminals):
+                    if getattr(terminal, "owner", None) is not equipment:
+                        raise ValueError(
+                            f"Temperature sensor terminal {equipment.id!r}:{getattr(terminal, 'role', None)!r} has a mismatched owner."
+                        )
+                    role = getattr(terminal, "role", None)
+                    if not isinstance(role, str) or not role.strip() or role in roles:
+                        raise ValueError(f"Temperature sensor {equipment.id!r} has an invalid or duplicate terminal role.")
+                    roles.add(role)
+                    records.append(TemperatureSensorTerminalReadModel(
+                        project_id=self._project_id,
+                        activation_generation=self._activation_generation,
+                        equipment_id=equipment.id,
+                        equipment_incarnation_id=getattr(equipment, "equipment_incarnation_id", None),
+                        equipment_type=equipment_type,
+                        equipment_name=equipment.name,
+                        terminal_role=role,
+                        terminal_order=order,
+                        sensor_configuration=configuration,
+                        in_service=bool(getattr(equipment, "in_service", False)),
+                        terminal_connected=bool(getattr(terminal, "is_connected", False)),
+                    ))
+        return tuple(sorted(records, key=lambda item: (item.equipment_type, item.equipment_id, item.terminal_order)))
+
 
     def snapshot_state(self) -> TemperatureInstrumentServiceState:
         return TemperatureInstrumentServiceState(
