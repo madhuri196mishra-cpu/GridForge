@@ -58,12 +58,10 @@ normal execution or redo.
 Correlation and causation metadata are supplied when the
 command is constructed.
 
-There is intentionally no generic command-cloning or
-``with_causation()`` API.
-
-A generic reconstruction mechanism is incompatible with
-GridForge's typed command constructors unless a separate,
-explicit typed command factory/cloning contract is introduced.
+There is no generic payload-reconstruction API. The explicit
+``with_document_scope()`` operation is narrowly limited to adding the
+Application-owned optimistic document fence; it preserves the original
+specialized command class, payload and identity.
 
 Author:
     Subhendu Mishra
