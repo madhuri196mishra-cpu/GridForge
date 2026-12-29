@@ -2375,6 +2375,8 @@ def create_application(
     application.revision_service.initialize_from_network(
         topology_revision=network.state.topology_revision,
     )
+    if application.presentation is not None:
+        application.revision_service.register_document(application.presentation)
     # The initial project already owns generation 1; establish the same
     # generation-aware runtime invariant used by every later activation.
     application.control_engine.configure(
