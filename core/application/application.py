@@ -5082,17 +5082,17 @@ class Application:
         else:
             self._revision_service.reset_for_project()
         try:
-            lifecycle = self.project_lifecycle
-            configuration = lifecycle.capture_presentation_configuration()
-            collection_provider = configuration.collection_snapshot_provider
-            if callable(collection_provider):
-                collection = collection_provider()
-                revision_documents = tuple(getattr(collection, "documents", ()))
-            else:
-                revision_documents = ()
             active_presentation = self.presentation
-            if not revision_documents and active_presentation is not None:
-                revision_documents = (active_presentation,)
+            revision_documents: tuple[Any, ...] = ()
+            if active_presentation is not None:
+                lifecycle = self.project_lifecycle
+                configuration = lifecycle.capture_presentation_configuration()
+                collection_provider = configuration.collection_snapshot_provider
+                if callable(collection_provider):
+                    collection = collection_provider()
+                    revision_documents = tuple(getattr(collection, "documents", ()))
+                if not revision_documents:
+                    revision_documents = (active_presentation,)
             self._revision_service.register_documents(revision_documents)
         except Exception as exc:
             if transition_error is None:
