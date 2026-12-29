@@ -3904,6 +3904,11 @@ class PropertiesPanelWidget(QWidget):
                         QLabel(f"Route · {item.terminal_role}", self),
                         QLabel(summary, self),
                     )
+                    for diagnostic in item.acquisition_diagnostics:
+                        self._form_layout.addRow(
+                            QLabel("Acquisition diagnostic", self),
+                            QLabel(diagnostic, self),
+                        )
                     for diagnostic in item.diagnostics:
                         self._form_layout.addRow(
                             QLabel("Diagnostic", self),
@@ -3941,6 +3946,31 @@ class PropertiesPanelWidget(QWidget):
                         QLabel("Channel signal / unit", self),
                         QLabel(f"{item.signal_type or 'Unknown'} · {item.unit or 'Unit not declared'}", self),
                     )
+                    self._form_layout.addRow(
+                        QLabel("Acquisition profile", self),
+                        QLabel(f"{item.acquisition_profile_id or 'No profile'} · {item.acquisition_profile_status}", self),
+                    )
+                    self._form_layout.addRow(
+                        QLabel("Producer identity", self),
+                        QLabel(f"{item.producer_id or 'Not configured'} · {item.producer_identity_status}", self),
+                    )
+                    self._form_layout.addRow(
+                        QLabel("Producer health", self),
+                        QLabel(
+                            f"{item.producer_health_status} · {item.producer_health_quality or 'Quality unknown'} · "
+                            f"{'Available' if item.producer_health_available else 'Unavailable'}",
+                            self,
+                        ),
+                    )
+                    if item.producer_sample_age_seconds is not None:
+                        self._form_layout.addRow(
+                            QLabel("Producer sample age", self),
+                            QLabel(
+                                f"{item.producer_sample_age_seconds:.3f} s · freshness limit "
+                                f"{item.producer_freshness_limit_seconds if item.producer_freshness_limit_seconds is not None else 'unspecified'} s",
+                                self,
+                            ),
+                        )
                     self._form_layout.addRow(
                         QLabel("Live sample", self),
                         QLabel(f"{item.sample_validity or 'No sample'} · {'Available' if item.sample_available else 'Unavailable'}", self),
