@@ -9730,6 +9730,78 @@ class Application:
         )
         return replace(element, configuration_reviews=(review,))
 
+    def preview_sld_equipment_recommission(self, node_id: str) -> Mapping[str, Any]:
+        """Return a detached, read-only identity snapshot for explicit SLD recommission."""
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise ValueError("node_id must be a non-empty string.")
+        lifecycle = self.project_lifecycle
+        if not lifecycle.has_project or lifecycle.state != "ACTIVE":
+            raise RuntimeError("SLD recommission preview requires an active project.")
+        with self._execution_lock:
+            service = self._sld_service
+            if service is None:
+                raise RuntimeError("The Application SLD service is unavailable.")
+            document = service.document
+            if lifecycle.presentation is not document:
+                raise RuntimeError("The SLD document is not the active Application presentation.")
+            node = document.model.get_node_optional(node_id)
+            if node is None:
+                raise ValueError(f"Unknown SLD node: {node_id!r}.")
+            equipment_id = getattr(node, "equipment_id", None)
+            if not isinstance(equipment_id, str) or not equipment_id.strip():
+                raise ValueError("The selected SLD node has no retained logical equipment ID.")
+            binding = getattr(node, "core_binding", None)
+            from .sld_presentation_types import SLDCoreEquipmentBinding
+            if isinstance(binding, Mapping):
+                binding = SLDCoreEquipmentBinding.from_dict(binding)
+            if binding is None:
+                binding = SLDCoreEquipmentBinding(
+                    equipment_id=equipment_id, incarnation_id=None,
+                    binding_revision=None, qualification="legacy_unqualified",
+                )
+            if not isinstance(binding, SLDCoreEquipmentBinding):
+                raise TypeError("The selected SLD node has an unsupported Core binding.")
+            if binding.qualification != "legacy_unqualified" or binding.equipment_id != equipment_id:
+                raise ValueError("Only the selected node's retained legacy-unqualified binding can be reviewed.")
+            network = lifecycle.network
+            getter = getattr(network, "get_by_identity", None)
+            if not callable(getter):
+                raise RuntimeError("The active project Core Network cannot resolve equipment identity.")
+            try:
+                core_object = getter(equipment_id)
+            except KeyError as exc:
+                raise ValueError(f"No live Core equipment resolves for {equipment_id!r}.") from exc
+            if core_object is None:
+                raise ValueError(f"No live Core equipment resolves for {equipment_id!r}.")
+            core_id = getattr(core_object, "id", None)
+            incarnation_id = getattr(core_object, "equipment_incarnation_id", None)
+            node_kind = str(node.properties.get("element_type", "")).strip().upper()
+            core_kind = str(getattr(core_object, "element_type", "")).strip().upper()
+            if core_id is None or str(core_id) != equipment_id:
+                raise ValueError("The resolved Core object does not match the SLD logical equipment ID.")
+            from uuid import UUID
+            if not isinstance(incarnation_id, str):
+                raise ValueError("The live Core equipment has no incarnation UUID.")
+            try:
+                if str(UUID(incarnation_id)) != incarnation_id:
+                    raise ValueError("The live Core incarnation UUID is not canonical.")
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError("The live Core equipment incarnation is not a valid canonical UUID.") from exc
+            if not node_kind or not core_kind or node_kind != core_kind:
+                raise ValueError(
+                    "Recommission preview requires matching explicit SLD and Core equipment types."
+                )
+            return MappingProxyType({
+                "node_id": node.node_id,
+                "equipment_id": equipment_id,
+                "incarnation_id": incarnation_id,
+                "element_type": core_kind,
+                "binding": MappingProxyType(binding.to_dict()),
+                "project_id": lifecycle.context.project_id,
+                "activation_generation": lifecycle.activation_generation,
+                "document_id": document.document_id,
+            })
+
     def read_network(self) -> NetworkReadModel:
         self._require_read_service()
         with self._execution_lock:
