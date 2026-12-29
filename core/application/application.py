@@ -7911,6 +7911,8 @@ class Application:
     def mark_project_persisted(self) -> ProjectRevision: return self._revision_service.mark_persisted()
     def record_presentation_change(self) -> ProjectRevision:
         self._require_edit_mode("Changing base engineering presentation")
+        if self.presentation is not None:
+            self._revision_service.record_document_presentation_change(self.presentation)
         return self._revision_service.record_presentation_change()
 
     def validate_project(self) -> ValidationResult:
@@ -8975,8 +8977,15 @@ class Application:
             # commit that became active after the preflight check.
             self._reject_during_async_commit()
             self._require_edit_mode(f"Command {command.command_type}")
+            command = self._attach_document_revision_scope(command)
             result = self._command_manager.execute(command)
             if result.success:
+                if command.document_id is not None:
+                    document = self._document_for_revision(command.document_id)
+                    self._revision_service.record_document_mutation(
+                        document, command,
+                        expected_document_revision=int(command.expected_document_revision),
+                    )
                 if self._validation_service is not None:
                     self._validation_service.invalidate()
                     self._event_bus.publish(ValidationChanged(metadata={"valid": False, "invalidated": True, **self._project_scope_metadata()}))
@@ -9103,7 +9112,43 @@ class Application:
                 f"{type(exc).__name__}: {exc}"
             )
 
-    def _command_history_scope(self, command: Command | None = None) -> Mapping[str, Any]:
+    def _document_for_revision(self, document_id: str) -> Any:
+        """Resolve only the active Application-owned presentation for a document fence."""
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("document_id must be a non-empty string.")
+        presentation = self.presentation
+        if presentation is not None and getattr(presentation, "document_id", None) == document_id:
+            return presentation
+        service = self._sld_service
+        if service is not None and service.is_bound and getattr(service.document, "document_id", None) == document_id:
+            return service.document
+        raise RuntimeError(
+            f"Document revision fence cannot resolve active Application document {document_id!r}."
+        )
+
+    def _attach_document_revision_scope(self, command: Command) -> Command:
+        """Capture the active document revision on every outer document mutation."""
+        scope = self._command_history_scope(command, require_document_revision=False)
+        document_id = scope.get("document_id")
+        if not isinstance(document_id, str) or not document_id.strip():
+            return command
+        document = self._document_for_revision(document_id)
+        current = self._revision_service.register_document(document)
+        if command.document_id is not None:
+            if command.document_id != document_id:
+                raise RuntimeError("Command document identity conflicts with the active history scope.")
+            if command.expected_document_revision != current.document_revision:
+                raise RuntimeError(
+                    f"Stale document command: expected revision {command.expected_document_revision}, "
+                    f"current revision {current.document_revision}."
+                )
+            return command
+        return command.with_document_scope(
+            document_id=document_id,
+            expected_document_revision=current.document_revision,
+        )
+
+    def _command_history_scope(self, command: Command | None = None, *, require_document_revision: bool = True) -> Mapping[str, Any]:
         """Capture project activation and active SLD document ownership for history."""
         lifecycle = self._project_lifecycle
         context = lifecycle.context if lifecycle is not None else None
@@ -9116,7 +9161,12 @@ class Application:
         if active_document_id is None and self._sld_service is not None and self._sld_service.is_bound:
             active_document_id = getattr(self._sld_service.document, "document_id", None)
         payload = getattr(command, "payload", {}) if command is not None else {}
-        command_document_id = payload.get("document_id") if isinstance(payload, Mapping) else None
+        payload_document_id = payload.get("document_id") if isinstance(payload, Mapping) else None
+        command_document_id = getattr(command, "document_id", None) if command is not None else None
+        if command_document_id is not None and payload_document_id is not None and command_document_id != payload_document_id:
+            raise RuntimeError("Command envelope and payload document identities conflict.")
+        if command_document_id is None:
+            command_document_id = payload_document_id
         if isinstance(command_document_id, str):
             command_document_id = command_document_id.strip()
         # Draft editing belongs to one SLD document, but committing that
@@ -9170,17 +9220,50 @@ class Application:
                 raise RuntimeError("SLD history mutation requires an active persistent document_id.")
             if active_document_id != document_id:
                 raise RuntimeError("SLD history mutation does not target the active document.")
+            if command is not None and require_document_revision:
+                expected_revision = command.expected_document_revision
+                if (
+                    isinstance(expected_revision, bool)
+                    or not isinstance(expected_revision, int)
+                    or expected_revision < 0
+                ):
+                    raise RuntimeError("Every document-scoped command must carry expected_document_revision.")
+                current_revision = self._revision_service.register_document(
+                    self._document_for_revision(document_id)
+                )
+                if expected_revision != current_revision.document_revision:
+                    raise RuntimeError(
+                        f"Stale document command for {document_id!r}: expected revision "
+                        f"{expected_revision}, current revision {current_revision.document_revision}."
+                    )
             return {
                 "scope_kind": "document",
                 "project_id": project_id or "legacy",
                 "activation_generation": generation,
                 "document_id": document_id,
             }
+        project_document_id = command_document_id if is_project_core_commit else None
+        if command is not None and project_document_id is not None and require_document_revision:
+            expected_revision = command.expected_document_revision
+            if (
+                isinstance(expected_revision, bool)
+                or not isinstance(expected_revision, int)
+                or expected_revision < 0
+            ):
+                raise RuntimeError("Project-scoped SLD/Core commands must carry expected_document_revision.")
+            current_revision = self._revision_service.register_document(
+                self._document_for_revision(project_document_id)
+            )
+            if expected_revision != current_revision.document_revision:
+                raise RuntimeError(
+                    f"Stale project-scoped document command for {project_document_id!r}: "
+                    f"expected revision {expected_revision}, current revision {current_revision.document_revision}."
+                )
         return {
             "scope_kind": "project",
             "project_id": project_id or "legacy",
             "activation_generation": generation,
-            "document_id": command_document_id if is_project_core_commit else None,
+            "document_id": project_document_id,
         }
 
     def _history_scope_key(self, scope_kind: str) -> str:
@@ -9219,6 +9302,10 @@ class Application:
             result = self._command_manager.undo(scope_key=scope_key)
             if result is not None and result.success:
                 network = getattr(self._command_manager.context, "network", None)
+                if command is not None and record is not None and record.document_id:
+                    self._revision_service.record_document_history_change(
+                        self._document_for_revision(record.document_id), command, operation="undo"
+                    )
                 if command is not None and self._revision_service.has_undo_transition_for(command):
                     self._revision_service.record_undo(
                         topology_revision=int(network.state.topology_revision) if network is not None else None
@@ -9271,6 +9358,10 @@ class Application:
             result = self._command_manager.redo(scope_key=scope_key)
             if result is not None and result.success and command is not None:
                 network = getattr(self._command_manager.context, "network", None)
+                if record is not None and record.document_id:
+                    self._revision_service.record_document_history_change(
+                        self._document_for_revision(record.document_id), command, operation="redo"
+                    )
                 if command is not None and self._revision_service.has_redo_transition_for(command):
                     self._revision_service.record_redo(
                         topology_revision=int(network.state.topology_revision)
