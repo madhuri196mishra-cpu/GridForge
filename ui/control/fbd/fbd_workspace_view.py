@@ -82,6 +82,17 @@ class FBDWorkspaceView(QWidget):
         self._canvas.set_position_committed_handler(self._canvas_node_position_committed)
         self._view = EngineeringCanvasView(self._canvas, self)
         self._view.setObjectName("FBDCanvasView")
+        self._zoom_label = QLabel("Canvas zoom: 100%", self)
+        self._zoom_label.setObjectName("FBDCanvasZoom")
+        self._zoom_label.setAccessibleName("FBD canvas zoom")
+        self._zoom_label.setAccessibleDescription(
+            "Shows the current zoom percentage of the FBD spatial canvas."
+        )
+        self._zoom_changed_listener = self._set_zoom_level
+        self._view.navigation_controller.add_zoom_changed_listener(
+            self._zoom_changed_listener
+        )
+        self._set_zoom_level(self._view.navigation_controller.get_zoom_level())
 
         self._variables = QTableWidget(0, 6, self)
         self._variables.setObjectName("FBDVariablesTable")
@@ -275,7 +286,10 @@ class FBDWorkspaceView(QWidget):
         workbench_split.setStretchFactor(0, 5)
         workbench_split.setStretchFactor(1, 2)
         root.addWidget(workbench_split, 1)
-        root.addWidget(self._status)
+        status_row = QHBoxLayout()
+        status_row.addWidget(self._status, 1)
+        status_row.addWidget(self._zoom_label)
+        root.addLayout(status_row)
 
         self._page_selector.currentIndexChanged.connect(self._page_changed)
         self._add_page.clicked.connect(self._add_page_clicked)
@@ -850,8 +864,17 @@ class FBDWorkspaceView(QWidget):
         self._canvas.project(self._read_model, page.page_id)
         self._view.fit_content()
 
+    def _set_zoom_level(self, level: float) -> None:
+        """Project the canonical FBD canvas scale as a percentage."""
+        self._zoom_label.setText(
+            f"Canvas zoom: {int(round(float(level) * 100.0))}%"
+        )
+
     def dispose(self) -> None:
         """Release the shared viewport navigation bindings."""
+        self._view.navigation_controller.remove_zoom_changed_listener(
+            self._zoom_changed_listener
+        )
         self._canvas.set_position_committed_handler(None)
         self._view.dispose()
 
