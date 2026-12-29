@@ -66,12 +66,14 @@ class WiringTerminalReference:
     terminal_role: str
     designation: str
     terminal_point_id: Optional[str] = None
+    equipment_incarnation_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "equipment_id", _required_text(self.equipment_id, "equipment_id"))
         object.__setattr__(self, "terminal_role", _required_text(self.terminal_role, "terminal_role"))
         object.__setattr__(self, "designation", _required_text(self.designation, "designation"))
         object.__setattr__(self, "terminal_point_id", _optional_text(self.terminal_point_id, "terminal_point_id"))
+        object.__setattr__(self, "equipment_incarnation_id", _optional_text(self.equipment_incarnation_id, "equipment_incarnation_id"))
 
     @property
     def identity(self) -> tuple[str, str]:
