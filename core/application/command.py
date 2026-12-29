@@ -49,6 +49,11 @@ causation_id
     Identifies the command/event that caused this command,
     when applicable.
 
+document_id / expected_document_revision
+    Optional immutable optimistic fence for a persistent SLD document.
+    Application attaches both together before dispatch; handlers never
+    resolve or infer the active document identity themselves.
+
 Lifecycle
 ---------
 
