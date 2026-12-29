@@ -45,6 +45,7 @@ class SLDService:
 
     INSERTION_POSITION_TOLERANCE = 5.0
     INSERTION_POSITION_TOLERANCE_SQ = INSERTION_POSITION_TOLERANCE ** 2
+    EQUIPMENT_BINDING_GENERATION_METADATA_KEY = "core_equipment_binding_generation"
 
     COMMAND_TYPES = frozenset({
         "sld.set_node_position",
@@ -113,10 +114,30 @@ class SLDService:
             and node.core_binding.qualification == "qualified"
             and isinstance(node.core_binding.binding_revision, int)
         ]
-        self._binding_generation = max(existing_generations, default=self._binding_generation)
+        persisted_generation = document.get_metadata(
+            self.EQUIPMENT_BINDING_GENERATION_METADATA_KEY, 0
+        )
+        if (
+            isinstance(persisted_generation, bool)
+            or not isinstance(persisted_generation, int)
+            or persisted_generation < 0
+        ):
+            raise ValueError("Persisted Core equipment binding generation must be a non-negative integer.")
+        self._binding_generation = max(
+            self._binding_generation,
+            persisted_generation,
+            max(existing_generations, default=0),
+        )
 
     def _next_binding_generation(self) -> int:
         self._binding_generation += 1
+        # Persist the high-water mark independently of active node bindings.
+        # Undo may restore a legacy-unqualified node, but must never make a
+        # previously issued generation available for reuse after reload.
+        self.document.set_metadata(
+            self.EQUIPMENT_BINDING_GENERATION_METADATA_KEY,
+            self._binding_generation,
+        )
         return self._binding_generation
 
     @staticmethod
