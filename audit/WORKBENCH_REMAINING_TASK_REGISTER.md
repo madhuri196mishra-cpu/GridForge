@@ -3917,3 +3917,19 @@ A3.8.14 Line/Cable endpoint reconnection status:
 - [x] Preserve route geometry, route ownership, branch node and paired lead identities; register guarded exact inverse snapshots.
 - [ ] Verify undo/redo, project activation audit and save/reopen through authorized checks.
 - Status: source implementation complete for Line/Cable endpoint reconnection paths. No tests/imports/compilation/CI/startup/runtime/GUI/numerical checks. No PRs merged.
+
+
+## 2026-12-29 — SH-11 A3.19/A3.20 legacy SLD equipment recommission
+- [x] Add typed Core binding to schema-4 SLD node serialization and deserialization while keeping legacy equipment IDs explicitly unqualified.
+- [x] Preserve typed binding through schema-4-to-v5 migration; do not infer or mint incarnation UUIDs.
+- [x] Forward node authoring and binding through the existing SLD Application command boundary.
+- [x] Add immutable recommission command and transactional SLDService dispatch.
+- [x] Verify selected node's exact logical ID, reviewed legacy binding snapshot, live Core object identity, canonical incarnation UUID and explicit equipment-type agreement before binding.
+- [x] Persist a monotonic binding-generation high-water mark and use an identity/evidence-guarded undo inverse.
+- [x] Expose an Application-owned detached preview and controller operation without leaking Core objects to UI.
+- [x] Add Inspector confirmation dialog, mandatory engineering note, explicit confirmation, and post-dialog activation/document/selection/live-preview revalidation.
+- [ ] Verify migration/save-reopen, generation monotonicity, transaction rollback and undo/redo when authorized.
+- [ ] Verify visual layout, dialog interaction/cancellation, stale-scope blocking and evidence presentation in the running GUI.
+- **Status:** source implementation complete for this tranche; acceptance OPEN. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run. No PRs merged or closed.
+- **Baseline:** canonical PR #2022 current head at start of batch: `064ead2617e668a4d5541c4ef423cf3619aa7b54`.
+- **Working branch:** `sh11/a3-20-reconcile-2026-12-29-r3`.
