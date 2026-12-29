@@ -97,7 +97,7 @@ from .services.measurement_channel_service import (
     SolverMeasurementResultAttestation,
 )
 from .services.acquisition_profile_registry import AcquisitionProfileRegistry
-from .events import AcquisitionProfileChanged
+from .events import AcquisitionAdapterChanged, AcquisitionProfileChanged
 from .services.acquisition_adapter import AcquisitionHealthService, AcquisitionRuntimeService
 from .services.analog_acquisition_service import AnalogAcquisitionService
 from .services.sampled_signal_conditioning_service import SampledSignalConditioningService
@@ -2025,6 +2025,18 @@ def create_application(
     application.remove_sampling_filter_profile = remove_sampling_filter_profile
     application.analog_acquisition_service = analog_acquisition_service
     application.temperature_acquisition_service = temperature_acquisition_service
+    def publish_acquisition_adapter_changed(
+        source_id: str, adapter_id: str, registered: bool,
+        project_id: str, activation_generation: int,
+    ) -> None:
+        application._event_bus.publish(AcquisitionAdapterChanged(
+            project_id=project_id,
+            activation_generation=activation_generation,
+            source_id=source_id,
+            adapter_id=adapter_id,
+            registered=registered,
+        ))
+
     application.acquisition_runtime_service = (
         AcquisitionRuntimeService(
             registry=acquisition_profile_registry,
@@ -2032,6 +2044,7 @@ def create_application(
             temperature_service=temperature_acquisition_service,
             measurement_channel_service=measurement_channel_service,
             health_service=application.acquisition_health_service,
+            on_adapter_changed=publish_acquisition_adapter_changed,
         )
         if application.acquisition_health_service is not None else None
     )
