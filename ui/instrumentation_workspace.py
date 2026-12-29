@@ -181,7 +181,16 @@ class InstrumentationWorkspace(QWidget):
                 ),
             )
             for column, value in enumerate(values):
-                self._table.setItem(row, column, QTableWidgetItem(str(value)))
+                cell = QTableWidgetItem(str(value))
+                if column == 29 and acquisition is not None:
+                    diagnostics = tuple(
+                        diagnostic
+                        for consumer in acquisition.consumers
+                        for diagnostic in consumer.diagnostics
+                    )
+                    if diagnostics:
+                        cell.setToolTip("\n".join(diagnostics))
+                self._table.setItem(row, column, cell)
         self._table.resizeColumnsToContents()
 
     def dispose(self) -> None:
