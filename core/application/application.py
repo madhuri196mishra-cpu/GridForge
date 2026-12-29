@@ -46,6 +46,7 @@ from .commands.insertion_commands import INSERT_EQUIPMENT_INTO_CONNECTION, ATTAC
 from .commands.instrumentation_wiring_commands import (
     SET_INSTRUMENTATION_WIRING_INVENTORY, SetControlSignalEndpointBindingCommand,
 )
+from .commands.temperature_instrument_commands import SET_TEMPERATURE_INSTRUMENT_INVENTORY
 from .commands.control_commands import (
     ADD_CONTROL_COMPONENT, REMOVE_CONTROL_COMPONENT,
     CONNECT_CONTROL_SIGNALS, DISCONNECT_CONTROL_SIGNALS,
@@ -89,6 +90,7 @@ from .events import (
     NetworkChanged, ProjectClosed, ProjectLoaded, ProjectSaved, ProjectTransitionFailed,
     SLDPresentationChanged, TopologyChanged, ProtectionChanged, DrawingRegisterChanged,
     MeasurementChannelChanged, CTTransientModelChanged, InstrumentationWiringChanged,
+    TemperatureInstrumentInventoryChanged,
     ValidationChanged, DraftChanged, StudyCaseCreated, StudyCaseUpdated,
     SimpleWireConnectionCreated, SimpleWireConnectionRemoved,
     JunctionCreated, JunctionRemoved,
@@ -9894,6 +9896,55 @@ class Application:
                 protection_configuration=protection_configuration,
             )
 
+    def read_temperature_sensor_terminals(self):
+        """Return canonical RTD/Thermocouple terminal choices for Instrumentation UI."""
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("Sensor terminal reads require an active project.")
+            service = self._temperature_instrument_service
+            if service is None:
+                raise RuntimeError("Application temperature instrument service is not configured.")
+            if service.project_id != lifecycle.context.project_id or service.activation_generation != lifecycle.activation_generation:
+                raise RuntimeError("Sensor terminal catalogue belongs to a stale project activation.")
+            return service.sensor_terminal_catalog()
+
+    def read_temperature_sensor_route_health(self):
+        """Return read-only active and historical RTD/Thermocouple route-health evidence."""
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("Sensor route-health reads require an active project.")
+            service = self._temperature_instrument_service
+            if service is None:
+                raise RuntimeError("Application temperature instrument service is not configured.")
+            if service.project_id != lifecycle.context.project_id or service.activation_generation != lifecycle.activation_generation:
+                raise RuntimeError("Sensor route-health projection belongs to a stale project activation.")
+            return service.sensor_route_health_catalog()
+
+    def read_temperature_signal_consumer_reconciliation(self):
+        """Join temperature sensors, channels and configured consumers as read-only evidence."""
+        from .temperature_signal_consumer_reconciliation import build_temperature_signal_consumer_reconciliation
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE" or lifecycle.context is None:
+                raise RuntimeError("Temperature signal reconciliation requires an active project.")
+            service = self._temperature_instrument_service
+            if service is None or service.project_id != lifecycle.context.project_id or service.activation_generation != lifecycle.activation_generation:
+                raise RuntimeError("Temperature instrument inventory is stale for the active project generation.")
+            if self._measurement_channel_service is None or self._measurement_channel_service.project_id != lifecycle.context.project_id or self._measurement_channel_service.activation_generation != lifecycle.activation_generation:
+                raise RuntimeError("MeasurementChannel registry is unavailable or stale for the active project generation.")
+            return build_temperature_signal_consumer_reconciliation(
+                project_id=lifecycle.context.project_id,
+                activation_generation=lifecycle.activation_generation,
+                inventory=service.inventory,
+                sensor_terminals=self.read_temperature_sensor_terminals(),
+                route_health=self.read_temperature_sensor_route_health(),
+                channel_configurations=self.read_measurement_channel_configurations(),
+                channel_samples=self.read_measurement_channels(),
+                consumer_endpoints=self.resolve_instrumentation_signal_endpoints(),
+            )
+
     def read_temperature_instruments(self):
         """Return the immutable BTD/OTD/WTD inventory for the active project."""
         lifecycle = self.project_lifecycle
@@ -11177,6 +11228,38 @@ class Application:
             ):
                 raise RuntimeError("Instrumentation wiring semantic event lacks the active generation.")
             self._event_bus.publish(InstrumentationWiringChanged(
+                operation=operation,
+                project_id=project_id,
+                activation_generation=activation_generation,
+                changed_collections=changed_collections,
+                correlation_id=command.correlation_id,
+                causation_id=command.causation_id,
+                metadata=metadata,
+            ))
+            return
+        if command.command_type == SET_TEMPERATURE_INSTRUMENT_INVENTORY:
+            expected_inventory = command.payload.get("expected_inventory")
+            replacement_inventory = command.payload.get("replacement_inventory")
+            if expected_inventory is None or replacement_inventory is None:
+                raise RuntimeError("Temperature inventory semantic event lacks inventory snapshots.")
+            collection_names = ("instruments", "interfaces", "alarm_trip_bindings")
+            changed_collections = tuple(
+                name for name in collection_names
+                if getattr(expected_inventory, name, None) != getattr(replacement_inventory, name, None)
+            )
+            if not changed_collections:
+                raise RuntimeError("Temperature inventory command changed no canonical inventory collection.")
+            project_id = metadata.get("project_id")
+            activation_generation = metadata.get("activation_generation")
+            if not isinstance(project_id, str) or not project_id.strip():
+                raise RuntimeError("Temperature inventory semantic event lacks the active project identity.")
+            if (
+                isinstance(activation_generation, bool)
+                or not isinstance(activation_generation, int)
+                or activation_generation < 1
+            ):
+                raise RuntimeError("Temperature inventory semantic event lacks the active generation.")
+            self._event_bus.publish(TemperatureInstrumentInventoryChanged(
                 operation=operation,
                 project_id=project_id,
                 activation_generation=activation_generation,
