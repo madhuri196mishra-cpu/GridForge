@@ -49,6 +49,8 @@ class TemperatureSignalConsumerReconciliationReadModel:
     expected_source_id: str
     actual_source_id: str | None
     channel_source_status: str
+    physical_source_status: str
+    acquisition_status: str
     signal_type: str | None
     unit: str | None
     sample_validity: str | None
@@ -62,7 +64,8 @@ class TemperatureSignalConsumerReconciliationReadModel:
     def __post_init__(self) -> None:
         for name in ("project_id", "instrument_id", "instrument_tag", "sensor_equipment_id",
                      "sensor_technology", "input_mode", "expected_source_id", "channel_source_status",
-                     "sensor_route_status", "consumer_status", "overall_status"):
+                     "sensor_route_status", "consumer_status", "overall_status",
+                     "physical_source_status", "acquisition_status"):
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string.")
@@ -90,6 +93,7 @@ def build_temperature_signal_consumer_reconciliation(
     channel_configurations: Iterable[Any],
     channel_samples: Iterable[Any],
     consumer_endpoints: Iterable[Any],
+    acquisition_status: Iterable[Any] = (),
 ) -> tuple[TemperatureSignalConsumerReconciliationReadModel, ...]:
     """Join active project evidence without mutating any source authority."""
     if not isinstance(project_id, str) or not project_id.strip():
@@ -104,6 +108,7 @@ def build_temperature_signal_consumer_reconciliation(
     configurations = {item.channel_id: item for item in channel_configurations}
     samples = {item.channel_id: item for item in channel_samples}
     endpoints = tuple(consumer_endpoints)
+    acquisition_by_sensor = {item.equipment_id: item for item in acquisition_status}
     interfaces = {item.id: item for item in inventory.interfaces}
     route_index = {(item.equipment_id, item.terminal_role): item for item in routes}
     terminal_index = {(item.equipment_id, item.terminal_role): item for item in terminals}
@@ -113,11 +118,16 @@ def build_temperature_signal_consumer_reconciliation(
         channel_id = instrument.measurement_channel_id
         direct = getattr(getattr(instrument, "input_mode", None), "value", None) == "DIRECT_SENSOR"
         interface = interfaces.get(instrument.interface_equipment_id) if instrument.interface_equipment_id else None
-        expected_source = instrument.sensor_equipment_id if direct else (
-            interface.id if interface is not None else str(instrument.interface_equipment_id or "")
+        expected_source = instrument.sensor_equipment_id
+        expected_source_terminals = tuple(instrument.sensor_terminals) if direct else ()
+        acquisition = acquisition_by_sensor.get(instrument.sensor_equipment_id)
+        physical_source_status = (
+            getattr(acquisition, "physical_source_status", "UNAVAILABLE")
+            if acquisition is not None else "UNAVAILABLE"
         )
-        expected_source_terminals = tuple(instrument.sensor_terminals) if direct else (
-            tuple(interface.output_terminals) if interface is not None else ()
+        acquisition_status_value = (
+            getattr(acquisition, "status", "UNAVAILABLE")
+            if acquisition is not None else "UNAVAILABLE"
         )
         diagnostics: list[str] = []
         channel = configurations.get(channel_id) if channel_id else None
@@ -140,17 +150,35 @@ def build_temperature_signal_consumer_reconciliation(
                 item.equipment_id == expected_source and item.terminal_role == source_terminal_role
                 for item in expected_source_terminals
             )
-            if actual_source != expected_source or source_terminal_id != expected_source or not source_terminal_matches:
+            acquisition_channel_id = getattr(acquisition, "channel_id", None) if acquisition is not None else None
+            if actual_source != expected_source:
                 channel_status = "SOURCE_MISMATCH"
-                diagnostics.append("MeasurementChannel source equipment/terminal does not match the declared sensor or interface output.")
+                diagnostics.append("MeasurementChannel source identity does not match the canonical Core temperature sensor.")
+            elif acquisition_channel_id is not None and acquisition_channel_id != channel_id:
+                channel_status = "ACQUISITION_CHANNEL_MISMATCH"
+                diagnostics.append("Canonical acquisition profile resolves to a different MeasurementChannel.")
+            elif direct and (
+                source_terminal_id != expected_source or not source_terminal_matches
+            ):
+                channel_status = "SOURCE_TERMINAL_MISMATCH"
+                diagnostics.append("Direct sensor MeasurementChannel terminal does not match the declared Core sensor terminal.")
             elif str(signal_type).strip().upper() != "TEMPERATURE":
                 channel_status = "SIGNAL_TYPE_MISMATCH"
                 diagnostics.append("MeasurementChannel signal type is not TEMPERATURE.")
             else:
-                expected_unit = instrument.unit if direct else (interface.output_unit if interface is not None else instrument.unit)
-                if expected_unit is None or str(unit).strip() != str(expected_unit).strip():
+                expected_unit = (
+                    instrument.unit if direct
+                    else (
+                        getattr(acquisition, "physical_interface_unit", None)
+                        or (interface.output_unit if interface is not None else None)
+                    )
+                )
+                if expected_unit is not None and str(unit).strip().casefold() != str(expected_unit).strip().casefold():
                     channel_status = "UNIT_MISMATCH"
-                    diagnostics.append("MeasurementChannel unit does not match the declared temperature instrument/interface output unit.")
+                    diagnostics.append("MeasurementChannel unit does not match the commissioned temperature source interface.")
+                elif not direct and physical_source_status != "PHYSICAL_SOURCE_VALIDATED":
+                    channel_status = "PHYSICAL_SOURCE_UNVALIDATED"
+                    diagnostics.append("Interface-mode MeasurementChannel lacks canonical physical source/interface/installation validation.")
                 else:
                     channel_status = "MATCHED"
 
@@ -216,6 +244,11 @@ def build_temperature_signal_consumer_reconciliation(
             overall = channel_status
         elif sensor_route_status != "HEALTHY":
             overall = "SENSOR_ROUTE_" + sensor_route_status
+        elif physical_source_status not in (
+            {"PHYSICAL_SOURCE_VALIDATED"} if not direct
+            else {"PHYSICAL_SOURCE_VALIDATED", "CORE_TERMINAL_SOURCE"}
+        ):
+            overall = "PHYSICAL_SOURCE_" + str(physical_source_status)
         elif consumer_status == "AMBIGUOUS":
             overall = "CONSUMER_AMBIGUOUS"
         elif consumer_status == "UNRESOLVED":
@@ -239,6 +272,8 @@ def build_temperature_signal_consumer_reconciliation(
             expected_source_id=expected_source,
             actual_source_id=actual_source,
             channel_source_status=channel_status,
+            physical_source_status=str(physical_source_status),
+            acquisition_status=str(acquisition_status_value),
             signal_type=signal_type,
             unit=unit,
             sample_validity=getattr(sample, "validity", None) if sample is not None else None,
