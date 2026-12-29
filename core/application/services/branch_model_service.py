@@ -48,8 +48,17 @@ class BranchModelService(ModelServiceSupport):
         if old_endpoint_from is not endpoint_from or old_endpoint_to is not endpoint_to:
             raise ValueError("Stale branch endpoints: replacement must retain the exact canonical FROM/TO objects.")
         self._require_distinct_endpoints(endpoint_from, endpoint_to, "INVALID_BRANCH_ENDPOINTS", "Branch", branch_id)
-        common = {"id": branch_id, "endpoint_from": old_endpoint_from, "endpoint_to": old_endpoint_to,
-                  "name": old.name, "in_service": old.in_service}
+        common = {
+            "id": branch_id,
+            "endpoint_from": old_endpoint_from,
+            "endpoint_to": old_endpoint_to,
+            "name": old.name,
+            "in_service": old.in_service,
+            # Line/Cable conversion changes the concrete model representation,
+            # not the underlying equipment incarnation. Preserve legacy None
+            # when historical reconstruction has no incarnation evidence.
+            "equipment_incarnation_id": getattr(old, "equipment_incarnation_id", None),
+        }
         if replacement == "line":
             allowed = {"resistance_ohm", "reactance_ohm", "shunt_susceptance_siemens",
                        "zero_sequence_resistance_ohm", "zero_sequence_reactance_ohm",
