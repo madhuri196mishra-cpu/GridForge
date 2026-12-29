@@ -774,3 +774,11 @@ The newly supplied ETAP Load Flow Analysis screenshot is a direct main-window ar
 - Study Mode disables these authoring-only controls while preserving the drawing canvas, equipment selection/navigation, Project Explorer and Inspector for read-only inspection.
 - This is an interaction-policy requirement complementary to the reference layout; it does not claim pixel-level visual parity.
 - Source fetch-back only. Confirm disabled-state legibility, available inspection/navigation actions and all responsive layouts in an authorized GUI session. SH-11 remains PARTIAL.
+
+
+### SH-11 SLD — VIS-DRAW-01 annotation clearance from equipment and wires (2026-12-29)
+
+- Corrected transient annotation placement so visible committed/draft equipment scene bounds, visible committed connections, draft connections and phase-domain overlay segments all participate as collision obstacles.
+- Each annotation excludes only its own owning equipment symbol; it never excludes a wire. Hidden layers do not obstruct visible labels. Previously placed higher-priority annotations remain obstacles.
+- Existing annotation priority, density, zoom visibility and scale-down/hide behavior are retained. No annotation coordinates, equipment identity, endpoint identity, route ownership, Core topology or engineering geometry are changed.
+- Source fetch-back only. Dense layouts, terminal-block labels, viewport-edge clipping, zoom/high-DPI and rendered GUI acceptance remain open. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run; SH-11 remains PARTIAL.
