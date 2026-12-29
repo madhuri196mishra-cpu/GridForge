@@ -14,7 +14,7 @@ import json
 import math
 from types import MappingProxyType
 from threading import RLock
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Callable, Protocol, runtime_checkable
 
 from core.measurement.measurement_channel import (
     MeasurementQuality, MeasurementValidity,
@@ -215,6 +215,7 @@ class AcquisitionRuntimeService:
         self, *, registry: Any, analog_service: Any, temperature_service: Any,
         measurement_channel_service: Any, health_service: AcquisitionHealthService,
         sensor_resolver: Any | None = None,
+        on_adapter_changed: Callable[[str, str, bool, str, int], None] | None = None,
     ) -> None:
         for name, value in (("registry", registry), ("analog_service", analog_service),
                             ("temperature_service", temperature_service),
@@ -228,6 +229,9 @@ class AcquisitionRuntimeService:
         self._channels = measurement_channel_service
         self._health = health_service
         self._sensor_resolver = sensor_resolver
+        if on_adapter_changed is not None and not callable(on_adapter_changed):
+            raise TypeError("on_adapter_changed must be callable or None.")
+        self._on_adapter_changed = on_adapter_changed
         self._adapters: dict[str, tuple[str, int, AcquisitionAdapter]] = {}
         self._lock = RLock()
 
@@ -275,6 +279,8 @@ class AcquisitionRuntimeService:
             )
         with self._lock:
             self._adapters[source_id] = (project_id, generation, adapter)
+        if self._on_adapter_changed is not None:
+            self._on_adapter_changed(source_id, adapter_id, True, project_id, generation)
 
     def registered_adapter_id(self, source_id: str) -> str | None:
         """Return the registered adapter identity without exposing the adapter object."""
@@ -290,7 +296,10 @@ class AcquisitionRuntimeService:
 
     def unregister_adapter(self, source_id: str) -> None:
         with self._lock:
-            self._adapters.pop(source_id, None)
+            entry = self._adapters.pop(source_id, None)
+        if entry is not None and self._on_adapter_changed is not None:
+            project_id, generation, adapter = entry
+            self._on_adapter_changed(source_id, adapter.adapter_id, False, project_id, generation)
 
     def run_profile(self, profile_id: str) -> AcquisitionCycleResult:
         profile = self._registry.require(profile_id)
