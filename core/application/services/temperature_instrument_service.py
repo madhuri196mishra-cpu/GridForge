@@ -219,6 +219,12 @@ class TemperatureInstrumentService:
             ) from exc
         if getattr(equipment, "id", None) != reference.equipment_id:
             raise ValueError("Temperature terminal resolved to a different Core equipment identity.")
+        if reference.equipment_incarnation_id is not None and getattr(
+            equipment, "equipment_incarnation_id", None
+        ) != reference.equipment_incarnation_id:
+            raise ValueError(
+                "Temperature terminal belongs to a different equipment incarnation; recommission the endpoint."
+            )
         terminals = getattr(equipment, "terminals", None)
         if terminals is None:
             raise ValueError(f"Temperature terminal owner '{reference.equipment_id}' exposes no Core terminals.")
