@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+from uuid import UUID
 from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum
 from collections.abc import Mapping
@@ -50,6 +51,7 @@ class ModelDTO:
     state: dict[str, Any]
     terminals: tuple[TerminalDTO, ...]
     transformer_configuration_schema: int | None = None
+    incarnation_id: UUID | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -58,6 +60,10 @@ class ModelDTO:
             "state": self.state,
             "terminals": [terminal.to_dict() for terminal in self.terminals],
         }
+        if self.incarnation_id is not None:
+            if not isinstance(self.incarnation_id, UUID):
+                raise ModelSerializationError("Equipment incarnation identity must be a UUID.")
+            payload["incarnation_id"] = str(self.incarnation_id)
         if self.type == "Transformer":
             payload["transformer_configuration_schema"] = (
                 TRANSFORMER_CONFIGURATION_SCHEMA_VERSION
@@ -69,6 +75,16 @@ class ModelDTO:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ModelDTO":
         model_type = str(data["type"])
+        raw_incarnation_id = data.get("incarnation_id")
+        if raw_incarnation_id is None:
+            incarnation_id = None
+        elif not isinstance(raw_incarnation_id, str):
+            raise ModelSerializationError("Persisted equipment incarnation_id must be a UUID string.")
+        else:
+            try:
+                incarnation_id = UUID(raw_incarnation_id)
+            except (ValueError, AttributeError) as exc:
+                raise ModelSerializationError("Persisted equipment incarnation_id is not a valid UUID.") from exc
         has_configuration_schema = "transformer_configuration_schema" in data
         configuration_schema = data.get("transformer_configuration_schema")
         if model_type == "Transformer":
@@ -98,6 +114,7 @@ class ModelDTO:
             state=dict(data.get("state") or {}),
             terminals=tuple(TerminalDTO.from_dict(item) for item in data.get("terminals", ())),
             transformer_configuration_schema=configuration_schema,
+            incarnation_id=incarnation_id,
         )
 
 
@@ -204,6 +221,7 @@ def model_to_dto(model: Any) -> ModelDTO:
         type=type(model).__name__,
         id=model.id,
         state=state,
+        incarnation_id=model.incarnation_id,
         terminals=tuple(terminals),
         transformer_configuration_schema=(
             TRANSFORMER_CONFIGURATION_SCHEMA_VERSION
