@@ -2257,3 +2257,8 @@ A cross-layer identity conflict was found before v5 activation:
 - Alternative is a deliberate Core identity expansion: add durable terminal_id to Terminal, EndpointReference and TopologyEndpointReference, then migrate all Core endpoint/connectivity/persistence APIs. This is a wider Core schema migration.
 
 No terminal IDs were fabricated and no source change was made for this conflict. Await explicit user approval. B6 remains blocked at the endpoint identity contract; project-package and SLD schema versions remain unchanged.
+
+
+### A3.20 — Explicit legacy SLD equipment recommission — 2026-12-29
+
+Implemented the Application command/service/controller path for explicit legacy-unqualified SLD equipment recommission. The command captures the reviewed legacy binding, same logical equipment ID, expected Core incarnation UUID, engineer confirmation and reason. SLDService resolves the current object through ApplicationContext Network identity and rejects stale incarnation, ID mismatch, invalid UUID or equipment-type mismatch. Only then does it allocate a binding generation, persist an audit record, and register a guarded transaction inverse. Undo restores the exact legacy state only if no intervening node change occurred; the allocator remains monotonic. The controller API requires the caller to show the target incarnation UUID before confirmation. A visible Inspector confirmation flow remains unimplemented and is explicitly not claimed complete. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
