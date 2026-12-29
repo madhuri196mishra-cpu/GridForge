@@ -3752,11 +3752,11 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [x] Confirm SLDService is bound to the Application-authoritative active document and mutates within the outer transaction.
 - [x] Confirm DocumentManager dirty state is a projection and must not become a second revision authority.
 - [x] Identify missing common SLD command `document_id` and `expected_document_revision` fence; post-handler pre-commit is too late for stale-write rejection.
-- [ ] B6.7a add immutable validated per-document revision value and RevisionService snapshot state.
-- [ ] B6.7b capture target document identity + expected revision on every SLD command and reject stale writes before handler mutation.
-- [ ] B6.7c advance document/engineering/presentation counters once per successful outer transaction; integrate monotonic undo/redo and rollback.
-- [ ] B6.7d persist required revisions in v5 envelope and save snapshot; deterministic v4 migration.
-- **Disposition:** B6.7 ownership contract frozen; implementation remains OPEN. No partial counters introduced.
+- [x] B6.7a add immutable validated per-document revision value and RevisionService snapshot state.
+- [x] B6.7b capture target document identity + expected revision on every SLD command and reject stale writes before handler mutation.
+- [x] B6.7c advance document/engineering/presentation counters once per successful outer transaction; integrate monotonic undo/redo and rollback.
+- [x] B6.7d persist required revisions in v5 envelope and save snapshot; deterministic v4 migration.
+- **Disposition:** B6.7 source implementation complete on the SH-11 branch; verification/acceptance remains OPEN. No tests/runtime checks were run.
 
 
 ## 2026-12-29 — A3.8.1 SLD binding qualification and generation ownership
