@@ -1485,7 +1485,17 @@ class SLDService:
             raise ValueError("Resolved Core object does not match the selected logical equipment ID.")
         if not isinstance(incarnation_id, str):
             raise ValueError("Resolved Core equipment has no qualified incarnation UUID.")
-        if incarnation_id != expected_incarnation_id:
+        from uuid import UUID
+        try:
+            canonical_incarnation_id = str(UUID(incarnation_id))
+            canonical_expected_incarnation_id = str(UUID(expected_incarnation_id))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("The confirmed and live Core incarnation identifiers must be UUIDs.") from exc
+        if (
+            canonical_incarnation_id != incarnation_id
+            or canonical_expected_incarnation_id != expected_incarnation_id
+            or incarnation_id != expected_incarnation_id
+        ):
             raise ValueError(
                 "The live Core equipment incarnation changed after engineer confirmation; "
                 "review the current equipment identity and recommission again."
