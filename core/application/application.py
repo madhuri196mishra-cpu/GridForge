@@ -9778,7 +9778,35 @@ class Application:
                 monitored_equipment_id = None
                 monitored_point_id = None
                 physical_source_status = "NO_CHANNEL"
+                source_terminal_role = None
+                source_terminal_status = "NO_CHANNEL"
                 if channel_configuration is not None:
+                    if channel_configuration.source_reference is not None:
+                        source_terminal_status = "NOT_APPLICABLE_INTERFACE_SOURCE"
+                    else:
+                        reference = channel_configuration.source_terminal_reference
+                        if reference is None:
+                            source_terminal_status = "NOT_CONFIGURED"
+                        elif str(reference.get("kind", "")).casefold() != "terminal":
+                            source_terminal_status = "INVALID_REFERENCE"
+                        else:
+                            source_owner = reference.get("object_id")
+                            source_terminal_role = reference.get("terminal_role")
+                            source_equipment_type = reference.get("equipment_type")
+                            if source_owner != equipment.equipment_id:
+                                source_terminal_status = "OWNER_MISMATCH"
+                            elif (
+                                source_equipment_type is not None
+                                and str(source_equipment_type).strip().upper() != equipment.equipment_type.upper()
+                            ):
+                                source_terminal_status = "TYPE_MISMATCH"
+                            elif not isinstance(source_terminal_role, str) or not any(
+                                terminal.terminal_role == source_terminal_role
+                                for terminal in equipment.terminals
+                            ):
+                                source_terminal_status = "TERMINAL_ROLE_MISSING"
+                            else:
+                                source_terminal_status = "MATCHED"
                     if channel_configuration.source_reference is None:
                         physical_source_status = (
                             "CORE_TERMINAL_SOURCE"
@@ -9905,6 +9933,8 @@ class Application:
                     monitored_point_id=monitored_point_id,
                     physical_source_status=physical_source_status,
                     status=status,
+                    source_terminal_role=source_terminal_role,
+                    source_terminal_status=source_terminal_status,
                     consumers=tuple(consumers_by_channel.get(channel_id, ())) if channel_id is not None else (),
                     consumer_status=(
                         "NO_CONSUMERS"
