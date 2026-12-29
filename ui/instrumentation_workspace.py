@@ -12,6 +12,11 @@ from core.application.events import (
     ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
     NetworkCommitted, ProjectClosed, ProjectLoaded, ProjectTransitionFailed,
     TopologyChanged, MeasurementChannelChanged, AcquisitionAdapterChanged,
+    InstrumentationWiringChanged, TemperatureInstrumentInventoryChanged,
+    AcquisitionProfileChanged, ProtectionChanged,
+    ControlComponentCreated, ControlComponentUpdated, ControlComponentRemoved,
+    ControlConnectionCreated, ControlConnectionRemoved,
+    ControlDependencyCreated, ControlDependencyRemoved, ControlProgramChanged,
 )
 
 
@@ -20,10 +25,17 @@ class InstrumentationWorkspace(QWidget):
 
     refresh_requested = Signal()
 
+    # Joined views are read-through. Dependency events invalidate only the
+    # visible snapshot; no engineering record or consumer binding is rewritten.
     _EVENT_TYPES = (
         ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
         NetworkCommitted, TopologyChanged, ProjectLoaded, ProjectClosed,
         ProjectTransitionFailed, MeasurementChannelChanged, AcquisitionAdapterChanged,
+        InstrumentationWiringChanged, TemperatureInstrumentInventoryChanged,
+        AcquisitionProfileChanged, ProtectionChanged, ControlComponentCreated,
+        ControlComponentUpdated, ControlComponentRemoved, ControlConnectionCreated,
+        ControlConnectionRemoved, ControlDependencyCreated, ControlDependencyRemoved,
+        ControlProgramChanged,
     )
 
     def __init__(self, *, application, parent: QWidget | None = None) -> None:
@@ -41,7 +53,7 @@ class InstrumentationWorkspace(QWidget):
         self._scope_label.setObjectName("InstrumentationProjectScope")
         self._refresh_button = QPushButton("Refresh inventory and acquisition status", self)
         self._refresh_button.clicked.connect(self.refresh)
-        self._table = QTableWidget(0, 19, self)
+        self._table = QTableWidget(0, 23, self)
         self._table.setObjectName("InstrumentationEquipmentTerminalTable")
         self._table.setHorizontalHeaderLabels((
             "Equipment", "Equipment ID", "Equipment incarnation", "Type",
@@ -50,6 +62,8 @@ class InstrumentationWorkspace(QWidget):
             "Acquisition profile", "Adapter ID", "Adapter registered",
             "Channel quality", "Sample validity", "Sample age (s)",
             "Latest producer diagnostic", "Acquisition status",
+            "Sensor route health", "Signal / unit", "Control / Protection consumers",
+            "Consumer reconciliation",
         ))
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -87,6 +101,11 @@ class InstrumentationWorkspace(QWidget):
             return
         try:
             acquisition_snapshot = self._application.read_instrumentation_acquisition_status()
+            if (
+                acquisition_snapshot.project_id != snapshot.project_id
+                or acquisition_snapshot.activation_generation != snapshot.activation_generation
+            ):
+                raise RuntimeError("Acquisition status belongs to a different project activation.")
             acquisition_by_equipment = {
                 item.equipment_id: item for item in acquisition_snapshot.items
             }
@@ -96,7 +115,38 @@ class InstrumentationWorkspace(QWidget):
             acquisition_unavailable = False
         except (RuntimeError, ValueError):
             acquisition_by_equipment = {}
+            diagnostics_by_channel = {}
             acquisition_unavailable = True
+        try:
+            consumer_reconciliation = tuple(
+                self._application.read_temperature_signal_consumer_reconciliation()
+            )
+            if any(
+                item.project_id != snapshot.project_id
+                or item.activation_generation != snapshot.activation_generation
+                for item in consumer_reconciliation
+            ):
+                raise RuntimeError("Consumer reconciliation belongs to a different project activation.")
+            consumer_by_sensor: dict[str, list[Any]] = {}
+            for item in consumer_reconciliation:
+                consumer_by_sensor.setdefault(item.sensor_equipment_id, []).append(item)
+            consumer_reconciliation_error = None
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            consumer_by_sensor = {}
+            consumer_reconciliation_error = str(exc)
+        try:
+            route_health = tuple(self._application.read_temperature_sensor_route_health())
+            if any(
+                item.project_id != snapshot.project_id
+                or item.activation_generation != snapshot.activation_generation
+                for item in route_health
+            ):
+                raise RuntimeError("Sensor route health belongs to a different project activation.")
+            route_by_terminal = {
+                (item.equipment_id, item.terminal_role): item for item in route_health
+            }
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError):
+            route_by_terminal = {}
         self._scope_label.setText(
             f"Project {snapshot.project_id} · activation {snapshot.activation_generation}"
         )
@@ -140,9 +190,34 @@ class InstrumentationWorkspace(QWidget):
                     acquisition.status if acquisition is not None
                     else "Unavailable" if acquisition_unavailable else "No status"
                 ),
+                (
+                    route_by_terminal[(equipment.equipment_id, terminal.terminal_role)].status
+                    if (equipment.equipment_id, terminal.terminal_role) in route_by_terminal
+                    else "No route evidence"
+                ),
+                "; ".join(sorted({
+                    f"{item.signal_type or 'Unknown'} · {item.unit or 'Unit not declared'}"
+                    for item in consumer_by_sensor.get(equipment.equipment_id, ())
+                    if item.channel_id
+                })) or "No channel contract",
+                "; ".join(sorted({
+                    f"{consumer.endpoint_kind.replace('_', ' ').title()}: "
+                    f"{consumer.owner_id}/{consumer.port} [{consumer.status}]"
+                    for item in consumer_by_sensor.get(equipment.equipment_id, ())
+                    for consumer in item.consumers
+                })) or "No Control/Protection consumer",
+                ", ".join(sorted({
+                    item.overall_status
+                    for item in consumer_by_sensor.get(equipment.equipment_id, ())
+                })) or (
+                    "Unavailable" if consumer_reconciliation_error else "No instrument mapping"
+                ),
             )
             for column, value in enumerate(values):
-                self._table.setItem(row, column, QTableWidgetItem(str(value)))
+                cell = QTableWidgetItem(str(value))
+                if column >= 19 and consumer_reconciliation_error:
+                    cell.setToolTip(consumer_reconciliation_error)
+                self._table.setItem(row, column, cell)
         self._table.resizeColumnsToContents()
 
     def dispose(self) -> None:
