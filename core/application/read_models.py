@@ -351,6 +351,53 @@ class InstrumentationWiringReadModel:
 
 
 @dataclass(frozen=True, slots=True)
+class TemperatureSensorTerminalReadModel:
+    """Detached Instrumentation-workspace view of one canonical Core sensor terminal.
+
+    The pair (equipment_id, terminal_role) is the stable terminal identity;
+    equipment_incarnation_id fences replacement of an equipment object that
+    reuses its human/project ID. No Core object or SLD node is exposed.
+    """
+
+    project_id: str
+    activation_generation: int
+    equipment_id: str
+    equipment_incarnation_id: str | None
+    equipment_type: str
+    equipment_name: str
+    terminal_role: str
+    terminal_order: int
+    sensor_configuration: str
+    in_service: bool
+    terminal_connected: bool
+
+    def __post_init__(self) -> None:
+        for field_name in (
+            "project_id", "equipment_id", "equipment_type", "equipment_name",
+            "terminal_role", "sensor_configuration",
+        ):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"TemperatureSensorTerminalReadModel.{field_name} must be non-empty.")
+            object.__setattr__(self, field_name, value.strip())
+        if isinstance(self.activation_generation, bool) or not isinstance(self.activation_generation, int) or self.activation_generation < 1:
+            raise ValueError("TemperatureSensorTerminalReadModel.activation_generation must be positive.")
+        if self.equipment_incarnation_id is not None:
+            if not isinstance(self.equipment_incarnation_id, str) or not self.equipment_incarnation_id.strip():
+                raise ValueError("equipment_incarnation_id must be a non-empty string or None.")
+        if isinstance(self.terminal_order, bool) or not isinstance(self.terminal_order, int) or self.terminal_order < 0:
+            raise ValueError("terminal_order must be a non-negative integer.")
+        if not isinstance(self.in_service, bool) or not isinstance(self.terminal_connected, bool):
+            raise TypeError("in_service and terminal_connected must be booleans.")
+        if self.equipment_type not in {"RTD", "THERMOCOUPLE"}:
+            raise ValueError("equipment_type must be RTD or THERMOCOUPLE.")
+
+    @property
+    def canonical_identity(self) -> tuple[str, str]:
+        return self.equipment_id, self.terminal_role
+
+
+@dataclass(frozen=True, slots=True)
 class SignalEndpointResolutionReadModel:
     """Detached resolution status for one canonical signal-consumer endpoint."""
 
@@ -1548,6 +1595,7 @@ __all__ = [
     "PhaseDomainEndpointCatalog",
     "SimpleWireReadModel",
     "InstrumentationWiringReadModel",
+    "TemperatureSensorTerminalReadModel",
     "InstrumentationWiringSchedulesReadModel",
     "ProtectionReadModel",
     "MeasurementChannelReadModel",
