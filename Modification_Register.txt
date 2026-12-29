@@ -25489,3 +25489,14 @@ A3.8.8 — Core-to-SLD connection reconciliation audit
 - If an external endpoint is a Bus attachment, only that lead remains explicitly incomplete/unbound; the other lead may still be typed and bound when its external terminal identity is authoritative. No Bus terminal_point_id is fabricated. Branch lead intent/binding consistency is included in the read-side audit.
 - Typed source revision uses the transaction-visible Network topology generation. Existing paired-link identity, branch-node identity, and route ownership remain unchanged.
 - Source fetch-back only. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks. Undo/redo, activation audit acceptance, save/reopen and engineering acceptance remain pending; no PRs merged.
+
+
+### 2026-12-29 — SH-11 A3.19/A3.20 legacy SLD equipment recommission — SOURCE IMPLEMENTED, ACCEPTANCE OPEN
+- Started a clean continuation branch from canonical PR #2022 head `8ebd5e82c9724fa841a1c2f90e1114585a04fd4a`; no stale branch history was merged.
+- Preserved typed `SLDCoreEquipmentBinding` through schema-4 node serialization/deserialization and schema-4-to-v5 migration. Legacy logical IDs remain explicitly `legacy_unqualified`; migration does not invent an incarnation UUID. The controller now forwards the node's existing authoring and binding payload through the existing Application command boundary.
+- Added immutable `RecommissionSLDEquipmentBindingCommand`, SLDService dispatch and transactional recommission logic. Before mutation, the service rechecks the exact node, unchanged legacy binding snapshot, retained logical equipment ID, live ApplicationContext Core object, canonical incarnation UUID and explicit matching equipment type.
+- Added a persisted document metadata high-water mark for binding generations. The undo inverse restores the prior binding/properties only while the exact node identity and recommission evidence remain unchanged; the allocator is intentionally never decremented.
+- Added an Application-owned read-only preview returning only detached identity values and a controller forwarding method; no live Core object is exposed to UI.
+- Added a Properties Inspector action for a selected legacy SLD node. The confirmation dialog displays logical equipment ID, current Core incarnation UUID and equipment type, requires an explicit confirmation checkbox and non-empty engineer note, then rechecks project/activation/document scope, selection identity and the live preview before command submission. The Inspector exposes the resulting incarnation/generation evidence.
+- Source fetch-back/static inspection only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. Visual/dialog behavior, persistence round-trip, undo/redo and engineer acceptance remain OPEN. No PRs merged and no existing PRs closed.
+- Working branch: `sh11/a3-20-reconcile-2026-12-29-r2`; based on canonical #2022 head above.
