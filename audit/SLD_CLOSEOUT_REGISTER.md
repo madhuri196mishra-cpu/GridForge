@@ -655,7 +655,7 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Verify Inspector dialog behavior, cancellation, stale-scope refusal, error presentation and audit evidence in the running GUI.
 - [ ] Complete engineer review and acceptance.
 - **Status:** SOURCE IMPLEMENTED — NOT ACCEPTED. Source fetch-back/static inspection only. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
-- **Contribution:** Madhuri fork branch `sh11/a3-20-reconcile-2026-12-29-r4`, based on canonical PR #2022 head `a22c01f337dd0200fa0c4aeba17d677018e4d253`. PR #2123 was merged upstream on 2026-12-29; this continuation did not perform the merge.
+- **Contribution:** Madhuri fork branch `sh11/a3-20-reconcile-2026-12-29-r4`; PR #2123 merged upstream into canonical #2022 on 2026-12-29. The B6.7 continuation uses the subsequent canonical head `dc7b3868d89c875a716dd1649ecf8c438054c5dc`.
 
 - [x] Include recommission in the existing locked-layer mutation preflight; locked SLD nodes cannot be identity-qualified through this command.
 
