@@ -25423,3 +25423,18 @@ A3.8.5 refinement — v5 canonical boundary hardening
 - Traced document switch: ProjectWorkspaceApplicationAdapter.activate_document selects the existing registered SLDDocument object, then Application.activate_presentation binds SLDService to that same object. SLDService.bind_document raises its generation allocator to at least the active document's existing qualified binding revision; it does not rewrite persisted binding values.
 - Corrected a lifecycle edge case in ProjectPersistenceService._normalize_presentation_collection: when documents exist but active_document_id is null, canonicalization now selects the first persisted document. Previously load selected documents[0] as Application.presentation but passed active_document_id=None to ProjectPresentationCollection, whose invariant rejects a non-empty collection without an active member.
 - Source-only review. No tests/imports/compilation/CI/startup/runtime/GUI/numerical checks. Multi-document save/reopen and binding-generation round-trip remain unverified pending authorized verification.
+
+## 2026-12-29 — SH-11 Phase 1F: Control and Protection live zoom feedback
+
+- Exposed the existing `NavigationController` through a read-only `EngineeringCanvasView.navigation_controller` property for workspace presentation subscribers.
+- Added a zoom percentage to `ControlStatusBar`; ControlWorkspace initializes and updates it from the Ladder view's canonical controller.
+- Added a zoom percentage to `ProtectionStatusPanel`; ProtectionWorkspace initializes and updates it from the Protection canvas's canonical controller.
+- Both workspaces unregister their zoom listeners as explicit disposal steps before disposing the corresponding canvas. No duplicate navigation state or engineering mutation path was added.
+- FBD and Study result visualizations were intentionally excluded from this spatial-canvas tranche; SLD's separate #2109 implementation remains unchanged. Source fetch-back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks.
+
+## 2026-12-29 — SH-11 Phase 1F correction: FBD live zoom feedback
+
+- Confirmed `FBDWorkspaceView` owns a spatial `FBDCanvas` through `EngineeringCanvasView`; corrected the earlier exclusion from the common zoom-feedback tranche.
+- Added an accessible `FBDCanvasZoom` percentage readout beside the existing authoring status. It initializes from and subscribes to the existing `NavigationController`.
+- `FBDWorkspaceView.dispose()` removes the zoom listener before disposing the view. No duplicate zoom state, navigation authority or engineering mutation path was added.
+- Source fetch-back only. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks.
