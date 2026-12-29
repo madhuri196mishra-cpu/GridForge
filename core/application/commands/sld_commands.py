@@ -223,6 +223,7 @@ class RecommissionSLDEquipmentBindingCommand(Command):
         node_id: str,
         equipment_id: str,
         expected_binding: dict,
+        expected_incarnation_id: str,
         engineer_confirmed: bool,
         confirmation_note: str,
         command_id: UUID | None = None,
@@ -231,6 +232,14 @@ class RecommissionSLDEquipmentBindingCommand(Command):
     ) -> None:
         if not isinstance(expected_binding, dict):
             raise TypeError("expected_binding must be a dictionary snapshot.")
+        if not isinstance(expected_incarnation_id, str):
+            raise TypeError("expected_incarnation_id must be the UUID shown during engineer confirmation.")
+        try:
+            canonical_incarnation_id = str(UUID(expected_incarnation_id))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("expected_incarnation_id must be a canonical UUID.") from exc
+        if canonical_incarnation_id != expected_incarnation_id:
+            raise ValueError("expected_incarnation_id must use canonical lowercase UUID form.")
         if engineer_confirmed is not True:
             raise ValueError("Engineer confirmation is required to recommission an SLD equipment binding.")
         if not isinstance(confirmation_note, str) or not confirmation_note.strip():
@@ -241,6 +250,7 @@ class RecommissionSLDEquipmentBindingCommand(Command):
                 "node_id": node_id,
                 "equipment_id": equipment_id,
                 "expected_binding": dict(expected_binding),
+                "expected_incarnation_id": expected_incarnation_id,
                 "engineer_confirmed": True,
                 "confirmation_note": confirmation_note.strip(),
             },
