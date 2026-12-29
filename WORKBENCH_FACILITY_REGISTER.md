@@ -750,3 +750,16 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - `core_terminal` references must resolve through their SLD node to the matching qualified Core equipment binding and to exactly one actual Core Terminal owned by that equipment with the requested semantic role.
 - Typed endpoint references are parsed strictly, checked against connection node IDs, and compared with the typed Core connection binding endpoints for bound intents. Missing endpoint/binding data and active Core bindings on unbound intents are rejected.
 - Core connectivity record/revision verification and non-Core domain endpoint association validation remain open. v5 persistence is not activated. Source fetch-back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks; acceptance pending.
+
+
+## 2026-12-29 — A3.20 explicit legacy SLD equipment recommission
+
+- Added immutable `RecommissionSLDEquipmentBindingCommand` with the exact legacy binding snapshot, same logical equipment ID, expected incarnation UUID shown to the engineer, explicit confirmation flag, and confirmation note.
+- Added Application SLDService operation: resolve the current Core object through ApplicationContext Network identity; require the same logical ID, exact expected incarnation UUID, and matching SLD/Core equipment type; allocate the next binding generation only after validation.
+- Recommission writes a node-level audit record (operation, equipment ID, incarnation UUID, generation, confirmation note, command ID) and changes only SLD binding/presentation lifecycle state; Core equipment is not mutated.
+- Registered a guarded transaction inverse. Undo restores the prior qualified/unqualified state only if the original node and exact recommission result remain unchanged. The generation allocator remains monotonic and is not decremented on undo; redo allocates a fresh generation.
+- Added `SLDController.recommission_equipment_binding` as the controller entry point. Its caller must display the logical ID and target incarnation UUID before explicit confirmation.
+- Recommission is deliberately restricted to the same logical equipment ID. Changing the equipment assignment is a separate workflow.
+- Remaining: connect the controller operation to a professional confirmation/Inspector workflow; add regression fixtures for stale incarnation, type mismatch, same-ID recreation, undo conflict and redo generation. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
+
+- Persisted the binding-generation high-water mark in document metadata (`core_equipment_binding_generation`) and restore it when SLDService binds a document. Undo never decrements it, so save/reload and redo cannot reuse an issued generation.
