@@ -319,6 +319,47 @@ class TemperatureInstrumentInventoryChanged(ApplicationEvent):
 
 
 @dataclass(frozen=True)
+class AcquisitionProfileChanged(ApplicationEvent):
+    """Semantic fact that one project's declarative acquisition profile changed."""
+
+    def __init__(
+        self, *, operation: str, project_id: str, activation_generation: int,
+        profile_id: str, source_id: str, channel_id: str,
+        correlation_id: UUID | None = None, causation_id: UUID | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        if operation not in {"upsert", "remove"}:
+            raise ValueError("operation must be upsert or remove.")
+        for name, value in (
+            ("project_id", project_id), ("profile_id", profile_id),
+            ("source_id", source_id), ("channel_id", channel_id),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty.")
+        if (
+            isinstance(activation_generation, bool)
+            or not isinstance(activation_generation, int)
+            or activation_generation < 1
+        ):
+            raise ValueError("activation_generation must be positive.")
+        payload = dict(metadata or {})
+        payload.update({
+            "operation": operation,
+            "project_id": project_id.strip(),
+            "activation_generation": activation_generation,
+            "profile_id": profile_id.strip(),
+            "source_id": source_id.strip(),
+            "channel_id": channel_id.strip(),
+        })
+        super().__init__(
+            "acquisition.profile_changed",
+            payload,
+            correlation_id=correlation_id,
+            causation_id=causation_id,
+        )
+
+
+@dataclass(frozen=True)
 class CTTransientModelChanged(ApplicationEvent):
     """Semantic fact that an engineer-authored CT transient model changed."""
 
@@ -540,7 +581,7 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "ApplicationEvent", "ElementCreated", "ElementRemoved", "ElementUpdated",
-    "TopologyChanged", "NetworkChanged", "SimpleWireConnectionCreated", "SimpleWireConnectionRemoved", "MeasurementChannelChanged", "InstrumentationWiringChanged", "TemperatureInstrumentInventoryChanged", "DrawingRegisterChanged", "ProtectionChanged", "CTTransientModelChanged", "SLDPresentationChanged", "OperationCompleted",
+    "TopologyChanged", "NetworkChanged", "SimpleWireConnectionCreated", "SimpleWireConnectionRemoved", "MeasurementChannelChanged", "InstrumentationWiringChanged", "TemperatureInstrumentInventoryChanged", "AcquisitionProfileChanged", "DrawingRegisterChanged", "ProtectionChanged", "CTTransientModelChanged", "SLDPresentationChanged", "OperationCompleted",
     "ProtectionTripRequested",
     "ProjectLoaded", "ProjectSaved", "ProjectClosed", "ProjectTransitionFailed", "DraftChanged",
     "StudyCaseCreated", "StudyQueued", "StudyStarted", "StudyCompleted", "StudyFailed", "StudyCancelled", "ValidationChanged",
