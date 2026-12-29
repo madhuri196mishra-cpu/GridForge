@@ -241,19 +241,32 @@ class CommandManager:
 
     def set_history_scope_provider(
         self,
-        provider: Callable[[Command | None], Mapping[str, Any]] | None,
+        provider: Callable[..., Mapping[str, Any]] | None,
     ) -> None:
         """Install the Application-owned immutable command history scope resolver."""
         if provider is not None and not callable(provider):
             raise TypeError("history scope provider must be callable or None.")
         self._history_scope_provider = provider
 
-    def _history_scope(self, command: Command | None = None) -> dict[str, Any]:
-        scope = (
-            dict(self._history_scope_provider(command))
-            if self._history_scope_provider is not None
-            else {}
-        )
+    def _history_scope(
+        self, command: Command | None = None, *, require_document_revision: bool = True
+    ) -> dict[str, Any]:
+        if self._history_scope_provider is None:
+            scope = {}
+        elif require_document_revision:
+            scope = dict(self._history_scope_provider(command))
+        else:
+            # Redo is a new monotonic document transition. Ask the Application
+            # for the current fence without comparing the original command's
+            # historical expected revision.
+            try:
+                scope = dict(
+                    self._history_scope_provider(
+                        command, require_document_revision=False
+                    )
+                )
+            except TypeError:
+                scope = dict(self._history_scope_provider(command))
         kind = str(scope.get("scope_kind", "project"))
         project_id = scope.get("project_id")
         generation = int(scope.get("activation_generation", 0))
@@ -277,6 +290,7 @@ class CommandManager:
             # Project-scoped mixed commands retain their SLD owner so replay
             # can be fenced to the document that supplied the draft.
             "document_id": document_id if isinstance(document_id, str) and document_id.strip() else None,
+            "expected_document_revision": scope.get("expected_document_revision"),
         }
 
     def set_pre_commit_hook(self, hook: PreCommitHook | None) -> None:
@@ -918,7 +932,9 @@ class CommandManager:
 
         try:
             try:
-                current_scope = self._history_scope(record.command)
+                current_scope = self._history_scope(
+                    record.command, require_document_revision=False
+                )
             except RuntimeError as exc:
                 raise ExecutionError(
                     code="HISTORY_SCOPE_STALE",
@@ -946,8 +962,19 @@ class CommandManager:
                         "command_id": record.command_id,
                     },
                 )
+            replay_command = record.command
+            current_expected_revision = current_scope.get("expected_document_revision")
+            if record.document_id is not None and (
+                isinstance(current_expected_revision, int)
+                and not isinstance(current_expected_revision, bool)
+                and current_expected_revision >= 0
+            ):
+                replay_command = replay_command.with_document_scope(
+                    document_id=record.document_id,
+                    expected_document_revision=current_expected_revision,
+                )
             return self._execute_command(
-                record.command,
+                replay_command,
                 clear_redo=False,
             )
 
