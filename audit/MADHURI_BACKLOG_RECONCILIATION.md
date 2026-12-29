@@ -128,3 +128,141 @@ Madhuri `main` compared with the fetched Subhendu baseline: **5 commits ahead / 
 
 - 2026-12-14: Created Subhendu PR #1703 from current #1696 head `4718b3d6f8c7b0909e7444c9347079b0b48e1f84`. The two-file Control project dirty-state contribution is 2 ahead / 0 behind and mergeable; no tests/CI/GUI/runtime checks were run.
 - 2026-12-14: Created Subhendu PR #1704 from current #1696 head `4718b3d6f8c7b0909e7444c9347079b0b48e1f84`. One-file SelectionManager contribution is 1 ahead / 0 behind and mergeable. It provides the discipline-specific selection API required by the Control workspace without changing Core/Application state.
+## 11. Live reconciliation refresh — 2026-12-14 10:27Z
+
+### Repository baselines
+- Authoritative Subhendu main: 46c5917915b0abf9a179cbfcffca4ee8cb922022.
+- Madhuri main: 3c4d7a052e769c0b9dae1638e3744efe64bc0cb4.
+- Madhuri main compared with the upstream main commit: 65 ahead / 6 behind (diverged).
+- Madhuri feature/control-workbench-completion: dc8a7654772897c3f078eb98127ee8d4b7a59186; 76 ahead / 1 behind Madhuri main.
+- Madhuri branch inventory fetched across two pages: 186 branches. This is an inventory checkpoint; not every branch has received a complete source-diff disposition.
+
+### Current authoritative workbench contributions
+| PR | Current disposition | Evidence / next action |
+|---|---|---|
+| Subhendu #1696 | Open Draft, non-mergeable; head 3e098822b5106f7454134283af6f70ef7b70868e, base main | 753 ahead / 36 behind from merge base 76539da18a5ad4098e88ebd2893e50825fe2e279. The 36 upstream commits are Studies-workbench UI changes in six files. |
+| Subhendu #1712 | Ready for review, mergeable, not merged | Six-file upstream Studies UI reconciliation; preserves SLD diagnostic wiring. Merge attempt was rejected by connector permissions; await authorized upstream merge. |
+| Subhendu #1709 | Open Draft, mergeable, not merged; head 06e079fe43c67184a68d5e49f81d5886fc2fb394 | Control snapshot equality now uses serialized value; saver snapshots use explicit keyword arguments. Fetched back. |
+| Subhendu #1710 | Open Draft, mergeable, not merged | Control signal-mapping owner snapshot restoration during activation rollback. |
+| Subhendu #1714 | Open Draft, mergeable, not merged | Current-head successor to #1706; Control Ladder move boundary. |
+| Subhendu #1715 | Open Draft, mergeable, not merged | Current-head successor to #1707; Application-owned Control aggregate guard. |
+| Subhendu #1716 | Open Draft, mergeable, not merged | Selective #1700 extraction: domain-scoped Control selection, project reset and connection Inspector identity; no duplicate toolbar. |
+| Subhendu #1717 | Open Draft, mergeability pending refresh, not merged | Modification_Register traceability update for this reconciliation cycle. |
+
+### Control and solver staging
+- Subhendu #1700 head 76c963a9a6179b9e6302e7fe9960b800f2ceddc7: 190 ahead / 198 behind #1696 head 3e098822b5106f7454134283af6f70ef7b70868e; open Draft and non-mergeable. Do not merge wholesale. Eligible selection/project-reset source was extracted into #1716; duplicate ControlToolbar, protection UI and other overlapping changes remain excluded pending hunk review.
+- Subhendu #1701 head d61a9c20a6dfdca78ea91aaaf103c71b80e084da: 5 ahead / 7 behind #1696 from merge base 4718b3d6f8c7b0909e7444c9347079b0b48e1f84; open Draft. Provider/session APIs are foundation only. Application project-scope binding, session lifecycle ownership/invalidation, solver teardown, MeasurementChannel verifier/authorizer wiring and result publication remain unimplemented. No operational simulation workflow is claimed.
+- Older #1706/#1707 remain open Draft and are superseded by current-head successors #1714/#1715; do not merge both lineages independently.
+
+### Remaining fork backlog
+- Open Madhuri PR inventory fetched: #276, #267, #266, #265, #264, #263, #262, #257, #232, #231 and #19.
+- #276's earlier register branch is 15 ahead / 1 behind current Madhuri main and non-mergeable; this refresh is prepared from the current Madhuri main head in successor PR #277.
+- #232 remains held for Subhendu #839 phase-isolation ownership.
+- #257's unique TransformerWinding / physical-source MeasurementChannel deltas still require focused comparison against #1622/#1635.
+- #231 remains a broad root-main sync branch; no wholesale merge.
+- #19 DWG remains deferred.
+- PRs #262–#267 remain open Draft; their source dispositions require individual file/commit comparison before closure. Do not close them solely to reduce counts.
+
+### Verification boundary
+- Repository/branch/PR inventories and source fetches only; no tests, CI, workflows, imports, application startup, Qt runtime or GUI checks were run.
+- Draft/Ready and mergeable statuses are not integration. No PR is recorded as merged unless authoritative GitHub confirms it.
+
+## 12. Live open-PR preservation inventory — 2026-12-15 12:50 IST
+
+### Inventory snapshot
+- Madhuri fork search returned 12 open PRs: #19, #231, #232, #257, #262–#267, #276 and #277.
+- Subhendu authoritative repository search returned 31 open PRs (31 returned from the current search). This includes #1696 and current workbench/Studies/Protection contributions #1736–#1743.
+- Open/Draft status and GitHub mergeability do not establish review, acceptance or merge completion.
+
+### Madhuri open-PR dispositions from source-level inspection
+| Fork PR | Observed scope/status | Preservation and contribution disposition |
+|---|---|---|
+| #263 | 1-file Application SLD history fallback; open Draft, mergeable | Same Application-owned SLDService document-scope correction is represented in Subhendu #1742. Keep fork branch/PR until upstream #1742 is accepted; do not create a duplicate PR. |
+| #277 | 1-file backlog register refresh; open Draft, mergeable | Audit-only refresh branch. Keep as the live preservation ledger; this section records the current inventory. |
+| #276 | 1-file earlier backlog register; open Draft, non-mergeable | Superseded by refreshed #277 register branch. Preserve branch/history; do not submit stale register as product code. |
+| #267 | Test-only Study comparison fixture/API contract updates; open Draft | No production-code delta in patch. Preserve branch; no tests/CI or test changes in this pass. |
+| #266 | Test-only transient stability fixture/topology correction; open Draft | No production-code delta in patch. Preserve branch; no test execution or port in this pass. |
+| #265 | Test-only transient network/event fixture updates; open Draft | No production-code delta in patch. Preserve branch; no test execution or port in this pass. |
+| #264 | 1-file Application transient read-model optional telemetry handling; open Draft | Equivalent optional-channel guards already exist in Subhendu main and #1696 branch, core/application/read_service.py. Main file SHA: 2b291747f9731c5ba79a0f9c314edfd54fea2234. No duplicate contribution required. |
+| #262 | Symbol standard-reference optional persistence normalization plus a test; open Draft | Production normalization already exists in Subhendu main, ui/equipment/symbol/symbol_base.py. Main file SHA: bdf05681dd66d6be28726b385c2636ced4fe1d92. Test-only addition remains on fork branch. |
+| #231 | 56 changed paths / 561 commits; open Draft, non-mergeable | Broad root-main synchronization branch. Do not merge wholesale; isolate unique source deltas only after current-head comparison. |
+| #232 | 88 changed paths / 516 commits; open Draft, non-mergeable | Protection CT phase-isolation branch. Hold overlapping protection behavior for authoritative Subhendu issue #839 owner; do not duplicate or merge monolithically. |
+| #257 | 100 changed paths / 537 commits; open Draft, non-mergeable | DraftNetwork revision/snapshot contracts already exist upstream. Remaining physical-source, TransformerWinding and MeasurementChannel diagnostic deltas require hunk-level comparison with #1622/#1628/#1635. |
+| #19 | 41 changed paths / 462 commits; open Draft | DWG export foundation is independent and broad. Preserve it; do not merge wholesale or claim DWG import/AutoCAD interoperability. |
+
+### Authoritative upstream contribution surfaces observed
+- #1696: Engineering Workbench Foundation, open Draft.
+- #1736–#1739: contingency/study authoring and Studies Workbench contributions, open Draft.
+- #1740: Protection dependency integrity reconciliation, open Draft.
+- #1741: Application-owned Protection Study authoring, open Draft.
+- #1742: headless SLD history scope correction recovered from Madhuri #263, open Draft.
+- #1743: selected live/archived Study result export, open Draft.
+- Earlier focused upstream work remains open in the #1621–#1635 dynamics/instrumentation family and Control/solver contributions. Reconcile by dependency and changed-file overlap, not as one batch.
+
+### Immediate next contribution queue
+1. Keep #1741 and #1742 as authoritative contribution paths for Protection authoring and SLD history; retain fork sources until upstream review/acceptance.
+2. Continue the focused #257 physical-source/TransformerWinding hunk audit against #1622/#1628/#1635. Do not move its 100-file branch as a unit.
+3. Preserve #265–#267 test-only work without executing tests under the current no-tests instruction; revisit when test changes/execution are authorized.
+4. Preserve #19 DWG work separately; perform dependency and source audit before creating any focused upstream PR.
+5. Do not close or delete any remaining fork branch solely to reduce open-PR counts. Mark a contribution complete only after the authoritative PR is fetched back and code is present in the intended upstream branch.
+
+### Verification boundary
+- Fetched fork PR metadata and patches for #262–#267; fetched metadata for #263, #276, #277, #231, #232, #257 and #19.
+- Fetched Subhendu main and #1696 branch source for optional transient telemetry and symbol standard-reference normalization.
+- Confirmed #264 equivalent behavior exists in Subhendu main and #1696 branch; confirmed #262 production normalization exists in Subhendu main; confirmed #263 behavior is represented by Subhendu #1742.
+- No source-code changes, tests, CI, workflows, imports, runtime or GUI checks were performed in this inventory update.
+## 13. Focused Madhuri #257 instrumentation/winding reconciliation — 2026-12-15
+
+### Current PR state
+- Madhuri #257 remains open Draft; current head: 21dbb192cceddfc0aefcb672a1f2b37eec833783. No merge or close action taken.
+- Its patch contains 100 changed paths. It is a broad stacked branch and is not a safe contribution unit.
+
+### Source comparison findings
+- `core/application/instrumentation.py` in #257 overlaps the canonical ProjectInstrumentationCollection introduced in Subhendu #1622 and carried into #1628. The fork patch's generic `Transformer.winding(winding_id)` validation is not accepted as a contribution independently of the Core winding contract.
+- `core/measurement/measurement_source.py` and physical-source identity/provisioning work overlap Subhendu #1622/#1628. They are already represented by the authoritative focused upstream contribution lineage; do not duplicate from #257.
+- MeasurementChannel/application/persistence changes in #257 overlap the #1622/#1628 instrumentation lifecycle and persistence patches. The PR #257 aggregate branch combines these with unrelated DraftNetwork, solver, UI and plugin work, so it must not be merged as a unit.
+- `core/model/transformer.py` in #257 proposes a new explicit `TransformerWinding` collection, including additional winding identities beyond HV/LV and a `winding()` resolver. Current Subhendu main already contains a `TransformerWinding` record (`core/model/transformer.py`, blob SHA `16a4b6b00d337a2e5c4b98b49fd87dd9744960c8`), but does not yet expose the proposed collection constructor/`configured_windings` contract.
+- The focused authoritative Subhendu #1635 patch explicitly validates the current two-winding Core model and fails closed for identities other than canonical HV/LV. It also requires explicit phase-role inventory when phase-specific monitoring is requested. The broad #257 tertiary/higher-order winding expansion therefore conflicts with the current #1635 contract and cannot be ported without an explicit Core engineering decision and coordinated serializer/migration/API review.
+- Subhendu #1622 and #1628 both contain the project instrumentation collection, source identity, service, and persistence lineage. #1628 remains an inventory/review surface, while focused #1622/#1635 review remains authoritative for instrumentation target behavior.
+
+### Disposition
+- **No direct source contribution from #257 in this batch.** The physical-source and project-instrumentation portions are already represented by upstream #1622/#1628; target validation is being constrained by #1635.
+- Keep #257 open and preserve its branch. Do not cherry-pick the multi-winding expansion, serializer changes, or broad aggregate changes while the upstream Core contract remains HV/LV-only.
+- If multi-winding support is approved later, split it into a dedicated Core Transformer contract contribution with compatible update/rollback, DTO, serializer, migration, project-package validation, and instrumentation target resolution; only then consider wiring it into Application and UI.
+- Other unrelated #257 DraftNetwork, dynamics/plugin and UI deltas remain outside this focused instrumentation reconciliation and require separate source comparisons against their authoritative PRs.
+
+### Verification boundary
+- Compared all 100 fork #257 changed-file patch entries against upstream PR #1622 (17 files), #1628 (78 files), and #1635 (5 files); inspected the focused Application instrumentation, physical source, transformer model and target-validation hunks.
+- Fetched current Subhendu main Transformer source and confirmed the existing `TransformerWinding` record but no explicit `windings` constructor argument or `configured_windings` API.
+- No source files were modified; no tests, CI, workflows, imports, runtime or GUI checks were run.
+
+## 14. Focused Madhuri #19 DWG export foundation audit — 2026-12-15
+
+### Current PR state
+- Madhuri #19 remains open Draft and GitHub currently reports mergeable; current head: `a75d55877b949bf8f8cd4fad79ac917acc88e759`. It reports 41 changed files, 462 commits, 8,368 additions and no deletions. Do not treat the mergeable flag as engineering approval.
+- The PR description's reconciliation narrative records a 42-path tree delta and an older reconciled-head SHA; current fetched PR metadata and patch report 41 changed files and the head above. Re-fetch before any future action.
+
+### Source inventory and architecture findings
+- The patch adds an optional `plugins/dwg_export` package with immutable DrawingPlan/entity contracts, deterministic serialization, strict validation, symbol registry/catalogue review metadata, Application snapshot adapters, separate SLD and Control entity builders/projections, explicit reviewed coordinate transforms, export workflow/service, and an ODA File Converter backend.
+- It adds `core/application/sld_export_snapshot.py` and `ui/canvas/sld_export_snapshot_adapter.py` as detached SLD export-boundary contracts/adapters. The current authoritative Subhendu default branch does not expose `core/application/sld_export_snapshot.py` or `plugins/dwg_export/plugin.py` at those paths (404 on direct fetch); these are not already present on that branch. The existing `pyproject.toml` already includes `plugins*` in package discovery, so the plugin package itself does not require a new package-discovery rule.
+- The implementation keeps CAD backend dependencies outside Core and UI, and separates SLD and Control drawings rather than inferring a shared physical geometry. These are useful architectural boundaries, but the new Application/UI snapshot seam must be reconciled with the current #1696 project/document lifecycle and canonical read-model ownership before integration.
+- Upstream #1624 is a distinct instrumentation wiring-schedule export workflow (16 changed files, open Draft); it does not provide DWG SLD/Control drawing export and is not a duplicate of #19.
+
+### Explicit gaps / release blockers retained from PR description
+- No production Drawing Manager or end-to-end GUI export action is wired.
+- Protection drawings are not implemented.
+- No complete standards-reviewed ANSI/IEEE and IEC 60617 industrial symbol catalogue is shipped; registry review metadata is not itself evidence that a catalogue has been independently approved.
+- Site-specific coordinate mappings and ODA executable configuration must be supplied by the host/deployment.
+- Same-tool conversion/round-trip checks do not establish independent AutoCAD/DWG interoperability certification.
+- DWG import back into GridForge is outside this foundation.
+
+### Disposition
+- **Preserve #19 as a separate draft foundation; do not merge the 41-file/462-commit branch wholesale and do not mark it contribution-ready.** No focused upstream DWG PR is created in this audit batch.
+- The detached snapshot contracts and backend-neutral plugin are potentially useful independent work, but first reconcile their Application lifecycle, SLD document authority, Control project/read-model integration and optional-dependency policy against the current #1696 head. Keep Drawing Manager/UI workflow, Protection drawings, standards catalogue completion and import as separately scoped follow-up contributions.
+- Do not fold DWG export into #1624 instrumentation schedule export. Keep the outputs and domain contracts separate.
+
+### Verification boundary
+- Fetched current Madhuri #19 metadata and all 41 patch entries; inventoried every changed path and inspected the plugin README, plugin package entrypoint, Application adapter, ODA backend, Control projection/builder, SLD/Control coordinate transforms, SLD projection adapter and UI SLD snapshot adapter excerpts.
+- Searched current Subhendu open PRs and fetched #1624/#1696 metadata. #1624 is a separate wiring-schedule export; #1696 remains open Draft at head `730e34885f4c673639f36eba28be175f6d78c13f` with 108 changed files.
+- Confirmed `pyproject.toml` already discovers `plugins*`; confirmed the new DWG plugin and SLD export snapshot paths are absent from current authoritative default-branch contents.
+- No source code changed. No tests, CI, imports, runtime, ODA conversion, CAD interoperability or GUI checks were run.
