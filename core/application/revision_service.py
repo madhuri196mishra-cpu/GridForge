@@ -259,7 +259,12 @@ class RevisionService:
         document_id = getattr(document, "document_id", None)
         if command.document_id != document_id:
             raise ValueError("History command document scope does not match the active document.")
-        current = self.register_document(document)
+        # The command inverse may restore a prior whole-document metadata
+        # snapshot. Keep the Application-owned in-memory high-water counters
+        # authoritative and overwrite any such historical metadata value.
+        current = self._document_revisions.get(document_id)
+        if current is None:
+            current = self.register_document(document)
         engineering_delta, presentation_delta = self._document_revision_deltas(command)
         updated = DocumentRevision(
             document_revision=current.document_revision + 1,
