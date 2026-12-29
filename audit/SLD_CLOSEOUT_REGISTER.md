@@ -494,3 +494,10 @@ Added an assertion that each injected partial SLD creation failure restores the 
 - `core_terminal` endpoints must match the SLD node's qualified Core binding and resolve to exactly one actual owned Core Terminal with the requested semantic role.
 - Typed connection endpoint references are checked against connection node IDs and the typed Core connection binding endpoints for bound intents. Incomplete bound connections and active bindings on unbound intents are rejected.
 - Remaining: verify the Core connectivity record and source revision, validate authoring/non-Core endpoint domains, complete v5 structural/envelope validation, v4 migration and active persistence wiring. No tests/runtime checks; engineering acceptance remains pending.
+
+
+### SLD — A3.20 explicit legacy equipment recommission (2026-12-29)
+
+Added an immutable Application command and transactional SLDService operation to recommission a legacy-unqualified equipment node. The operation requires the reviewed legacy binding snapshot, unchanged logical equipment ID, exact expected Core incarnation UUID, engineer confirmation and reason note. It resolves the live object through ApplicationContext Network identity, checks canonical UUID and matching equipment type, allocates a monotonic binding generation, and stores audit evidence. A guarded transaction inverse restores the exact previous binding/properties only if the original node and recommission result are unchanged; undo does not decrement the generation allocator. SLDController exposes the operation with an explicit confirmation contract. The confirmation/Inspector UI integration and regression fixtures remain pending. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
+
+The binding-generation high-water mark is persisted in SLD document metadata and restored when the service binds a document, so undo/save/reload/redo cannot reuse an issued generation.
