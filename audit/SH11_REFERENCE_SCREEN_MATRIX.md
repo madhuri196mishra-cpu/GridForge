@@ -774,3 +774,16 @@ The newly supplied ETAP Load Flow Analysis screenshot is a direct main-window ar
 - Study Mode disables these authoring-only controls while preserving the drawing canvas, equipment selection/navigation, Project Explorer and Inspector for read-only inspection.
 - This is an interaction-policy requirement complementary to the reference layout; it does not claim pixel-level visual parity.
 - Source fetch-back only. Confirm disabled-state legibility, available inspection/navigation actions and all responsive layouts in an authorized GUI session. SH-11 remains PARTIAL.
+
+## 2026-12-29 — Phase 1F live zoom feedback
+
+- Control Ladder: existing status bar now exposes canonical canvas zoom percentage, initialized from `NavigationController` and refreshed by its listener.
+- Protection: existing Protection Status panel now exposes the same live percentage from the Protection canvas's `NavigationController`.
+- SLD remains covered by the separate #2109 status-strip contribution. FBD spatial-viewport applicability remains unconfirmed and is not given a fabricated zoom readout. Study result charts/tables are not spatial canvases.
+- Visual reference comparison and GUI acceptance remain pending; source-only fetch-back performed, with no tests/runtime/GUI checks.
+
+### SH-11 Phase 1F correction — FBD spatial canvas (2026-12-29)
+
+- FBD is confirmed as spatial: `FBDWorkspaceView` owns `FBDCanvas` through `EngineeringCanvasView` and the canonical `NavigationController`.
+- The FBD authoring status row now includes a live zoom percentage, initialized from the controller and refreshed through its listener. Listener cleanup occurs before view disposal.
+- Previous statement that FBD spatial applicability was unconfirmed is superseded. Visual comparison and GUI acceptance remain pending; no tests/runtime/GUI checks were run.
