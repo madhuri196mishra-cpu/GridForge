@@ -3204,3 +3204,7 @@ Reviewed CT secondary-channel and transient-model editors, Transformer staged co
 - **Correction:** Centralized instrument-backed source classification; Application returns NOT COMMISSIONED for temperature channels without a unique instrument association and explicit approval record. Control Inspector filters non-qualified sources; Application mapping validation and runtime resolver independently reject them, including direct Core instrument bypass.
 - **Ownership:** Application aggregates qualification; TemperatureInstrumentService owns instrument/calibration declarations; MeasurementChannelService owns channels/samples; Control owns mappings/runtime.
 - **Verification:** Source fetch-back only. No tests/imports/compilation/CI/startup/runtime/GUI/numerical checks. Positive commissioning record, engineer approval action, legacy mapping migration and acceptance remain open.
+
+## 2026-12-29 — SH-11 A3.22: sensor acquisition and consumer dependency invalidation
+
+**Status: SOURCE IMPLEMENTED — ENGINEER ACCEPTANCE OPEN.** Preserved canonical A3.21 read-only sensor-to-MeasurementChannel and Control/Protection reconciliation. Added project/activation-scoped AcquisitionProfileChanged publication for profile upsert/removal and atomic temperature-channel/profile command history. Instrumentation workspace now refreshes on physical wiring, Protection, Control component/connection/dependency/program and existing sensor/channel/adapter/project events. Refresh invalidates presentation only; no engineering records are changed.
