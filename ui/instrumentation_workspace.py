@@ -12,6 +12,11 @@ from core.application.events import (
     ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
     NetworkCommitted, ProjectClosed, ProjectLoaded, ProjectTransitionFailed,
     TopologyChanged, MeasurementChannelChanged, AcquisitionAdapterChanged,
+    AcquisitionProfileChanged, TemperatureInstrumentInventoryChanged,
+    InstrumentationWiringChanged, ProtectionChanged,
+    ControlComponentCreated, ControlComponentUpdated, ControlComponentRemoved,
+    ControlConnectionCreated, ControlConnectionRemoved,
+    ControlDependencyCreated, ControlDependencyRemoved, ControlProgramChanged,
 )
 
 
@@ -20,10 +25,17 @@ class InstrumentationWorkspace(QWidget):
 
     refresh_requested = Signal()
 
+    # Read-through consumer reconciliation is refreshed whenever any owner changes.
+    # These events invalidate presentation only; they never rewrite channel or consumer bindings.
     _EVENT_TYPES = (
         ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
         NetworkCommitted, TopologyChanged, ProjectLoaded, ProjectClosed,
         ProjectTransitionFailed, MeasurementChannelChanged, AcquisitionAdapterChanged,
+        AcquisitionProfileChanged, TemperatureInstrumentInventoryChanged,
+        InstrumentationWiringChanged, ProtectionChanged, ControlComponentCreated,
+        ControlComponentUpdated, ControlComponentRemoved, ControlConnectionCreated,
+        ControlConnectionRemoved, ControlDependencyCreated, ControlDependencyRemoved,
+        ControlProgramChanged,
     )
 
     def __init__(self, *, application, parent: QWidget | None = None) -> None:
