@@ -88,7 +88,8 @@ from .events import (
     ElementCreated, ElementRemoved, ElementUpdated, NetworkCommitted,
     NetworkChanged, ProjectClosed, ProjectLoaded, ProjectSaved, ProjectTransitionFailed,
     SLDPresentationChanged, TopologyChanged, ProtectionChanged, DrawingRegisterChanged,
-    MeasurementChannelChanged, AcquisitionAdapterChanged, CTTransientModelChanged, InstrumentationWiringChanged, TemperatureInstrumentInventoryChanged,
+    MeasurementChannelChanged, AcquisitionAdapterChanged, AcquisitionProfileChanged,
+    CTTransientModelChanged, InstrumentationWiringChanged, TemperatureInstrumentInventoryChanged,
     ValidationChanged, DraftChanged, StudyCaseCreated, StudyCaseUpdated,
     SimpleWireConnectionCreated, SimpleWireConnectionRemoved,
     JunctionCreated, JunctionRemoved,
@@ -11340,6 +11341,26 @@ class Application:
                 causation_id=command.causation_id,
                 metadata=metadata,
             ))
+            if command.command_type == "measurement.create_temperature_channel":
+                profile = command.payload.get("acquisition_profile")
+                if not isinstance(profile, Mapping):
+                    raise RuntimeError("Temperature acquisition profile semantic event lacks its declarative profile.")
+                profile_id = profile.get("profile_id")
+                profile_source_id = profile.get("source_id")
+                profile_channel_id = profile.get("channel_id")
+                if profile_channel_id != channel_id:
+                    raise RuntimeError("Temperature acquisition profile event channel identity does not match the created MeasurementChannel.")
+                self._event_bus.publish(AcquisitionProfileChanged(
+                    operation=operation,
+                    profile_id=profile_id,
+                    source_id=profile_source_id,
+                    channel_id=profile_channel_id,
+                    project_id=project_id,
+                    activation_generation=activation_generation,
+                    correlation_id=command.correlation_id,
+                    causation_id=command.causation_id,
+                    metadata=metadata,
+                ))
             return
         if command.command_type in {
             "measurement.configure_ct_transient_model",
