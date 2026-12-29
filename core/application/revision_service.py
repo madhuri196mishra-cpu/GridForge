@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Any
 
 from .command import Command
 from .revision import DocumentRevision, ProjectRevision
