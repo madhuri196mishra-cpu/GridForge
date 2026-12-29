@@ -3650,3 +3650,25 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [ ] Audit paired connection removal/undo compensation and remaining SLD mutation paths.
 - [ ] Keep controller/canvas migration and schema cutover blocked pending full service completion.
 - [ ] No tests/runtime/GUI/engineering acceptance claimed.
+
+
+## 2026-12-29 — SH-11 VIS-DRAW-01 annotation/equipment/wire collision
+
+- [x] Use committed/draft realized-node bounds; exclude only each annotation's owning equipment.
+- [x] Include visible committed connections, draft connections and phase-domain overlay segments as collision obstacles.
+- [x] Exclude hidden wire layers; never exempt wires by annotation ownership.
+- [x] Preserve priority, density, zoom, scale-down/hide policy and persisted authoring coordinates.
+- [ ] Verify dense multi-wire diagrams, multiple labels, hidden layers, zoom and high-DPI in authorized GUI acceptance.
+- [ ] Assess viewport-edge clipping/overflow separately.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+
+## 2026-12-29 — SH-11 VIS-DRAW-01 viewport-edge annotation containment
+
+- [x] Derive the visible scene rectangle from the active GraphicsView viewport without changing navigation state.
+- [x] Refresh annotation reflow on pan/scroll, zoom and viewport resize through NavigationController viewport notifications.
+- [x] Keep authored annotation coordinates as the base position; apply transient graphics translation only to non-selectable labels. Never translate selectable terminal-block labels, preserving their drag-to-commit coordinates.
+- [x] Recheck equipment, visible committed/draft/phase-domain wire and higher-priority annotation collisions after edge adjustment.
+- [x] Retain existing scale-down policy; hide only when no candidate can fit and remain collision-free, allowing later viewport notifications to restore visibility.
+- [ ] Verify edge/corner labels, tiny viewports, repeated pan/zoom/resize, terminal-block visibility and drag/commit semantics, and high-DPI in authorized GUI acceptance.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
