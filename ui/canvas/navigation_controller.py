@@ -185,6 +185,11 @@ class NavigationController:
 
         self._disposed = False
         self._zoom_changed_listeners: list[Callable[[float], None]] = []
+        self._viewport_changed_listeners: list[Callable[[], None]] = []
+        self._horizontal_scroll_bar = self.view.horizontalScrollBar()
+        self._vertical_scroll_bar = self.view.verticalScrollBar()
+        self._horizontal_scroll_bar.valueChanged.connect(self._notify_viewport_changed)
+        self._vertical_scroll_bar.valueChanged.connect(self._notify_viewport_changed)
 
     # ========================================================
     # VIEW ACCESS
@@ -670,10 +675,34 @@ class NavigationController:
             pass
 
     def _notify_zoom_changed(self) -> None:
-        """Publish the authoritative zoom level to registered presentation observers."""
+        """Publish authoritative zoom and the resulting visible-scene viewport."""
         level = self._zoom_level
         for listener in tuple(self._zoom_changed_listeners):
             listener(level)
+
+    def add_viewport_changed_listener(self, listener: Callable[[], None]) -> None:
+        """Subscribe to pan, zoom and viewport-geometry changes."""
+        if not callable(listener):
+            raise TypeError("listener must be callable.")
+        self._ensure_active()
+        if listener not in self._viewport_changed_listeners:
+            self._viewport_changed_listeners.append(listener)
+
+    def remove_viewport_changed_listener(self, listener: Callable[[], None]) -> None:
+        """Remove a previously registered viewport observer if present."""
+        try:
+            self._viewport_changed_listeners.remove(listener)
+        except ValueError:
+            pass
+
+    def notify_viewport_changed(self) -> None:
+        """Publish a viewport resize initiated by the owning GraphicsView."""
+        self._ensure_active()
+        self._notify_viewport_changed()
+
+    def _notify_viewport_changed(self) -> None:
+        for listener in tuple(self._viewport_changed_listeners):
+            listener()
 
     # --------------------------------------------------------
 
@@ -1489,8 +1518,13 @@ class NavigationController:
             return
 
         self.end_pan()
+        for scroll_bar in (self._horizontal_scroll_bar, self._vertical_scroll_bar):
+            try:
+                scroll_bar.valueChanged.disconnect(self._notify_viewport_changed)
+            except (RuntimeError, TypeError):
+                pass
         self._zoom_changed_listeners.clear()
-
+        self._viewport_changed_listeners.clear()
         self._disposed = True
 
     # ========================================================
