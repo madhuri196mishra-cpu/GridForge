@@ -7950,8 +7950,11 @@ class Application:
     def mark_project_persisted(self) -> ProjectRevision: return self._revision_service.mark_persisted()
     def record_presentation_change(self) -> ProjectRevision:
         self._require_edit_mode("Changing base engineering presentation")
-        if self.presentation is not None:
-            self._revision_service.record_document_presentation_change(self.presentation)
+        document = self.presentation
+        if document is None and self._sld_service is not None and self._sld_service.is_bound:
+            document = self._sld_service.document
+        if document is not None:
+            self._revision_service.record_document_presentation_change(document)
         return self._revision_service.record_presentation_change()
 
     def validate_project(self) -> ValidationResult:
