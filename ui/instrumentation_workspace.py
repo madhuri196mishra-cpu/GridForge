@@ -11,7 +11,11 @@ from ui.core.qt import QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWid
 from core.application.events import (
     ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
     NetworkCommitted, ProjectClosed, ProjectLoaded, ProjectTransitionFailed,
-    TopologyChanged,
+    TopologyChanged, MeasurementChannelChanged, InstrumentationWiringChanged,
+    TemperatureInstrumentInventoryChanged, ProtectionChanged,
+    ControlComponentCreated, ControlComponentUpdated, ControlComponentRemoved,
+    ControlConnectionCreated, ControlConnectionRemoved,
+    ControlDependencyCreated, ControlDependencyRemoved, ControlProgramChanged,
 )
 
 
@@ -20,10 +24,16 @@ class InstrumentationWorkspace(QWidget):
 
     refresh_requested = Signal()
 
+    # Reconciliation is read-through (never cached). These semantic events
+    # invalidate the visible snapshot and queue a fresh Application projection.
     _EVENT_TYPES = (
         ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
         NetworkCommitted, TopologyChanged, ProjectLoaded, ProjectClosed,
-        ProjectTransitionFailed,
+        ProjectTransitionFailed, MeasurementChannelChanged,
+        InstrumentationWiringChanged, TemperatureInstrumentInventoryChanged,
+        ProtectionChanged, ControlComponentCreated, ControlComponentUpdated,
+        ControlComponentRemoved, ControlConnectionCreated, ControlConnectionRemoved,
+        ControlDependencyCreated, ControlDependencyRemoved, ControlProgramChanged,
     )
 
     def __init__(self, *, application, parent: QWidget | None = None) -> None:
