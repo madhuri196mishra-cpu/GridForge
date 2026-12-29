@@ -175,7 +175,7 @@ from .read_service import (
     StudyResultComparisonReadModel,
     StudyResultNumericDeltaReadModel,
 )
-from .revision import ProjectRevision
+from .revision import DocumentRevision, ProjectRevision
 from .study import StudyCaseDefinition, StudyExecutionManifest, StudyRequest, StudyResult
 from .study_solver_runtime import StudySolverComposition, StudySolverScope
 from .transient_playback import (
@@ -211,6 +211,8 @@ from .services.voltage_instrument_measurement_association_service import (
 
 __all__ = [
     "Application",
+    "DocumentRevision",
+    "ProjectRevision",
     "ProjectMergeChange", "ProjectMergeChangeKind", "ProjectMergeComparison",
     "ProjectMergeConflict", "ProjectMergeConflictKind", "ProjectMergePreview",
     "ProjectMergeResolutionChoice", "ProjectMergeResolutionDecision", "ProjectMergeResolvedCandidate",
