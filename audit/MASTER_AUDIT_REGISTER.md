@@ -3175,3 +3175,11 @@ Reviewed CT secondary-channel and transient-model editors, Transformer staged co
 - Physical source validation gates acquisition readiness. Core terminal-based channels remain separately identified as `CORE_TERMINAL_SOURCE`.
 - This is not a cable-continuity claim. Temperature sensor leads, transmitter/receiver terminals and cable route continuity remain under TemperatureInstrumentService + InstrumentationWiringService and require a dedicated read projection.
 - Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/accessibility/numerical checks.
+
+## 2026-12-29 — SH-11 A3.21: sensor-to-MeasurementChannel and Control/Protection consumer reconciliation
+
+**Status: SOURCE IMPLEMENTED — ENGINEER ACCEPTANCE OPEN.** Preserved canonical PR #2022 acquisition status and existing signal endpoint resolver. Joined each sensor acquisition item to Control/Protection endpoint resolutions by exact MeasurementChannel ID. Added direct Core source-terminal owner/type/role validation and blocked acquisition readiness on mismatch. Instrumentation workspace now shows source-terminal and consumer status plus diagnostics. No duplicate mapping authority or automatic repair.
+
+## 2026-12-29 — SH-11 A3.22: acquisition and sensor dependency invalidation
+
+**Status: SOURCE IMPLEMENTED — ENGINEER ACCEPTANCE OPEN.** Added project/activation-scoped AcquisitionProfileChanged and TemperatureInstrumentInventoryChanged events. Instrumentation workspace refreshes on sensor, channel, profile, adapter, physical wiring, Control, Protection and project lifecycle changes. Events refresh presentation only; Application/Core engineering records remain unchanged.
