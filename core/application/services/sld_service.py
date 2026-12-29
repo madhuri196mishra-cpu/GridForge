@@ -52,6 +52,7 @@ class SLDService:
         "sld.set_node_transforms",
         "sld.set_node_presentation",
         "sld.add_node",
+        "sld.recommission_equipment_binding",
         "sld.remove_node",
         "sld.delete_selection",
         "sld.add_connection",
@@ -876,6 +877,9 @@ class SLDService:
             "sld.add_node": lambda cmd, tx: self._add_node(
                 cmd, tx, authoritative_value=authoritative_value
             ),
+            "sld.recommission_equipment_binding": lambda cmd, tx: self._recommission_equipment_binding(
+                cmd, tx, context=context
+            ),
             "sld.remove_node": self._remove_node,
             "sld.delete_selection": self._remove_selection,
             "sld.add_connection": self._add_connection,
@@ -1398,6 +1402,174 @@ class SLDService:
         return ApplicationResult.success_result(
             message="SLD node added.",
             metadata={"presentation_operation": "add_node", "node_id": p["node_id"]},
+        )
+
+    def _recommission_equipment_binding(
+        self,
+        command: Command,
+        transaction: Transaction,
+        *,
+        context: Any = None,
+    ) -> ApplicationResult:
+        """Explicitly qualify one legacy SLD node against a confirmed live Core incarnation.
+
+        This is a presentation-binding operation only. It never mutates Core
+        equipment and never derives identity from a logical ID alone.
+        """
+        payload = command.payload
+        node_id = payload.get("node_id")
+        equipment_id = payload.get("equipment_id")
+        expected_binding_data = payload.get("expected_binding")
+        expected_incarnation_id = payload.get("expected_incarnation_id")
+        confirmation_note = payload.get("confirmation_note")
+        if payload.get("engineer_confirmed") is not True:
+            raise ValueError("Engineer confirmation is required for SLD equipment recommission.")
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise ValueError("node_id must be a non-empty string.")
+        if not isinstance(equipment_id, str) or not equipment_id.strip():
+            raise ValueError("equipment_id must be a non-empty string.")
+        if not isinstance(confirmation_note, str) or not confirmation_note.strip():
+            raise ValueError("An engineer confirmation note is required.")
+        if len(confirmation_note.strip()) > 1000:
+            raise ValueError("Engineer confirmation note must not exceed 1000 characters.")
+        if not isinstance(expected_binding_data, Mapping):
+            raise TypeError("expected_binding must contain the displayed legacy binding snapshot.")
+
+        node = self.document.model.get_node_optional(node_id)
+        if node is None:
+            raise ValueError(f"Cannot recommission missing SLD node {node_id!r}.")
+        if node.equipment_id != equipment_id:
+            raise ValueError(
+                "Recommission target must retain the SLD node's existing logical equipment ID; "
+                "changing equipment assignment is a separate operation."
+            )
+
+        current_binding = node.core_binding
+        if isinstance(current_binding, Mapping):
+            current_binding = SLDCoreEquipmentBinding.from_dict(current_binding)
+        if current_binding is None:
+            current_binding = SLDCoreEquipmentBinding(
+                equipment_id=equipment_id,
+                incarnation_id=None,
+                binding_revision=None,
+                qualification="legacy_unqualified",
+            )
+        if not isinstance(current_binding, SLDCoreEquipmentBinding):
+            raise TypeError("SLD node Core binding has an unsupported representation.")
+        if current_binding.qualification != "legacy_unqualified":
+            raise ValueError("Only legacy-unqualified SLD equipment nodes can be recommissioned.")
+        expected_binding = SLDCoreEquipmentBinding.from_dict(expected_binding_data)
+        if expected_binding.qualification != "legacy_unqualified":
+            raise ValueError("The confirmation snapshot must be legacy-unqualified.")
+        if expected_binding.to_dict() != current_binding.to_dict():
+            raise ValueError("The SLD equipment binding changed after the engineer reviewed it.")
+        if expected_binding.equipment_id != equipment_id:
+            raise ValueError("The reviewed legacy binding does not match the selected equipment ID.")
+
+        network = getattr(context, "network", None)
+        getter = getattr(network, "get_by_identity", None)
+        if not callable(getter):
+            raise RuntimeError("SLD recommission requires the ApplicationContext Core Network.")
+        try:
+            core_object = getter(equipment_id)
+        except KeyError as exc:
+            raise ValueError(
+                f"Cannot recommission {equipment_id!r}: no live Core equipment object resolves."
+            ) from exc
+        if core_object is None:
+            raise ValueError(f"Cannot recommission {equipment_id!r}: Core Network returned no object.")
+
+        core_id = getattr(core_object, "id", None)
+        incarnation_id = getattr(core_object, "equipment_incarnation_id", None)
+        if core_id is None or str(core_id) != equipment_id:
+            raise ValueError("Resolved Core object does not match the selected logical equipment ID.")
+        if not isinstance(incarnation_id, str):
+            raise ValueError("Resolved Core equipment has no qualified incarnation UUID.")
+        if incarnation_id != expected_incarnation_id:
+            raise ValueError(
+                "The live Core equipment incarnation changed after engineer confirmation; "
+                "review the current equipment identity and recommission again."
+            )
+
+        node_kind = str(node.properties.get("element_type", "")).strip().upper()
+        core_kind = str(getattr(core_object, "element_type", "")).strip().upper()
+        if not node_kind or not core_kind or node_kind != core_kind:
+            raise ValueError(
+                "Recommission requires matching, explicit SLD and Core equipment types; "
+                f"found SLD={node_kind or 'UNSPECIFIED'}, Core={core_kind or 'UNSPECIFIED'}."
+            )
+
+        previous_binding = (
+            None if node.core_binding is None
+            else (
+                node.core_binding.to_dict()
+                if isinstance(node.core_binding, SLDCoreEquipmentBinding)
+                else dict(node.core_binding)
+            )
+        )
+        previous_properties = deepcopy(dict(node.properties))
+        original_node = node
+        generation = self._next_binding_generation()
+        qualified_binding = SLDCoreEquipmentBinding(
+            equipment_id=equipment_id,
+            incarnation_id=incarnation_id,
+            binding_revision=generation,
+        )
+        confirmation_record = {
+            "operation": "engineer_confirmed_recommission",
+            "equipment_id": equipment_id,
+            "incarnation_id": incarnation_id,
+            "binding_revision": generation,
+            "confirmation_note": confirmation_note.strip(),
+            "command_id": str(command.command_id),
+        }
+        expected_properties = deepcopy(previous_properties)
+        expected_properties["identity_recommission"] = confirmation_record
+        expected_properties["lifecycle_state"] = "BOUND"
+
+        def restore_legacy_binding() -> None:
+            target = self.document.model.get_node_optional(node_id)
+            if target is not original_node:
+                raise ValueError("Cannot undo SLD recommission: the original node identity changed.")
+            raw_binding = target.core_binding
+            current = (
+                None if raw_binding is None
+                else (
+                    raw_binding.to_dict()
+                    if isinstance(raw_binding, SLDCoreEquipmentBinding)
+                    else SLDCoreEquipmentBinding.from_dict(raw_binding).to_dict()
+                )
+            )
+            if (
+                target.equipment_id != equipment_id
+                or current != qualified_binding.to_dict()
+                or deepcopy(dict(target.properties)) != expected_properties
+            ):
+                raise ValueError(
+                    "Cannot undo SLD recommission: the node binding or confirmation evidence changed."
+                )
+            target.core_binding = (
+                None if previous_binding is None
+                else SLDCoreEquipmentBinding.from_dict(previous_binding)
+            )
+            target.properties.clear()
+            target.properties.update(deepcopy(previous_properties))
+            self.document.mark_modified()
+
+        transaction.record_undo(restore_legacy_binding)
+        node.core_binding = qualified_binding
+        node.properties["identity_recommission"] = confirmation_record
+        node.properties["lifecycle_state"] = "BOUND"
+        self.document.mark_modified()
+        return ApplicationResult.success_result(
+            message="Legacy SLD equipment binding recommissioned against the confirmed Core incarnation.",
+            metadata={
+                "presentation_operation": "recommission_equipment_binding",
+                "node_id": node_id,
+                "equipment_id": equipment_id,
+                "incarnation_id": incarnation_id,
+                "binding_revision": generation,
+            },
         )
 
     @staticmethod
