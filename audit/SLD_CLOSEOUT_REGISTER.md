@@ -499,3 +499,10 @@ Added an assertion that each injected partial SLD creation failure restores the 
 - Bound v5 association validation now resolves the live Core connectivity record by ID, checks record ID/type, rejects future source revisions and compares the ordered Core endpoint pair against typed SLD endpoint identities.
 - Core ConnectivityStore has no per-record creation revision, so exact historical record identity cannot be proven if a connection ID is reused. Current validation checks the live record and revision upper bound only; stronger provenance requires an explicit Core invariant or durable per-record revision/incarnation evidence.
 - Source fetch-back only. v5 activation and engineering acceptance remain open.
+
+
+### SLD — A3.20 explicit legacy equipment recommission (2026-12-29)
+
+Added an immutable Application command and transactional SLDService operation to recommission a legacy-unqualified equipment node. The operation requires the reviewed legacy binding snapshot, unchanged logical equipment ID, exact expected Core incarnation UUID, engineer confirmation and reason note. It resolves the live object through ApplicationContext Network identity, checks canonical UUID and matching equipment type, allocates a monotonic binding generation, and stores audit evidence. A guarded transaction inverse restores the exact previous binding/properties only if the original node and recommission result are unchanged; undo does not decrement the generation allocator. SLDController exposes the operation with an explicit confirmation contract. The confirmation/Inspector UI integration and regression fixtures remain pending. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
+
+The binding-generation high-water mark is persisted in SLD document metadata and restored when the service binds a document, so undo/save/reload/redo cannot reuse an issued generation.
