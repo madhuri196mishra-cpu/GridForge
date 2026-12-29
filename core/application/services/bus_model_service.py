@@ -36,6 +36,7 @@ class BusModelService(ModelServiceSupport):
         angle_deg: float = 0.0,
         frequency_hz: float = 50.0,
         in_service: bool = True,
+        equipment_incarnation_id: str | None | object = ...,
         transaction: Transaction,
     ) -> ApplicationResult[Bus]:
         self._require_transaction(transaction)
@@ -50,6 +51,7 @@ class BusModelService(ModelServiceSupport):
             angle_deg=angle_deg,
             frequency_hz=frequency_hz,
             in_service=in_service,
+            equipment_incarnation_id=equipment_incarnation_id,
         )
         self._network.add_bus(bus)
         transaction.record_undo(lambda bus=bus: self._network.remove_bus(bus))
