@@ -9410,10 +9410,9 @@ class Application:
             result = self._command_manager.redo(scope_key=scope_key)
             if result is not None and result.success and command is not None:
                 network = getattr(self._command_manager.context, "network", None)
-                if record is not None and record.document_id:
-                    self._revision_service.record_document_history_change(
-                        self._document_for_revision(record.document_id), command, operation="redo"
-                    )
+                # Redo re-executes the original command through the normal
+                # outer transaction, so _coordinate_pre_commit advances the
+                # document revision exactly once. Do not increment it again here.
                 if command is not None and self._revision_service.has_redo_transition_for(command):
                     self._revision_service.record_redo(
                         topology_revision=int(network.state.topology_revision)
