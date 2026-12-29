@@ -68,7 +68,7 @@ class InstrumentationSensorTerminalPickerAdapter:
         item = matches[0]
         if not item.in_service:
             raise ValueError("Selected sensor is out of service; no physical route endpoint was created.")
-        return WiringTerminalReference(equipment_id=item.equipment_id, terminal_role=item.terminal_role, designation=f"{item.equipment_name}:{item.terminal_role}")
+        return WiringTerminalReference(equipment_id=item.equipment_id, terminal_role=item.terminal_role, designation=f"{item.equipment_name}:{item.terminal_role}", equipment_incarnation_id=item.equipment_incarnation_id)
 
 
 __all__ = ["InstrumentationTerminalChoice", "InstrumentationSensorTerminalPickerAdapter"]
