@@ -3623,3 +3623,14 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [ ] Review all remaining legacy serializer comparisons for typed-state omission.
 - [ ] Proceed to controller/canvas typed-consumer compatibility only after SLDService snapshot audit is complete.
 - [ ] Keep schema cutover and acceptance blocked; no tests/runtime/GUI/engineering checks performed.
+
+
+## 2026-12-29 — SH-11 VIS-DRAW-01 annotation/equipment/wire collision
+
+- [x] Use committed/draft realized-node bounds; exclude only each annotation's owning equipment.
+- [x] Include visible committed connections, draft connections and phase-domain overlay segments as collision obstacles.
+- [x] Exclude hidden wire layers; never exempt wires by annotation ownership.
+- [x] Preserve priority, density, zoom, scale-down/hide policy and persisted authoring coordinates.
+- [ ] Verify dense multi-wire diagrams, multiple labels, hidden layers, zoom and high-DPI in authorized GUI acceptance.
+- [ ] Assess viewport-edge clipping/overflow separately.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
