@@ -30,6 +30,11 @@ class EngineeringCanvasView(QGraphicsView):
         self._navigation_disposed = False
 
     @property
+    def navigation_controller(self) -> NavigationController:
+        """Expose the single navigation authority to workspace presentation owners."""
+        return self._navigation
+
+    @property
     def is_panning(self) -> bool:
         return bool(self._navigation.is_panning)
 
