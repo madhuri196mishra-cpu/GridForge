@@ -15,7 +15,7 @@ from core.model.instrument_wiring import (
     VoltageTransformerKind, VoltageTransformerSecondaryState, VoltageTransformerSecondaryCircuit,
 )
 
-WIRING_SCHEMA_VERSION = 11
+WIRING_SCHEMA_VERSION = 12
 
 
 class InstrumentationWiringSerializationError(ValueError):
@@ -28,6 +28,7 @@ def _terminal_to_dict(item: WiringTerminalReference) -> dict[str, Any]:
         "terminal_role": item.terminal_role,
         "designation": item.designation,
         "terminal_point_id": item.terminal_point_id,
+        "equipment_incarnation_id": item.equipment_incarnation_id,
     }
 
 
@@ -35,6 +36,8 @@ def _terminal_from_dict(data: Mapping[str, Any], *, schema: int) -> WiringTermin
     expected = {"equipment_id", "terminal_role", "designation"}
     if schema >= 5:
         expected.add("terminal_point_id")
+    if schema >= 12:
+        expected.add("equipment_incarnation_id")
     if not isinstance(data, Mapping) or set(data) != expected:
         raise InstrumentationWiringSerializationError("Malformed wiring terminal reference.")
     return WiringTerminalReference(**dict(data))
