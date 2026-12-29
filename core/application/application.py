@@ -46,6 +46,8 @@ from .commands.insertion_commands import INSERT_EQUIPMENT_INTO_CONNECTION, ATTAC
 from .commands.instrumentation_wiring_commands import (
     SET_INSTRUMENTATION_WIRING_INVENTORY, SetControlSignalEndpointBindingCommand,
 )
+from .commands.temperature_instrument_commands import SET_TEMPERATURE_INSTRUMENT_INVENTORY
+
 from .commands.control_commands import (
     ADD_CONTROL_COMPONENT, REMOVE_CONTROL_COMPONENT,
     CONNECT_CONTROL_SIGNALS, DISCONNECT_CONTROL_SIGNALS,
@@ -89,6 +91,7 @@ from .events import (
     NetworkChanged, ProjectClosed, ProjectLoaded, ProjectSaved, ProjectTransitionFailed,
     SLDPresentationChanged, TopologyChanged, ProtectionChanged, DrawingRegisterChanged,
     MeasurementChannelChanged, CTTransientModelChanged, InstrumentationWiringChanged,
+    TemperatureInstrumentInventoryChanged,
     ValidationChanged, DraftChanged, StudyCaseCreated, StudyCaseUpdated,
     SimpleWireConnectionCreated, SimpleWireConnectionRemoved,
     JunctionCreated, JunctionRemoved,
@@ -11098,6 +11101,38 @@ class Application:
             ):
                 raise RuntimeError("Instrumentation wiring semantic event lacks the active generation.")
             self._event_bus.publish(InstrumentationWiringChanged(
+                operation=operation,
+                project_id=project_id,
+                activation_generation=activation_generation,
+                changed_collections=changed_collections,
+                correlation_id=command.correlation_id,
+                causation_id=command.causation_id,
+                metadata=metadata,
+            ))
+            return
+        if command.command_type == SET_TEMPERATURE_INSTRUMENT_INVENTORY:
+            expected_inventory = command.payload.get("expected_inventory")
+            replacement_inventory = command.payload.get("replacement_inventory")
+            if expected_inventory is None or replacement_inventory is None:
+                raise RuntimeError("Temperature inventory semantic event lacks inventory snapshots.")
+            collection_names = ("instruments", "interfaces", "alarm_trip_bindings")
+            changed_collections = tuple(
+                name for name in collection_names
+                if getattr(expected_inventory, name, None) != getattr(replacement_inventory, name, None)
+            )
+            if not changed_collections:
+                raise RuntimeError("Temperature inventory command changed no canonical inventory collection.")
+            project_id = metadata.get("project_id")
+            activation_generation = metadata.get("activation_generation")
+            if not isinstance(project_id, str) or not project_id.strip():
+                raise RuntimeError("Temperature inventory semantic event lacks the active project identity.")
+            if (
+                isinstance(activation_generation, bool)
+                or not isinstance(activation_generation, int)
+                or activation_generation < 1
+            ):
+                raise RuntimeError("Temperature inventory semantic event lacks the active generation.")
+            self._event_bus.publish(TemperatureInstrumentInventoryChanged(
                 operation=operation,
                 project_id=project_id,
                 activation_generation=activation_generation,
