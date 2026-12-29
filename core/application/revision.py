@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, Mapping
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,8 +78,8 @@ class DocumentRevision:
         }
 
     @classmethod
-    def from_dict(cls, value: object) -> "DocumentRevision":
-        if not isinstance(value, dict) and not hasattr(value, "keys"):
+    def from_dict(cls, value: Mapping[str, Any]) -> "DocumentRevision":
+        if not isinstance(value, Mapping):
             raise TypeError("Document revision metadata must be a mapping.")
         expected = {"document_revision", "engineering_revision", "presentation_revision"}
         if set(value) != expected:
