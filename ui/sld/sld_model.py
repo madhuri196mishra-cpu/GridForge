@@ -208,6 +208,11 @@ class SLDNode:
             self.core_binding = SLDCoreEquipmentBinding.from_dict(self.core_binding)
         elif self.core_binding is not None and not isinstance(self.core_binding, SLDCoreEquipmentBinding):
             raise TypeError("core_binding must be SLDCoreEquipmentBinding, mapping, or None")
+        if self.core_binding is None and self.equipment_id is not None:
+            self.core_binding = SLDCoreEquipmentBinding(
+                equipment_id=self.equipment_id, incarnation_id=None,
+                binding_revision=None, qualification="legacy_unqualified",
+            )
         if self.core_binding is not None and self.equipment_id not in (None, self.core_binding.equipment_id):
             raise ValueError("legacy equipment_id conflicts with typed Core binding")
 
@@ -254,6 +259,7 @@ class SLDNode:
             ),
             "properties": dict(self.properties),
             "layer_id": self.layer_id,
+            **({"core_binding": self.core_binding.to_dict()} if self.core_binding is not None else {}),
         }
 
     def to_v5_dict(self) -> Dict[str, Any]:
@@ -305,25 +311,27 @@ class SLDNode:
         """Deserialize a canonical SLD node without silently dropping fields."""
         if not isinstance(data, Mapping):
             raise TypeError("SLD node payload must be a mapping.")
-        allowed = {"node_id", "equipment_id", "x", "y", "presentation", "properties", "layer_id"}
+        required = {"node_id", "equipment_id", "x", "y", "presentation", "properties", "layer_id"}
+        allowed = required | {"core_binding"}
         unknown = sorted(set(data) - allowed)
         if unknown:
             raise ValueError("Unknown canonical SLD node fields: " + ", ".join(unknown))
-        missing = sorted(allowed - set(data))
+        missing = sorted(required - set(data))
         if missing:
             raise ValueError("Missing canonical SLD node fields: " + ", ".join(missing))
+        equipment_id = None if data.get("equipment_id") is None else str(data["equipment_id"])
+        core_binding = data.get("core_binding")
+        if core_binding is None and equipment_id is not None:
+            core_binding = SLDCoreEquipmentBinding(
+                equipment_id=equipment_id, incarnation_id=None,
+                binding_revision=None, qualification="legacy_unqualified",
+            )
         return cls(
-            node_id=str(data["node_id"]),
-            equipment_id=(
-                None
-                if data.get("equipment_id") is None
-                else str(data["equipment_id"])
-            ),
-            x=data.get("x", 0.0),
-            y=data.get("y", 0.0),
+            node_id=str(data["node_id"]), equipment_id=equipment_id,
+            x=data.get("x", 0.0), y=data.get("y", 0.0),
             presentation=data.get("presentation"),
-            properties=dict(data.get("properties", {})),
-            layer_id=data["layer_id"],
+            properties=dict(data.get("properties", {})), layer_id=data["layer_id"],
+            core_binding=core_binding,
         )
 
 
