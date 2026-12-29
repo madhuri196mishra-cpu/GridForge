@@ -7,6 +7,12 @@ from .instrumentation_wiring_commands import (
     SET_INSTRUMENTATION_WIRING_INVENTORY,
     SetInstrumentationWiringInventoryCommand,
 )
+from .temperature_sensor_commands import (
+    CREATE_RTD, UPDATE_RTD, DELETE_RTD,
+    CREATE_THERMOCOUPLE, UPDATE_THERMOCOUPLE, DELETE_THERMOCOUPLE,
+    CreateRTDCommand, UpdateRTDCommand, DeleteRTDCommand,
+    CreateThermocoupleCommand, UpdateThermocoupleCommand, DeleteThermocoupleCommand,
+)
 from .battery_commands import (
     CREATE_BATTERY, UPDATE_BATTERY, DELETE_BATTERY,
     PUT_BATTERY_IN_SERVICE, TAKE_BATTERY_OUT_OF_SERVICE,
