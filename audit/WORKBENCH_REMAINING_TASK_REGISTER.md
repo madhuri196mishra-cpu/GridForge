@@ -3650,3 +3650,16 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [ ] Audit paired connection removal/undo compensation and remaining SLD mutation paths.
 - [ ] Keep controller/canvas migration and schema cutover blocked pending full service completion.
 - [ ] No tests/runtime/GUI/engineering acceptance claimed.
+
+
+### A3.16 — Core equipment incarnation identity and DTO preservation — 2026-12-29
+
+- [x] Add immutable `ElectricalObject.incarnation_id` as a UUID distinct from logical `id`; normal construction allocates one identity and the public property cannot be reassigned.
+- [x] Expose explicit `identity_qualified`; a restored record without incarnation evidence remains `None` / legacy-unqualified rather than deriving identity from visible ID or runtime membership token.
+- [x] Extend `ModelDTO` with an optional UUID incarnation field and emit it only when qualified, preserving compatibility with older Core schema-1 records.
+- [x] Restore the DTO incarnation at the canonical `deserialize_network` reconstruction boundary before model validation and Network registration.
+- [ ] Propagate one command-owned UUID through every immutable create-command family, handler and concrete domain service; preserve the token on redo and reject accidental replacement.
+- [ ] Classify direct bootstrap/import and BranchModelService replacement construction; preserve or allocate identity according to explicit lifecycle intent.
+- [ ] Add the separately authorized regression fixtures for qualified creation, immutability, DTO round-trip and legacy-unqualified restore; do not execute tests in the current no-tests tranche.
+- [ ] Continue with complete command-family propagation before modifying SLD binding or binding-generation semantics.
+- **Disposition:** Core identity and backward-compatible DTO restoration source implemented and fetched back. Core serialization schema remains unchanged because the field is optional/additive. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run; engineering acceptance remains pending.
