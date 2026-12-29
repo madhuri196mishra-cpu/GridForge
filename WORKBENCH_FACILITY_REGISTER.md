@@ -746,3 +746,5 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - Added `SLDController.recommission_equipment_binding` as the controller entry point. Its caller must display the logical ID and target incarnation UUID before explicit confirmation.
 - Recommission is deliberately restricted to the same logical equipment ID. Changing the equipment assignment is a separate workflow.
 - Remaining: connect the controller operation to a professional confirmation/Inspector workflow; add regression fixtures for stale incarnation, type mismatch, same-ID recreation, undo conflict and redo generation. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
+
+- Persisted the binding-generation high-water mark in document metadata (`core_equipment_binding_generation`) and restore it when SLDService binds a document. Undo never decrements it, so save/reload and redo cannot reuse an issued generation.
