@@ -47,6 +47,7 @@ class Line(Branch):
         rate_mva: float | None = None,
         in_service: bool = True,
         conductor_system: BranchConductorSystem | None = None,
+        equipment_incarnation_id: str | None | object = ...,
     ) -> None:
         """Construct a Line from explicit engineering electrical quantities."""
         if (zero_sequence_resistance_ohm is None) != (zero_sequence_reactance_ohm is None):
@@ -59,6 +60,7 @@ class Line(Branch):
             x=reactance_ohm,
             b=shunt_susceptance_siemens,
             name=name,
+            equipment_incarnation_id=equipment_incarnation_id,
             rate_mva=rate_mva,
             in_service=in_service,
             conductor_system=conductor_system,
