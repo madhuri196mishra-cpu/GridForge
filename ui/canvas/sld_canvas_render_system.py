@@ -200,6 +200,8 @@ class SLDCanvasRenderSystem:
         self._annotations_zoom_visible = self._zoom_level >= self._annotation_min_zoom
         self._navigation_controller: Any = None
         self._annotation_base_visibility: dict[str, bool] = {}
+        self._annotation_base_positions: dict[str, tuple[float, float]] = {}
+        self._annotation_layout_context: tuple[dict[str, Any], set[str], dict[str, str], set[str]] | None = None
         self._annotation_priorities: dict[str, int] = {}
         self._items: dict[str, tuple[Any, ...]] = {}
         self._instrumentation_connection_metadata: dict[str, tuple[str, frozenset[str], frozenset[str]]] = {}
@@ -265,9 +267,14 @@ class SLDCanvasRenderSystem:
             raise ValueError("navigation_controller must not be None")
         add_listener = getattr(navigation_controller, "add_zoom_changed_listener", None)
         remove_listener = getattr(navigation_controller, "remove_zoom_changed_listener", None)
+        add_viewport_listener = getattr(navigation_controller, "add_viewport_changed_listener", None)
+        remove_viewport_listener = getattr(navigation_controller, "remove_viewport_changed_listener", None)
         get_zoom_level = getattr(navigation_controller, "get_zoom_level", None)
-        if not callable(add_listener) or not callable(remove_listener) or not callable(get_zoom_level):
-            raise TypeError("navigation_controller must expose zoom listener and state APIs")
+        if not all(callable(value) for value in (
+            add_listener, remove_listener, add_viewport_listener,
+            remove_viewport_listener, get_zoom_level,
+        )):
+            raise TypeError("navigation_controller must expose zoom/viewport listener and state APIs")
         if self._navigation_controller is navigation_controller:
             self.set_zoom_level(get_zoom_level())
             return
@@ -275,13 +282,17 @@ class SLDCanvasRenderSystem:
         self._navigation_controller = navigation_controller
         self.set_zoom_level(get_zoom_level())
         add_listener(self.set_zoom_level)
+        add_viewport_listener(self._reflow_annotation_layout)
 
     def _unbind_navigation_controller(self) -> None:
         controller = self._navigation_controller
         self._navigation_controller = None
         remove_listener = getattr(controller, "remove_zoom_changed_listener", None)
+        remove_viewport_listener = getattr(controller, "remove_viewport_changed_listener", None)
         if callable(remove_listener):
             remove_listener(self.set_zoom_level)
+        if callable(remove_viewport_listener):
+            remove_viewport_listener(self._reflow_annotation_layout)
 
     def set_zoom_level(self, level: float) -> None:
         """Update transient annotation visibility without changing saved SLD settings."""
@@ -292,9 +303,9 @@ class SLDCanvasRenderSystem:
             raise ValueError("zoom level must be finite and greater than zero")
         self._zoom_level = level
         annotations_visible_at_zoom = level >= self._annotation_min_zoom
-        if annotations_visible_at_zoom == self._annotations_zoom_visible:
-            return
         self._annotations_zoom_visible = annotations_visible_at_zoom
+        # Every zoom changes the visible scene rectangle, even when the
+        # annotation visibility threshold itself has not been crossed.
         self._reflow_annotation_layout()
 
     @property
@@ -1759,6 +1770,9 @@ class SLDCanvasRenderSystem:
                 # Ordinary data labels remain click-through.
                 item.setAcceptedMouseButtons(Qt.NoButton)
             item.setPos(float(annotation.x), float(annotation.y))
+            self._annotation_base_positions[render_id] = (
+                float(annotation.x), float(annotation.y)
+            )
             item.setOpacity(float(annotation.layer_opacity))
             item.setVisible(bool(annotation.visible) and bool(annotation.layer_visible) and self._zoom_level >= self._annotation_min_zoom)
             item.setZValue(self._layer_z(annotation.layer_order, self.ANNOTATION_Z_VALUE))
@@ -1775,6 +1789,24 @@ class SLDCanvasRenderSystem:
             sync_metrics["annotation_realizations"] = int(sync_metrics["annotation_realizations"]) + 1
 
         annotation_reflow_started = perf_counter()
+        annotation_node_ids = {node.node_id for node in committed.nodes}
+        annotation_node_ids.update(self._draft_render_id(node.draft_id) for node in draft.nodes)
+        annotation_owners = {
+            self._annotation_render_id(annotation.block_id): annotation.node_id
+            for annotation in committed.annotations
+        }
+        annotation_wire_ids = {connection.connection_id for connection in committed.connections}
+        annotation_wire_ids.update(
+            self._draft_render_id(connection.connection_id) for connection in draft.connections
+        )
+        if phase_domain_overlay is not None:
+            annotation_wire_ids.update(
+                f"phase-domain:connection:{segment.connection_id}"
+                for segment in phase_domain_overlay.segments
+            )
+        self._annotation_layout_context = (
+            realized, annotation_node_ids, annotation_owners, annotation_wire_ids
+        )
         self._reflow_annotation_layout()
         sync_metrics["annotation_reflow_seconds"] = max(0.0, perf_counter() - annotation_reflow_started)
         if self._selection_manager is not None:
@@ -1787,9 +1819,57 @@ class SLDCanvasRenderSystem:
         sync_metrics["synchronize_seconds"] = max(0.0, perf_counter() - sync_started)
         self._last_sync_metrics = sync_metrics
 
+    def _viewport_scene_bounds(self) -> Any | None:
+        """Return the current visible scene rectangle without changing navigation."""
+        controller = self._navigation_controller
+        get_view = getattr(controller, "get_view", None)
+        view = get_view() if callable(get_view) else None
+        viewport_method = getattr(view, "viewport", None)
+        map_to_scene = getattr(view, "mapToScene", None)
+        if not callable(viewport_method) or not callable(map_to_scene):
+            return None
+        viewport = viewport_method()
+        rect_method = getattr(viewport, "rect", None)
+        if not callable(rect_method):
+            return None
+        try:
+            mapped = map_to_scene(rect_method())
+            bounds_method = getattr(mapped, "boundingRect", None)
+            return bounds_method() if callable(bounds_method) else None
+        except (RuntimeError, TypeError, ValueError):
+            return None
+
     def _reflow_annotation_layout(self) -> None:
-        """Resolve label collisions using rendered scene bounds and transient scaling."""
-        occupied = []
+        """Keep visible labels clear of scene obstacles and fully inside the viewport.
+
+        Any edge adjustment is transient graphics positioning only. The authored
+        annotation coordinates remain the reset point and are never persisted by
+        this layout pass.
+        """
+        context = self._annotation_layout_context
+        if context is None:
+            return
+        realized_nodes, node_render_ids, annotation_owners, wire_render_ids = context
+        node_bounds = {}
+        for node_id in sorted(node_render_ids):
+            node = realized_nodes.get(node_id)
+            if node is None or not node.isVisible():
+                continue
+            node_bounds[node_id] = node.sceneBoundingRect().adjusted(-4.0, -3.0, 4.0, 3.0)
+        wire_bounds = []
+        for wire_id in sorted(wire_render_ids):
+            items = self._items.get(wire_id, ())
+            wire = items[0] if items else None
+            if wire is None or not wire.isVisible():
+                continue
+            wire_bounds.append(wire.sceneBoundingRect().adjusted(-4.0, -4.0, 4.0, 4.0))
+        placed_annotation_bounds = []
+        viewport_bounds = self._viewport_scene_bounds()
+        viewport_margin = 6.0 / max(self._zoom_level, 0.01)
+        if viewport_bounds is not None:
+            viewport_bounds = viewport_bounds.adjusted(
+                viewport_margin, viewport_margin, -viewport_margin, -viewport_margin
+            )
         candidates = sorted(
             self._annotation_priorities,
             key=lambda render_id: (self._annotation_priorities[render_id], render_id),
@@ -1811,12 +1891,44 @@ class SLDCanvasRenderSystem:
                 item.setVisible(False)
                 continue
             item.setVisible(True)
+            owner_id = annotation_owners.get(render_id)
+            occupied = [bounds for node_id, bounds in node_bounds.items() if node_id != owner_id]
+            occupied.extend(wire_bounds)
+            occupied.extend(placed_annotation_bounds)
+            base_position = self._annotation_base_positions.get(render_id)
+            if base_position is None:
+                current = item.pos()
+                base_position = (float(current.x()), float(current.y()))
+                self._annotation_base_positions[render_id] = base_position
             placed = False
             for scale in (1.0, 0.9, 0.8, 0.7, 0.6):
                 item.setScale(scale)
+                item.setPos(*base_position)
                 bounds = item.sceneBoundingRect().adjusted(-4.0, -3.0, 4.0, 3.0)
-                if not any(bounds.intersects(other) for other in occupied):
-                    occupied.append(bounds)
+                # Selectable terminal-block labels have a drag-to-commit
+                # contract. Keep their visible position anchored to the
+                # authored layout so a click/release cannot persist a
+                # renderer-only viewport correction.
+                can_translate = getattr(item, "terminal_selection_kind", None) is None
+                if viewport_bounds is not None and can_translate:
+                    dx = 0.0
+                    dy = 0.0
+                    if bounds.left() < viewport_bounds.left():
+                        dx = viewport_bounds.left() - bounds.left()
+                    elif bounds.right() > viewport_bounds.right():
+                        dx = viewport_bounds.right() - bounds.right()
+                    if bounds.top() < viewport_bounds.top():
+                        dy = viewport_bounds.top() - bounds.top()
+                    elif bounds.bottom() > viewport_bounds.bottom():
+                        dy = viewport_bounds.bottom() - bounds.bottom()
+                    if dx or dy:
+                        item.moveBy(dx, dy)
+                        bounds = item.sceneBoundingRect().adjusted(-4.0, -3.0, 4.0, 3.0)
+                inside_viewport = (
+                    viewport_bounds is None or viewport_bounds.contains(bounds)
+                )
+                if inside_viewport and not any(bounds.intersects(other) for other in occupied):
+                    placed_annotation_bounds.append(bounds)
                     placed = True
                     break
             if not placed:
@@ -2332,6 +2444,7 @@ class SLDCanvasRenderSystem:
         self._items.pop(item_id, None)
         self._render_signatures.pop(item_id, None)
         self._annotation_base_visibility.pop(item_id, None)
+        self._annotation_base_positions.pop(item_id, None)
         self._annotation_priorities.pop(item_id, None)
         self._degraded_diagnostics.pop(item_id, None)
         self._clear_reported_diagnostic(item_id)
@@ -2354,6 +2467,8 @@ class SLDCanvasRenderSystem:
                 _LOGGER.exception("Failed to clear SLD snap candidates")
         self._render_signatures.clear()
         self._annotation_base_visibility.clear()
+        self._annotation_base_positions.clear()
+        self._annotation_layout_context = None
         self._annotation_priorities.clear()
         self._degraded_node_ids.clear()
         self._degraded_diagnostics.clear()
