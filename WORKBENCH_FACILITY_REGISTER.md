@@ -767,9 +767,9 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 
 ## 2026-12-29 — B6.7 per-document revision ownership audit — DESIGN FROZEN, SOURCE IMPLEMENTED
 
-- `RevisionService` is the existing Application-owned revision authority but currently tracks project-wide `ProjectRevision` only. Its transition journal owns project-level undo/redo revisions.
+- Initial audit finding (now extended): `RevisionService` owned project-wide `ProjectRevision`; the B6.7 implementation adds Application-owned per-document counters while preserving project-level transitions.
 - `SLDService` is bound to the Application-authoritative active SLD document and mutates inside the outer CommandManager transaction. `DocumentManager` is a dirty-state projection, not a revision authority.
-- SLD command envelopes do not carry a common document identity or expected-document-revision fence. The selection-delete batch has a document_id check, but other SLD commands do not. A post-commit counter increment cannot prevent stale commands.
+- Initial audit finding (remediated below): SLD command envelopes lacked a common document identity and expected-document-revision fence; B6.7 now attaches and checks both before handler invocation.
 - Frozen implementation contract: per-document counters remain Application-owned; every SLD command carries document_id + expected_document_revision and is checked before mutation; one document revision advances per successful outer transaction; engineering/presentation counters advance by explicit semantic classification; undo/redo advance monotonic counters and never restore prior revision values; activation rollback snapshots include per-document revision state.
 - The integrated source implementation now covers command dispatch, transaction commit, undo/redo and SLD v5 metadata persistence; see the B6.7 facility entry immediately below. No tests/runtime checks; acceptance pending.
 
