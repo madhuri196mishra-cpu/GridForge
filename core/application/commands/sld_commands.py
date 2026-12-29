@@ -28,6 +28,7 @@ CREATE_SLD_LAYER = "sld.create_layer"
 UPDATE_SLD_LAYER = "sld.update_layer"
 DELETE_SLD_LAYER = "sld.delete_layer"
 REORDER_SLD_LAYERS = "sld.reorder_layers"
+RECOMMISSION_SLD_EQUIPMENT_BINDING = "sld.recommission_equipment_binding"
 
 
 class CreateSLDLayerCommand(Command):
@@ -206,6 +207,44 @@ class AddSLDNodeCommand(Command):
                 "layer_id": layer_id,
                 "authoring": None if authoring is None else dict(authoring),
                 "core_binding": None if core_binding is None else dict(core_binding),
+            },
+            command_id=command_id or uuid4(),
+            correlation_id=correlation_id,
+            causation_id=causation_id,
+        )
+
+
+class RecommissionSLDEquipmentBindingCommand(Command):
+    """Explicitly qualify a legacy SLD node against a confirmed live Core incarnation."""
+
+    def __init__(
+        self, *, node_id: str, equipment_id: str, expected_binding: dict,
+        expected_incarnation_id: str, engineer_confirmed: bool,
+        confirmation_note: str, command_id: UUID | None = None,
+        correlation_id: UUID | None = None, causation_id: UUID | None = None,
+    ) -> None:
+        if not isinstance(expected_binding, dict):
+            raise TypeError("expected_binding must be a dictionary snapshot.")
+        if not isinstance(expected_incarnation_id, str):
+            raise TypeError("expected_incarnation_id must be the UUID shown during engineer confirmation.")
+        try:
+            canonical_incarnation_id = str(UUID(expected_incarnation_id))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("expected_incarnation_id must be a canonical UUID.") from exc
+        if canonical_incarnation_id != expected_incarnation_id:
+            raise ValueError("expected_incarnation_id must use canonical lowercase UUID form.")
+        if engineer_confirmed is not True:
+            raise ValueError("Engineer confirmation is required to recommission an SLD equipment binding.")
+        if not isinstance(confirmation_note, str) or not confirmation_note.strip():
+            raise ValueError("confirmation_note must record the engineer's recommission basis.")
+        super().__init__(
+            command_type=RECOMMISSION_SLD_EQUIPMENT_BINDING,
+            payload={
+                "node_id": node_id, "equipment_id": equipment_id,
+                "expected_binding": dict(expected_binding),
+                "expected_incarnation_id": expected_incarnation_id,
+                "engineer_confirmed": True,
+                "confirmation_note": confirmation_note.strip(),
             },
             command_id=command_id or uuid4(),
             correlation_id=correlation_id,
@@ -409,7 +448,7 @@ class RemoveSLDConnectionCommand(Command):
 
 
 __all__ = [
-    "SET_SLD_CT_FEEDER_ROOT", "SetSLDCTFeederRootCommand", "SET_SLD_NODE_POSITION", "SET_SLD_NODE_POSITIONS", "SET_SLD_NODE_TRANSFORMS", "ADD_SLD_NODE", "REMOVE_SLD_NODE", "SET_SLD_NODE_PRESENTATION",
+    "SET_SLD_CT_FEEDER_ROOT", "SetSLDCTFeederRootCommand", "RECOMMISSION_SLD_EQUIPMENT_BINDING", "RecommissionSLDEquipmentBindingCommand", "SET_SLD_NODE_POSITION", "SET_SLD_NODE_POSITIONS", "SET_SLD_NODE_TRANSFORMS", "ADD_SLD_NODE", "REMOVE_SLD_NODE", "SET_SLD_NODE_PRESENTATION",
     "ADD_SLD_CONNECTION", "REMOVE_SLD_CONNECTION", "SET_SLD_CONNECTION_ROUTE", "SET_SLD_NODE_PROPERTIES", "SET_SLD_ANNOTATION_BLOCKS", "DELETE_SLD_SELECTION", "CREATE_SLD_LAYER", "UPDATE_SLD_LAYER", "DELETE_SLD_LAYER", "REORDER_SLD_LAYERS",
     "SetSLDNodePositionCommand", "SetSLDNodePositionsCommand", "SetSLDNodeTransformsCommand", "AddSLDNodeCommand", "SetSLDNodePresentationCommand", "RemoveSLDNodeCommand",
     "AddSLDConnectionCommand", "SetSLDConnectionRouteCommand", "SetSLDNodePropertiesCommand", "RemoveSLDConnectionCommand", "SetSLDAnnotationBlocksCommand", "DeleteSLDSelectionCommand", "CreateSLDLayerCommand", "UpdateSLDLayerCommand", "DeleteSLDLayerCommand", "ReorderSLDLayersCommand",
