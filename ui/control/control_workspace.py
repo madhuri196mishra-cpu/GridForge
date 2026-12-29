@@ -207,6 +207,9 @@ class ControlWorkspace(QWidget):
         )
         self._tool_registry = ControlToolRegistry.create_default(application=application)
         self._view = _LadderView(interaction=self._interaction, scene=self._canvas)
+        self._zoom_changed_listener = self._status.set_zoom_level
+        self._view.navigation_controller.add_zoom_changed_listener(self._zoom_changed_listener)
+        self._status.set_zoom_level(self._view.navigation_controller.get_zoom_level())
         self._fbd_editor = FBDWorkspaceView(application=application)
         self._workspace_tabs = QTabWidget(self)
         self._workspace_tabs.setObjectName("ControlAuthoringTabs")
@@ -1792,6 +1795,7 @@ class ControlWorkspace(QWidget):
                     ),
                 ),
                 ("Control interaction state", self._interaction.clear_project_state),
+                ("Control zoom listener", lambda: self._view.navigation_controller.remove_zoom_changed_listener(self._zoom_changed_listener)),
                 ("Control view", self._view.dispose),
                 ("Control FBD view", self._fbd_editor.dispose),
                 ("Control projection coordinator", self._coordinator.dispose),
