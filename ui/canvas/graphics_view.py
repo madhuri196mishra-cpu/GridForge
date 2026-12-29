@@ -1759,6 +1759,8 @@ class GraphicsView(QGraphicsView):
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
         self._refresh_contextual_tool_strip()
+        if self.navigation_controller is not None:
+            self.navigation_controller.notify_viewport_changed()
 
     def _apply_terminal_zoom_level(self, level: float) -> None:
         """Project navigation scale into SLD terminal-marker presentation only."""
