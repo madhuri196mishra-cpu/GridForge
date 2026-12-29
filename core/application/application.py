@@ -9196,6 +9196,10 @@ class Application:
         payload = getattr(command, "payload", {}) if command is not None else {}
         payload_document_id = payload.get("document_id") if isinstance(payload, Mapping) else None
         command_document_id = getattr(command, "document_id", None) if command is not None else None
+        if payload_document_id is not None and (
+            not isinstance(payload_document_id, str) or not payload_document_id.strip()
+        ):
+            raise RuntimeError("Command payload document_id must be a non-empty string.")
         if command_document_id is not None and payload_document_id is not None and command_document_id != payload_document_id:
             raise RuntimeError("Command envelope and payload document identities conflict.")
         if command_document_id is None:
