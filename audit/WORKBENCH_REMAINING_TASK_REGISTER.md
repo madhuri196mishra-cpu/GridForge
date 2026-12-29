@@ -4137,3 +4137,14 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Define and approve any sequential terminal numbering policy. Current stable presentation key is equipment incarnation (or legacy equipment ID) plus canonical terminal role; Core has no independent persisted terminal ID/number field.
 - [ ] Complete project-switch/stale-event acceptance, rendered GUI comparison, selection/navigation, wiring schedule linkage and commissioning journeys.
 - **Verification:** source fetch-back only. No tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/accessibility/numerical checks.
+
+### SH-11 A3.20 — RTD/Thermocouple route-health Inspector (2026-12-29)
+- Implemented read-only route-health projection for HEALTHY, DISCONNECTED, OUT_OF_SERVICE, REPLACED, MISSING, STALE and HISTORICAL sensor terminal evidence.
+- Active/historical carrier records and equipment-incarnation evidence remain distinct; no automatic repair or identity substitution.
+- Status: SOURCE IMPLEMENTED — ACCEPTANCE OPEN.
+
+### SH-11 A3.21 — Temperature sensor to MeasurementChannel and consumer reconciliation (2026-12-29)
+- Implemented read-only join across temperature sensor/interface, physical route health, MeasurementChannel source/terminal/signal/unit, live sample validity, and exact Control/Protection consumer endpoint resolution.
+- Properties Inspector and dedicated Instrumentation workspace show per-instrument channel, source status, signal/unit, sample validity, route health, consumer endpoints and diagnostics.
+- No channels, signals, consumer bindings or engineering records are created or modified.
+- Status: SOURCE IMPLEMENTED — ACCEPTANCE OPEN. Save/reopen, project-switch, stale-activation and engineer acceptance remain pending.
