@@ -223,7 +223,7 @@ class RevisionService:
     def record_document_mutation(
         self, document: object, command: Command, *, expected_document_revision: int
     ) -> DocumentRevision:
-        """Advance one document exactly once after its outer command has committed."""
+        """Advance one document once inside the outer transaction commit boundary."""
         if not isinstance(command, Command):
             raise TypeError("command must be a Command.")
         document_id = getattr(document, "document_id", None)
