@@ -765,13 +765,13 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - Control-pin, measurement-channel, instrumentation, protection and IEC 61850 endpoint references fail closed in the Core-only validator until their owning domain aggregate validators are supplied. They are not treated as Core Terminal references.
 - Source fetch-back only. Domain resolver integration, strict v5 envelope/revision validation, migration and active v5 persistence remain open. No tests/runtime checks; acceptance pending.
 
-## 2026-12-29 — B6.7 per-document revision ownership audit — DESIGN FROZEN, IMPLEMENTATION OPEN
+## 2026-12-29 — B6.7 per-document revision ownership audit — DESIGN FROZEN, SOURCE IMPLEMENTED
 
-- `RevisionService` is the existing Application-owned revision authority but currently tracks project-wide `ProjectRevision` only. Its transition journal owns project-level undo/redo revisions.
+- Initial audit finding (now extended): `RevisionService` owned project-wide `ProjectRevision`; B6.7 adds Application-owned per-document counters while preserving project-level transitions.
 - `SLDService` is bound to the Application-authoritative active SLD document and mutates inside the outer CommandManager transaction. `DocumentManager` is a dirty-state projection, not a revision authority.
-- SLD command envelopes do not carry a common document identity or expected-document-revision fence. The selection-delete batch has a document_id check, but other SLD commands do not. A post-commit counter increment cannot prevent stale commands.
+- Initial audit finding (remediated below): SLD command envelopes lacked a common document identity and expected-document-revision fence; B6.7 now attaches and checks both before handler invocation.
 - Frozen implementation contract: per-document counters remain Application-owned; every SLD command carries document_id + expected_document_revision and is checked before mutation; one document revision advances per successful outer transaction; engineering/presentation counters advance by explicit semantic classification; undo/redo advance monotonic counters and never restore prior revision values; activation rollback snapshots include per-document revision state.
-- No partial counter implementation was made. It must be integrated at command dispatch, transaction commit, undo/redo and persistence boundaries as one coherent change. No tests/runtime checks; acceptance pending.
+- The integrated source implementation covers command dispatch, transaction commit, synchronous/asynchronous DraftNetwork commit, undo/redo and SLD v5 metadata persistence. No tests/runtime checks; acceptance pending.
 
 
 ## 2026-12-29 — SH-11 A3.19/A3.20 legacy SLD identity recommission
@@ -780,7 +780,7 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - **Command facility:** recommission is an immutable Application command. The service rechecks node/binding snapshot, logical identity, incarnation UUID and equipment type before allocating a monotonic binding generation.
 - **Persistence/undo facility:** typed bindings are retained by SLD node serialization and schema migration. The high-water mark is stored in document metadata. Undo restores only an unchanged original node/binding/evidence state and never rewinds the generation allocator.
 - **Boundary:** no Core equipment identity, logical equipment assignment, electrical parameters or topology are changed. Legacy values remain unqualified until an engineer explicitly confirms the exact live incarnation.
-- **Status:** source implemented on the SH-11 continuation branch; tests, runtime, GUI, persistence round-trip and engineer acceptance not performed. Facility remains unaccepted pending authorized verification.
+- **Status:** source merged upstream in canonical PR #2123 on 2026-12-29; tests, runtime, GUI, persistence round-trip and engineer acceptance not performed. Facility remains unaccepted pending authorized verification.
 
 
 ## 2026-12-29 — A3.17 Line/Cable incarnation constructor compatibility
@@ -827,3 +827,13 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - PR #2123 and PR #2124 have been integrated into the #2022 continuation branch; latest head is `dc7b3868d89c875a716dd1649ecf8c438054c5dc`.
 - Twenty overlapping or superseded contribution drafts were closed with reconciliation notes; their branches/commit histories remain preserved. #2022 is the only remaining open PR and is still Draft against `main`.
 - This is source integration, not acceptance. Runtime, persistence round-trip, undo/redo, GUI, keyboard/accessibility and engineer acceptance remain pending. No tests or runtime checks were run.
+
+
+## 2026-12-29 — B6.7 per-document revision facility
+- **Revision authority:** Application-owned `RevisionService` owns immutable per-document document/engineering/presentation counters and snapshots them for activation rollback.
+- **Command fence:** document-scoped commands retain their specialized type and carry `document_id` plus `expected_document_revision`; CommandManager history-scope preflight rejects stale revisions before handler invocation.
+- **Transaction boundary:** the outer Application pre-commit hook advances counters once per successful transaction. Rollback restores both revision authority and the persisted SLD metadata value.
+- **History:** undo and redo advance the same document's counters; they do not rewind revision values.
+- **Persistence:** counters are stored in SLD v5 metadata; schema-4 migration initializes missing counters to zero and v5 validation checks the exact revision envelope.
+- **Async boundary:** asynchronous DraftNetwork commit captures the same document revision token before queueing and is checked again by CommandManager on the worker before Core mutation.
+- **Status:** source implementation present on the latest #2022 continuation baseline; no tests/runtime/GUI/save-reopen verification performed. Acceptance remains OPEN.
