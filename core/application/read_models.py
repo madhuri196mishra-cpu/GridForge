@@ -441,6 +441,8 @@ class InstrumentationAcquisitionStatusItemReadModel:
     monitored_point_id: str | None
     physical_source_status: str
     status: str
+    source_terminal_role: str | None = None
+    source_terminal_status: str = "NOT_CONFIGURED"
     consumer_status: str = "NO_CONSUMERS"
     consumers: tuple[SignalEndpointResolutionReadModel, ...] = ()
 
@@ -460,6 +462,18 @@ class InstrumentationAcquisitionStatusItemReadModel:
                 raise ValueError(f"{name} must be a non-empty string or None.")
         if not isinstance(self.physical_source_status, str) or not self.physical_source_status.strip():
             raise ValueError("physical_source_status must be a non-empty string.")
+        if self.source_terminal_role is not None and (
+            not isinstance(self.source_terminal_role, str) or not self.source_terminal_role.strip()
+        ):
+            raise ValueError("source_terminal_role must be a non-empty string or None.")
+        source_terminal_status = str(self.source_terminal_status).strip().upper()
+        if source_terminal_status not in {
+            "NOT_CONFIGURED", "MATCHED", "OWNER_MISMATCH", "TYPE_MISMATCH",
+            "TERMINAL_ROLE_MISSING", "INVALID_REFERENCE", "NOT_APPLICABLE_INTERFACE_SOURCE",
+            "NO_CHANNEL",
+        }:
+            raise ValueError("source_terminal_status is not a supported identity state.")
+        object.__setattr__(self, "source_terminal_status", source_terminal_status)
         consumer_status = str(self.consumer_status).strip().upper()
         if consumer_status not in {"NO_CONSUMERS", "RESOLVED", "UNRESOLVED", "AMBIGUOUS", "MIXED"}:
             raise ValueError("consumer_status is not a supported reconciliation state.")
