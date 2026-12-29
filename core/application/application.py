@@ -98,7 +98,7 @@ from .project_lifecycle import ProjectLifecycleService
 from .project_transition import ProjectTransitionDecision, ProjectTransitionRequired
 from .recovery import ApplicationRecoveryStatus
 from .recovery_artifacts import RecoveryArtifactStore
-from .read_models import (DrawingRegisterEntryReadModel, DrawingRegisterReadModel, ConfigurationReviewReadModel, ElementReadModel, MeasurementChannelReadModel, MeasurementChannelBindingCommissioningReadModel, MeasurementChannelConfigurationReadModel, NetworkReadModel, PhaseDomainEndpointCatalog, ProtectionReadModel, RelayReadModel, SimpleWireReadModel, InstrumentationWiringReadModel, SignalEndpointResolutionReadModel, PhysicalRelayConfigurationReadModel, ProtectionSettingValueReadModel, ProtectionFunctionConfigurationReadModel, ProtectionMeasurementBindingReadModel, ProtectionTCCCurveReadModel)
+from .read_models import (DrawingRegisterEntryReadModel, DrawingRegisterReadModel, ConfigurationReviewReadModel, ElementReadModel, MeasurementChannelReadModel, MeasurementChannelBindingCommissioningReadModel, MeasurementChannelConfigurationReadModel, NetworkReadModel, PhaseDomainEndpointCatalog, ProtectionReadModel, RelayReadModel, SimpleWireReadModel, InstrumentationWiringReadModel, SignalEndpointResolutionReadModel, PhysicalRelayConfigurationReadModel, ProtectionSettingValueReadModel, ProtectionFunctionConfigurationReadModel, ProtectionMeasurementBindingReadModel, ProtectionTCCCurveReadModel, TemperatureSensorTerminalReadModel)
 from .read_service import MeasurementChannelReadService, ProtectionReadService, ReadService, StudyReadService
 from .study_result_export import StudyResultExportService
 from .results import ApplicationResult
@@ -9741,6 +9741,22 @@ class Application:
                 control_signal_mapping=control_mapping,
                 protection_configuration=protection_configuration,
             )
+
+    def read_temperature_sensor_terminals(self) -> tuple[TemperatureSensorTerminalReadModel, ...]:
+        """Return canonical sensor terminal identities for Instrumentation workspace projection."""
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE" or lifecycle.context is None:
+                raise RuntimeError("Temperature sensor terminal reads require an active project.")
+            service = self._temperature_instrument_service
+            if service is None:
+                raise RuntimeError("Application temperature instrument service is not configured.")
+            if (
+                service.project_id != lifecycle.context.project_id
+                or service.activation_generation != lifecycle.activation_generation
+            ):
+                raise RuntimeError("Temperature sensor terminal catalogue is stale for the active project generation.")
+            return service.sensor_terminal_catalog()
 
     def read_temperature_instruments(self):
         """Return the immutable BTD/OTD/WTD inventory for the active project."""
