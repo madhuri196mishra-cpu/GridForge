@@ -25390,3 +25390,11 @@ BranchModelService Line↔Cable replacement now forwards the exact old.equipment
 - v5 connection serialization requires explicit persistent `SLDConnectionIntent` and typed endpoint references. Legacy v4 connections cannot be marked `bound` or assigned Core bindings merely from their old properties; migration must preserve them as non-authoritative/incomplete unless authoritative evidence exists.
 - **Disposition:** Do not switch the active serializer to v5 until the explicit schema-4-to-5 migration, v5 validation, endpoint compatibility mapping and persistence round-trip boundaries are implemented together. This is a save/reopen integrity blocker, not an accepted limitation.
 - Verification: static GitHub source inspection only. No tests/imports/compilation/CI/startup/runtime/GUI/numerical checks.
+
+## 2026-12-29 — SH-11 Phase 1F: Control and Protection live zoom feedback
+
+- Exposed the existing `NavigationController` through a read-only `EngineeringCanvasView.navigation_controller` property for workspace presentation subscribers.
+- Added a zoom percentage to `ControlStatusBar`; ControlWorkspace initializes and updates it from the Ladder view's canonical controller.
+- Added a zoom percentage to `ProtectionStatusPanel`; ProtectionWorkspace initializes and updates it from the Protection canvas's canonical controller.
+- Both workspaces unregister their zoom listeners as explicit disposal steps before disposing the corresponding canvas. No duplicate navigation state or engineering mutation path was added.
+- FBD and Study result visualizations were intentionally excluded from this spatial-canvas tranche; SLD's separate #2109 implementation remains unchanged. Source fetch-back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks.
