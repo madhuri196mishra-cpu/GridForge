@@ -506,11 +506,11 @@ Added an assertion that each injected partial SLD creation failure restores the 
 - Control, measurement, instrumentation, protection and IEC 61850 endpoint types fail closed in the Core-only validator until their owning aggregate validators are connected. They are not coerced into Core terminal identity.
 - Domain validator integration, full v5 structural envelope, v4 migration and active persistence remain open. No tests/runtime checks; acceptance pending.
 
-### 2026-12-29 — B6.7 per-document revision ownership — DESIGN FROZEN, IMPLEMENTATION OPEN
-- Revision authority belongs to Application/RevisionService; SLDService is active-document scoped and transaction-bound; DocumentManager dirty state is projection only.
-- Common SLD commands currently lack target document identity and expected-revision fencing. Post-handler validation is too late to prevent stale writes.
+### 2026-12-29 — B6.7 per-document revision ownership — DESIGN FROZEN, SOURCE IMPLEMENTED
+- Revision authority remains Application/RevisionService; SLDService remains active-document scoped and transaction-bound; DocumentManager dirty state remains projection only.
+- Initial audit finding (remediated by the implementation below): common SLD commands lacked target document identity and expected-revision fencing; post-handler validation was too late to prevent stale writes.
 - Frozen: per-document monotonic document/engineering/presentation counters; every SLD command carries document_id + expected_document_revision; reject stale writes before handler mutation; advance once per successful outer transaction; undo/redo advance rather than rewind; activation rollback and v5 persistence carry revision state.
-- No partial counter code was introduced. Integration must cover dispatch, outer commit, undo/redo and persistence together. Acceptance pending.
+- Integrated source implementation now covers dispatch, outer commit, synchronous/asynchronous DraftNetwork commit, undo/redo and persistence. Verification/acceptance remains OPEN.
 
 
 ### 2026-12-29 — A3.8.1 SLD binding qualification and generation ownership — SOURCE IMPLEMENTED, ACCEPTANCE PENDING
@@ -685,3 +685,17 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Complete A3.12 family-wide creation/deletion/undo/redo reconciliation for all equipment families and non-power domain aggregates.
 - [ ] Verify persistence round-trip, recommission undo/redo, branch replacement undo/redo, and complete SLD engineer journeys when authorized.
 - Source integration complete for the merged tranches; acceptance remains pending. #2022 remains Draft/unmerged into `main`.
+
+
+### B6.7 — Per-document revision ownership and optimistic command fencing (2026-12-29)
+- [x] Add immutable per-document document/engineering/presentation revision values under the existing Application-owned RevisionService.
+- [x] Include per-document revision maps in activation snapshot/restore and clear them only at project boundaries.
+- [x] Attach `document_id` and `expected_document_revision` to the original typed command through an explicit type-preserving scope-copy contract.
+- [x] Reject stale or missing document revisions in CommandManager history-scope preflight before handler execution.
+- [x] Advance counters once in the outer Application transaction boundary; restore metadata and in-memory revision state on rollback.
+- [x] Advance document counters monotonically on undo/redo; persist counters in SLD v5 metadata and validate the v5 envelope.
+- [x] Initialize missing revision counters deterministically to zero in schema-4-to-v5 migration.
+- [x] Capture and recheck the document fence for asynchronous DraftNetwork commit before its worker-side handler runs.
+- [ ] Verify stale-command rejection before mutation, exactly-once revision increments, rollback restoration, undo/redo monotonicity, multi-document isolation and save/reopen.
+- **Status:** SOURCE IMPLEMENTED — VERIFICATION/ACCEPTANCE OPEN. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+- **Contribution branch:** `sh11/b6-7-reconcile-2026-12-29-r3`, based on canonical PR #2022 head `6dab8d2fe84c3f2c3d28f484078c813e8926da87`.
