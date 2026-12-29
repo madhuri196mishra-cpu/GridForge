@@ -98,6 +98,9 @@ class ModelCommandHandlers:
             PUT_PT_IN_SERVICE: self.put_pt_in_service, TAKE_PT_OUT_OF_SERVICE: self.take_pt_out_of_service,
             CREATE_BATTERY: self.create_battery, UPDATE_BATTERY: self.update_battery, DELETE_BATTERY: self.delete_battery,
             PUT_BATTERY_IN_SERVICE: self.put_battery_in_service, TAKE_BATTERY_OUT_OF_SERVICE: self.take_battery_out_of_service,
+            CREATE_RTD: self.create_rtd, UPDATE_RTD: self.update_rtd, DELETE_RTD: self.delete_rtd,
+            CREATE_THERMOCOUPLE: self.create_thermocouple, UPDATE_THERMOCOUPLE: self.update_thermocouple,
+            DELETE_THERMOCOUPLE: self.delete_thermocouple,
         }
         for command_type, handler in tuple(handlers.items()):
             if command_type.startswith("model.create_"):
