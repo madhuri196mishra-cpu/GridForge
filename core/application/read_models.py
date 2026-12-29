@@ -351,6 +351,42 @@ class InstrumentationWiringReadModel:
 
 
 @dataclass(frozen=True, slots=True)
+class TemperatureSensorTerminalReadModel:
+    """Detached canonical Core terminal entry for Instrumentation authoring."""
+
+    project_id: str
+    activation_generation: int
+    equipment_id: str
+    equipment_incarnation_id: str
+    equipment_type: str
+    equipment_name: str
+    terminal_role: str
+    terminal_order: int
+    configuration: str
+    in_service: bool
+    connected: bool
+
+    def __post_init__(self) -> None:
+        for name in ("project_id", "equipment_id", "equipment_incarnation_id", "equipment_type", "equipment_name", "terminal_role", "configuration"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string.")
+            object.__setattr__(self, name, value.strip())
+        if isinstance(self.activation_generation, bool) or not isinstance(self.activation_generation, int) or self.activation_generation < 1:
+            raise ValueError("activation_generation must be positive.")
+        if isinstance(self.terminal_order, bool) or not isinstance(self.terminal_order, int) or self.terminal_order < 0:
+            raise ValueError("terminal_order must be non-negative.")
+        if self.equipment_type not in {"RTD", "THERMOCOUPLE"}:
+            raise ValueError("equipment_type must be RTD or THERMOCOUPLE.")
+        if not isinstance(self.in_service, bool) or not isinstance(self.connected, bool):
+            raise TypeError("in_service and connected must be booleans.")
+
+    @property
+    def canonical_identity(self) -> tuple[str, str]:
+        return self.equipment_id, self.terminal_role
+
+
+@dataclass(frozen=True, slots=True)
 class SignalEndpointResolutionReadModel:
     """Detached resolution status for one canonical signal-consumer endpoint."""
 
@@ -1548,6 +1584,7 @@ __all__ = [
     "PhaseDomainEndpointCatalog",
     "SimpleWireReadModel",
     "InstrumentationWiringReadModel",
+    "TemperatureSensorTerminalReadModel",
     "InstrumentationWiringSchedulesReadModel",
     "ProtectionReadModel",
     "MeasurementChannelReadModel",
