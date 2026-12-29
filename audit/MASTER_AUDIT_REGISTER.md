@@ -3166,3 +3166,7 @@ Reviewed CT secondary-channel and transient-model editors, Transformer staged co
 - Acquisition diagnostic records carry project ID + activation generation and the accessor filters to the active MeasurementChannelService scope, preventing stale diagnostics from leaking across project switches with reused channel IDs.
 - Health evaluation remains on-demand; no polling cadence or background worker was invented. Acquisition readiness remains distinct from field commissioning and Control qualification.
 - Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/accessibility/numerical checks.
+
+## 2026-12-29 — SH-11 A3.24: sensor route and Control/Protection consumer reconciliation
+
+**Status: IMPLEMENTED — SOURCE ONLY; ACCEPTANCE OPEN.** Preserves canonical #2022 A3.20–A3.23 acquisition identity, atomic channel/profile authoring, project-fenced acquisition status and adapter/producer health. Adds immutable sensor terminal/route-health projection and exact MeasurementChannel-to-Control/Protection consumer reconciliation. Instrumentation workspace and Inspector display route, signal/unit and consumer evidence alongside canonical acquisition status. Added inventory/profile dependency events and refresh subscriptions for wiring, Control, Protection and project changes. No engineering records or bindings are automatically mutated. Control source-picker eligibility filtering and engineer acceptance remain pending.
