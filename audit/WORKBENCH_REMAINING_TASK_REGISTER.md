@@ -3933,7 +3933,7 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [x] Add Inspector confirmation dialog, mandatory engineering note, explicit confirmation, and post-dialog activation/document/selection/live-preview revalidation.
 - [ ] Verify migration/save-reopen, generation monotonicity, transaction rollback and undo/redo when authorized.
 - [ ] Verify visual layout, dialog interaction/cancellation, stale-scope blocking and evidence presentation in the running GUI.
-- **Status:** source implementation complete for this tranche; acceptance OPEN. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run. No PRs merged or closed.
+- **Status:** source implementation complete for this tranche; acceptance OPEN. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run. PR #2123 was merged upstream into canonical #2022 on 2026-12-29; this continuation did not perform the merge.
 - **Baseline:** canonical PR #2022 current head at start of batch: `a22c01f337dd0200fa0c4aeba17d677018e4d253`.
 - **Working branch:** `sh11/a3-20-reconcile-2026-12-29-r4`.
 
