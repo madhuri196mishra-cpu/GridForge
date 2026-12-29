@@ -3190,3 +3190,7 @@ Reviewed CT secondary-channel and transient-model editors, Transformer staged co
 - **Correction:** Added immutable project/activation-scoped read-only reconciliation across sensor/interface terminal, exact MeasurementChannel source/terminal, TEMPERATURE signal type, explicit unit, live sample validity and exact Control/Protection endpoint resolution. Inspector and Instrumentation workspace expose diagnostics.
 - **Ownership:** MeasurementChannelService owns channel/sample state; ControlSignalMapping and ProtectionProjectConfiguration own consumers; Application joins detached evidence only.
 - **Verification:** Static source reconciliation and fetch-back only. No tests or runtime/GUI acceptance. Save/reopen, stale-activation and engineer journeys remain open.
+
+## 2026-12-29 — SH-11 A3.22: sensor acquisition and consumer dependency invalidation
+
+**Status: SOURCE IMPLEMENTED — ENGINEER ACCEPTANCE OPEN.** Preserved canonical A3.21 read-only sensor-to-MeasurementChannel and Control/Protection reconciliation. Added project/activation-scoped AcquisitionProfileChanged publication for profile upsert/removal and atomic temperature-channel/profile command history. Instrumentation workspace now refreshes on physical wiring, Protection, Control component/connection/dependency/program and existing sensor/channel/adapter/project events. Refresh invalidates presentation only; no engineering records are changed.
