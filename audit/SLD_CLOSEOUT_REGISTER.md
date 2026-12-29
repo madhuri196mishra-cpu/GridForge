@@ -693,7 +693,7 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [x] Attach `document_id` and `expected_document_revision` to the original typed command through an explicit type-preserving scope-copy contract.
 - [x] Reject stale or missing document revisions in CommandManager history-scope preflight before handler execution.
 - [x] Advance counters once in the outer Application transaction boundary; restore metadata and in-memory revision state on rollback.
-- [x] Advance document counters monotonically on undo/redo; persist counters in SLD v5 metadata and validate the v5 envelope.
+- [x] Advance document counters monotonically on undo; redo refreshes the expected revision and advances once through the normal transaction; persist counters in SLD v5 metadata and validate the v5 envelope.
 - [x] Initialize missing revision counters deterministically to zero in schema-4-to-v5 migration.
 - [x] Capture and recheck the document fence for asynchronous DraftNetwork commit before its worker-side handler runs.
 - [ ] Verify stale-command rejection before mutation, exactly-once revision increments, rollback restoration, undo/redo monotonicity, multi-document isolation and save/reopen.
