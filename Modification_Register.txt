@@ -25409,3 +25409,18 @@ BranchModelService Line↔Cable replacement now forwards the exact old.equipment
 - In-memory legacy equipment IDs serialize only as legacy_unqualified bindings. Connections without an explicit intent serialize as incomplete with legacy endpoint provenance and no Core binding. This prevents accidental Core topology promotion.
 - ProjectPersistenceService._normalize_presentation_collection now applies the active v5 schema constant and schema-dispatched canonical validator through its existing boundary; no duplicate node/connection collections or route owners were introduced.
 - Source fetch-back only. No tests/imports/compilation/CI/startup/runtime/GUI/numerical checks. Project activation and save/reopen acceptance remain pending.
+
+## 2026-12-29 — SH-11 Phase 1F: Control and Protection live zoom feedback
+
+- Exposed the existing `NavigationController` through a read-only `EngineeringCanvasView.navigation_controller` property for workspace presentation subscribers.
+- Added a zoom percentage to `ControlStatusBar`; ControlWorkspace initializes and updates it from the Ladder view's canonical controller.
+- Added a zoom percentage to `ProtectionStatusPanel`; ProtectionWorkspace initializes and updates it from the Protection canvas's canonical controller.
+- Both workspaces unregister their zoom listeners as explicit disposal steps before disposing the corresponding canvas. No duplicate navigation state or engineering mutation path was added.
+- FBD and Study result visualizations were intentionally excluded from this spatial-canvas tranche; SLD's separate #2109 implementation remains unchanged. Source fetch-back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks.
+
+## 2026-12-29 — SH-11 Phase 1F correction: FBD live zoom feedback
+
+- Confirmed `FBDWorkspaceView` owns a spatial `FBDCanvas` through `EngineeringCanvasView`; corrected the earlier exclusion from the common zoom-feedback tranche.
+- Added an accessible `FBDCanvasZoom` percentage readout beside the existing authoring status. It initializes from and subscribes to the existing `NavigationController`.
+- `FBDWorkspaceView.dispose()` removes the zoom listener before disposing the view. No duplicate zoom state, navigation authority or engineering mutation path was added.
+- Source fetch-back only. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks.
