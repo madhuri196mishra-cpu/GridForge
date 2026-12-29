@@ -348,7 +348,6 @@ class ProjectWorkspaceApplicationAdapter:
         """Seed SLDService from every registered document before activating one."""
         documents = tuple(self._lifecycle.documents.documents())
         self._application.sld_service.observe_document_collection(documents)
-        self._application.revision_service.register_documents(documents)
 
     def _ensure_restored_sld_views(self, documents: tuple[Document, ...]) -> None:
         """Ensure every restored SLD document has its canonical logical SLD view."""
