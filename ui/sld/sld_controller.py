@@ -461,7 +461,13 @@ class SLDController:
         if not any(layer.layer_id == layer_id and not layer.locked for layer in document.layers):
             raise ValueError("The target SLD layer is missing or locked.")
         result = self.application.execute(AddSLDNodeCommand(
-            node_id=node.node_id, equipment_id=node.equipment_id, x=node.x, y=node.y, layer_id=layer_id,
+            node_id=node.node_id,
+            equipment_id=node.equipment_id,
+            x=node.x,
+            y=node.y,
+            layer_id=layer_id,
+            authoring=None if node.authoring is None else node.authoring.to_dict(),
+            core_binding=None if node.core_binding is None else node.core_binding.to_dict(),
         ))
         if not result.success:
             raise RuntimeError(result.message)
