@@ -3736,3 +3736,17 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [ ] Validate authoring-terminal and non-Core domain endpoint contracts; complete strict v5 structural/envelope validation and revision/provenance fields.
 - [ ] Complete v4 migration, all live typed-intent paths and active v5 persistence wiring.
 - **Disposition:** B6.5 live-record/endpoint verification source fetched back; exact historical source provenance remains OPEN.
+
+
+### A3.20 — Explicit engineer-confirmed legacy SLD equipment recommission — 2026-12-29
+
+- [x] Add immutable command carrying exact reviewed legacy binding, same logical equipment ID, expected Core incarnation UUID, explicit confirmation and reason note.
+- [x] Resolve the live Core object through ApplicationContext Network identity; reject missing object, stale UUID, logical ID mismatch, noncanonical UUID, and SLD/Core equipment type mismatch.
+- [x] Allocate a new monotonic SLD binding generation only after identity checks pass.
+- [x] Record recommission evidence on the SLD node and register a guarded transaction inverse that restores the exact prior binding/properties only if no intervening edit changed the node.
+- [x] Expose the operation through SLDController; caller must present the logical ID and target incarnation UUID before obtaining confirmation.
+- [ ] Integrate a confirmation/Inspector interaction so users cannot invoke recommission without reviewing the current incarnation details.
+- [ ] Add regression fixtures for stale target, same-ID recreation, type mismatch, undo conflict and redo generation; do not execute in this no-tests tranche.
+- **Verification:** fetched source back and statically reviewed command, service dispatch, identity checks, generation allocation, undo guard and controller boundary. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run; engineering acceptance pending.
+
+- [x] Persist the binding-generation high-water mark in SLD document metadata and restore it on document bind; keep it monotonic across undo and reload.
