@@ -3920,3 +3920,16 @@ A3.8.14 Line/Cable endpoint reconnection status:
 
 
 A3.8.14 source integration note: Application now publishes SLDPresentationChanged alongside TopologyChanged and NetworkChanged for Line/Cable terminal reconnection and paired branch endpoint replacement, carrying the presentation operation and atomicity metadata. Runtime event delivery remains unverified.
+
+
+## 2026-12-29 — SH-11 B6.7 per-document revision ownership
+- [x] Add Application-owned `DocumentRevision` counters for document, engineering and presentation domains.
+- [x] Attach immutable document identity and expected revision to typed commands without reconstructing them as generic commands.
+- [x] Reject stale document command revisions before handler execution.
+- [x] Advance revision counters once at the outer transaction boundary and restore them plus SLD metadata on rollback.
+- [x] Advance document counters on undo/redo without rewinding; persist and validate counters in SLD v5 metadata.
+- [x] Include per-document revision state in activation snapshot/restore and workspace collection registration.
+- [ ] Verify multi-document isolation, stale write refusal, rollback, undo/redo and persistence round-trip when authorized.
+- **Status:** source implementation complete for this tranche; acceptance OPEN. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+- **Baseline:** canonical #2022 head `a22c01f337dd0200fa0c4aeba17d677018e4d253`.
+- **Working branch:** `sh11/b6-7-document-revision-2026-12-29`.
