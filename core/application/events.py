@@ -200,6 +200,39 @@ class AcquisitionAdapterChanged(ApplicationEvent):
 
 
 @dataclass(frozen=True)
+class AcquisitionProfileChanged(ApplicationEvent):
+    """Semantic fact that a project's typed acquisition profile changed."""
+
+    def __init__(
+        self, *, operation: str, profile_id: str, source_id: str, channel_id: str,
+        project_id: str, activation_generation: int,
+    ) -> None:
+        if operation not in {"upsert", "remove"}:
+            raise ValueError("Acquisition profile operation must be upsert or remove.")
+        for name, value in (
+            ("profile_id", profile_id), ("source_id", source_id),
+            ("channel_id", channel_id), ("project_id", project_id),
+        ):
+            if not isinstance(value, str) or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a canonical non-empty string.")
+        if (
+            isinstance(activation_generation, bool)
+            or not isinstance(activation_generation, int)
+            or activation_generation < 1
+        ):
+            raise ValueError("activation_generation must be a positive integer.")
+        super().__init__(
+            "acquisition.profile_changed",
+            {
+                "operation": operation, "profile_id": profile_id,
+                "source_id": source_id, "channel_id": channel_id,
+                "project_id": project_id,
+                "activation_generation": activation_generation,
+            },
+        )
+
+
+@dataclass(frozen=True)
 class MeasurementChannelChanged(ApplicationEvent):
     """Semantic fact that a project's logical measurement-channel definition changed."""
 
@@ -318,6 +351,42 @@ class CTTransientModelChanged(ApplicationEvent):
             payload,
             correlation_id=correlation_id,
             causation_id=causation_id,
+        )
+
+
+@dataclass(frozen=True)
+class TemperatureInstrumentInventoryChanged(ApplicationEvent):
+    """Semantic fact that the active temperature-instrument inventory changed."""
+
+    def __init__(
+        self, *, operation: str, project_id: str, activation_generation: int,
+        changed_collections: tuple[str, ...],
+        correlation_id: UUID | None = None, causation_id: UUID | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        allowed = ("instruments", "interfaces", "alarm_trip_bindings")
+        if operation not in {"execute", "undo", "redo"}:
+            raise ValueError("Temperature inventory operation must be execute, undo or redo.")
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise ValueError("project_id must be a non-empty string.")
+        if (
+            isinstance(activation_generation, bool)
+            or not isinstance(activation_generation, int)
+            or activation_generation < 1
+        ):
+            raise ValueError("activation_generation must be positive.")
+        requested = tuple(changed_collections)
+        if not requested or len(set(requested)) != len(requested) or any(item not in allowed for item in requested):
+            raise ValueError("changed_collections must contain unique known temperature inventory collections.")
+        payload = dict(metadata or {})
+        payload.update({
+            "operation": operation, "project_id": project_id.strip(),
+            "activation_generation": activation_generation,
+            "changed_collections": tuple(name for name in allowed if name in requested),
+        })
+        super().__init__(
+            "temperature.instrument_inventory_changed", payload,
+            correlation_id=correlation_id, causation_id=causation_id,
         )
 
 
@@ -518,7 +587,7 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "ApplicationEvent", "ElementCreated", "ElementRemoved", "ElementUpdated",
-    "TopologyChanged", "NetworkChanged", "SimpleWireConnectionCreated", "SimpleWireConnectionRemoved", "MeasurementChannelChanged", "InstrumentationWiringChanged", "DrawingRegisterChanged", "ProtectionChanged", "CTTransientModelChanged", "SLDPresentationChanged", "OperationCompleted",
+    "TopologyChanged", "NetworkChanged", "SimpleWireConnectionCreated", "SimpleWireConnectionRemoved", "MeasurementChannelChanged", "InstrumentationWiringChanged", "AcquisitionProfileChanged", "TemperatureInstrumentInventoryChanged", "DrawingRegisterChanged", "ProtectionChanged", "CTTransientModelChanged", "SLDPresentationChanged", "OperationCompleted",
     "ProtectionTripRequested",
     "ProjectLoaded", "ProjectSaved", "ProjectClosed", "ProjectTransitionFailed", "DraftChanged",
     "StudyCaseCreated", "StudyQueued", "StudyStarted", "StudyCompleted", "StudyFailed", "StudyCancelled", "ValidationChanged",
