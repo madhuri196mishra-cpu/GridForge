@@ -203,7 +203,7 @@ class RevisionService:
                 engineering = int(any(
                     isinstance(child, Command) and (
                         child.command_type.startswith("model.delete_")
-                        or child.command_type == "connectivity.remove_simple_wire"
+                        or child.command_type.startswith("connectivity.remove_")
                     )
                     for child in children
                 ))
