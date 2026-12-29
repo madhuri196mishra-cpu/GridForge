@@ -2345,6 +2345,9 @@ class ProtectionWorkspace(QWidget):
         self._status = ProtectionStatusPanel(
             application=application, selection_manager=selection_manager, parent=self
         )
+        self._zoom_changed_listener = self._status.set_zoom_level
+        self._canvas.navigation_controller.add_zoom_changed_listener(self._zoom_changed_listener)
+        self._status.set_zoom_level(self._canvas.navigation_controller.get_zoom_level())
 
         # Engineer-facing navigation exposes the canonical function catalogue
         # alongside live relay objects; analysis remains a read-only projection.
@@ -2813,6 +2816,7 @@ class ProtectionWorkspace(QWidget):
             )
             operations.extend((
                 ("Protection explorer", self._explorer.dispose),
+                ("Protection zoom listener", lambda: self._canvas.navigation_controller.remove_zoom_changed_listener(self._zoom_changed_listener)),
                 ("Protection canvas", self._canvas.dispose),
                 ("Protection inspector", self._inspector.dispose),
                 ("Protection zone panel", self._zone_panel.dispose),
