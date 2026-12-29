@@ -3718,3 +3718,5 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [ ] Integrate a confirmation/Inspector interaction so users cannot invoke recommission without reviewing the current incarnation details.
 - [ ] Add regression fixtures for stale target, same-ID recreation, type mismatch, undo conflict and redo generation; do not execute in this no-tests tranche.
 - **Verification:** fetched source back and statically reviewed command, service dispatch, identity checks, generation allocation, undo guard and controller boundary. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run; engineering acceptance pending.
+
+- [x] Persist the binding-generation high-water mark in SLD document metadata and restore it on document bind; keep it monotonic across undo and reload.
