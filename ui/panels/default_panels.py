@@ -1241,9 +1241,9 @@ class PropertiesPanelWidget(QWidget):
         legacy = (
             node is not None
             and bool(getattr(node, "equipment_id", None))
-            and binding is None or (
-                node is not None and bool(getattr(node, "equipment_id", None))
-                and getattr(binding, "qualification", None) == "legacy_unqualified"
+            and (
+                binding is None
+                or getattr(binding, "qualification", None) == "legacy_unqualified"
             )
         )
         matches_target = (
@@ -1383,12 +1383,14 @@ class PropertiesPanelWidget(QWidget):
         """Drop selection IDs from the previous document before rebuilding controls."""
         self._sld_selection_ids = ()
         self._sld_annotations_cleared = False
+        self._refresh_sld_recommission_action(None)
         self._refresh_sld_annotation_controls()
 
     def clear_sld_annotation_controls(self) -> None:
         """Clear document-specific annotation controls when no SLD document is active."""
         self._sld_annotations_cleared = True
         self._sld_selection_ids = ()
+        self._refresh_sld_recommission_action(None)
         self._refresh_symbol_variant_review_controls()
         layout = getattr(self, "_annotation_layout", None)
         if layout is None:
