@@ -116,8 +116,10 @@ class InstrumentationWiringService:
         self._inventory = state.inventory
 
     @staticmethod
-    def _validate_terminal_reference(network: Any, reference: Any) -> None:
-        """Resolve the existing Core identity: equipment ID plus exact role."""
+    def _validate_terminal_reference(
+        network: Any, reference: Any, *, require_sensor_in_service: bool = False
+    ) -> None:
+        """Resolve exact Core identity, incarnation and optional active sensor service state."""
         try:
             equipment = network.get_by_identity(reference.equipment_id)
         except (KeyError, TypeError, ValueError) as exc:
@@ -134,6 +136,15 @@ class InstrumentationWiringService:
             raise ValueError(
                 f"Wiring terminal owner '{reference.equipment_id}' has a different equipment incarnation; "
                 "recommission the physical route endpoint before use."
+            )
+        if (
+            require_sensor_in_service
+            and getattr(equipment, "element_type", None) in {"RTD", "THERMOCOUPLE"}
+            and not bool(getattr(equipment, "in_service", False))
+        ):
+            raise ValueError(
+                f"Active physical route references out-of-service sensor '{reference.equipment_id}'; "
+                "retire or revise the route before treating the endpoint as available."
             )
         terminals = getattr(equipment, "terminals", None)
         if terminals is None:
@@ -241,13 +252,21 @@ class InstrumentationWiringService:
     @classmethod
     def _validate_inventory_terminals(cls, network: Any, inventory: InstrumentationWiringInventory) -> None:
         references = []
+        active_carrier_reference_ids: set[tuple[str, str, str | None]] = set()
         for core in inventory.cores:
             references.extend(core.terminal_path)
+            if core.lifecycle_status in {"PLANNED", "INSTALLED"}:
+                active_carrier_reference_ids.update(item.canonical_identity for item in core.terminal_path)
         for wire in inventory.panel_wires:
             references.extend(wire.terminal_path)
+            if wire.lifecycle_status in {"PLANNED", "INSTALLED"}:
+                active_carrier_reference_ids.update(item.canonical_identity for item in wire.terminal_path)
         for hop in inventory.connection_hops:
             if hop.lifecycle_status in {"PLANNED", "INSTALLED"}:
                 references.extend((hop.from_terminal, hop.to_terminal))
+                active_carrier_reference_ids.update((
+                    hop.from_terminal.canonical_identity, hop.to_terminal.canonical_identity,
+                ))
         references.extend(binding.endpoint.physical_terminal for binding in inventory.endpoint_bindings)
         for circuit in inventory.ct_secondary_circuits:
             references.extend((circuit.s1_terminal, circuit.s2_terminal))
@@ -290,7 +309,10 @@ class InstrumentationWiringService:
                     f"Terminal block reference '{reference.equipment_id}:{reference.terminal_role}' "
                     "must carry a stable terminal_point_id."
                 )
-            cls._validate_terminal_reference(network, reference)
+            cls._validate_terminal_reference(
+                network, reference,
+                require_sensor_in_service=identity in active_carrier_reference_ids,
+            )
 
     @staticmethod
     def _read_value(value: Any) -> Any:
