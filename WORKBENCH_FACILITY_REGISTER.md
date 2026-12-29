@@ -637,3 +637,10 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - Every command must allocate/carry one immutable incarnation token and forward it unchanged through handler and domain service. Every concrete ElectricalObject constructor must accept/forward it to ElectricalObject. Redo must reuse the command payload token. DTO restore must preserve the persisted token. Direct bootstrap/import/engineering construction must be classified as trusted creation, replacement preserving identity, or restoration.
 - Special review items: BranchModelService constructs replacement candidates; measurement service owns CT/CVT; switching service owns four device families; shunt service also creates Capacitor; PT has a dedicated service; RTD/Thermocouple constructors exist outside the main electrical equipment creation command set. Relay and TemperatureInstrument require separate domain-identity decisions.
 - No source/schema changes in A3.15.5. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks. Engineering acceptance pending.
+
+### A3.16 — Core equipment incarnation identity (2026-12-29)
+- Implemented the Core-owned immutable incarnation UUID on ElectricalObject, separate from the logical engineering ID. Ordinary construction allocates a UUID; explicit legacy restore retains an unqualified None state.
+- Extended ModelDTO and canonical Network deserialization to persist and restore qualified incarnation identity while retaining backward compatibility for historical records without the field.
+- This tranche does not yet allocate or propagate command-owned tokens, update every concrete service constructor, or change SLD bindings. Those remain the next coordinated steps.
+- Source files fetched back: core/model/base.py, core/persistence/model_dto.py, core/persistence/network_serializer.py.
+- No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run. Acceptance remains pending.
