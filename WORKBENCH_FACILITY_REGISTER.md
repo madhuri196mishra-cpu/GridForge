@@ -599,3 +599,19 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - Deletion invalidates the active binding; undo restores the captured original Core object/incarnation and prior binding snapshot; redo replays the same creation command and must not accidentally attach an obsolete binding to a different incarnation.
 - Legacy Core DTOs and SLD bindings without incarnation evidence remain legacy-unqualified until controlled recommission/rebind. Visible equipment ID and runtime Network membership token are insufficient substitutes.
 - Design decision only: no schema or source code changed. Next audit maps all equipment creation commands/services and SLD v5 persistence/migration paths before implementation. Source-only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks. Engineering acceptance pending.
+
+### SH-11 VIS-DRAW-01 — annotation clearance from equipment and conductors (2026-12-29)
+
+- **Surface:** SLD annotation layout in dense electrical diagrams.
+- **Implemented:** visible committed/draft equipment, committed/draft wires and phase-domain overlay segments participate in transient annotation collision avoidance; only the owning equipment symbol is excluded for its label.
+- **Ownership:** renderer-only presentation geometry; no persisted-coordinate, endpoint/topology or Core/Application mutation.
+- **Acceptance pending:** dense routes, terminal-block/multiple labels, hidden layers, zoom/high-DPI and viewport-edge clipping. Source fetch-back only; no tests or runtime/GUI checks were run.
+
+
+### SH-11 VIS-DRAW-01 — viewport-edge annotation containment (2026-12-29)
+
+- **Surface:** SLD annotation presentation during pan, zoom and viewport resize.
+- **Implemented:** renderer reads the active viewport scene bounds; NavigationController publishes scroll/zoom changes and GraphicsView publishes resize changes. Non-selectable labels are transiently translated from authored base coordinates to remain inside the viewport, then collision-checked against equipment, wires and higher-priority labels. Selectable terminal-block labels are not translated, preserving drag-to-commit coordinates; they are scaled or hidden until fully in view.
+- **Fallback:** existing scale-down ladder is retained; labels that cannot fit and remain collision-free are temporarily hidden and reevaluated after viewport changes.
+- **Ownership:** renderer/navigation presentation only; no persistent annotation movement, Core/Application mutation or topology changes.
+- **Acceptance pending:** edge/corner labels, tiny viewports, repeated pan/zoom/resize, terminal-block visibility/drag-commit and high-DPI GUI inspection. No tests or runtime/GUI checks were run.
