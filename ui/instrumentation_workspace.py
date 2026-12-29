@@ -53,7 +53,7 @@ class InstrumentationWorkspace(QWidget):
         self._scope_label.setObjectName("InstrumentationProjectScope")
         self._refresh_button = QPushButton("Refresh inventory and acquisition status", self)
         self._refresh_button.clicked.connect(self.refresh)
-        self._table = QTableWidget(0, 29, self)
+        self._table = QTableWidget(0, 31, self)
         self._table.setObjectName("InstrumentationEquipmentTerminalTable")
         self._table.setHorizontalHeaderLabels((
             "Equipment", "Equipment ID", "Equipment incarnation", "Type",
@@ -65,6 +65,7 @@ class InstrumentationWorkspace(QWidget):
             "Physical interface", "Interface quantity", "Interface unit",
             "Installation", "Monitored equipment", "Monitored point",
             "Physical source status", "Acquisition status",
+            "Sensor source terminal", "Source-terminal identity",
             "Control / Protection consumers", "Consumer reconciliation",
         ))
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -163,6 +164,10 @@ class InstrumentationWorkspace(QWidget):
                 (
                     acquisition.status if acquisition is not None
                     else "Unavailable" if acquisition_unavailable else "No status"
+                ),
+                acquisition.source_terminal_role if acquisition is not None and acquisition.source_terminal_role else "—",
+                acquisition.source_terminal_status if acquisition is not None else (
+                    "Unavailable" if acquisition_unavailable else "No status"
                 ),
                 (
                     "; ".join(
