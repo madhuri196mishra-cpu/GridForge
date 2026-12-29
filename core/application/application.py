@@ -6440,6 +6440,29 @@ class Application:
         it never creates a second command/history boundary.
         """
         revision_state = self._revision_service.snapshot_state()
+        if command.document_id is not None:
+            document = self._document_for_revision(command.document_id)
+            revision_key = self._revision_service.DOCUMENT_REVISION_METADATA_KEY
+            previous_metadata = document.metadata
+            had_previous_revision = revision_key in previous_metadata
+            previous_revision_value = previous_metadata.get(revision_key)
+            previous_modified = bool(document.modified)
+            self._revision_service.record_document_mutation(
+                document, command,
+                expected_document_revision=int(command.expected_document_revision),
+            )
+
+            def restore_document_revision_metadata() -> None:
+                if had_previous_revision:
+                    document.set_metadata(revision_key, previous_revision_value)
+                else:
+                    document.remove_metadata(revision_key)
+                if previous_modified:
+                    document.mark_modified()
+                else:
+                    document.mark_clean()
+
+            transaction.record_rollback_finalizer(restore_document_revision_metadata)
         context = self._command_manager.context
         network = getattr(context, "network", None)
         draft_equipment_types = {
@@ -8980,12 +9003,6 @@ class Application:
             command = self._attach_document_revision_scope(command)
             result = self._command_manager.execute(command)
             if result.success:
-                if command.document_id is not None:
-                    document = self._document_for_revision(command.document_id)
-                    self._revision_service.record_document_mutation(
-                        document, command,
-                        expected_document_revision=int(command.expected_document_revision),
-                    )
                 if self._validation_service is not None:
                     self._validation_service.invalidate()
                     self._event_bus.publish(ValidationChanged(metadata={"valid": False, "invalidated": True, **self._project_scope_metadata()}))
