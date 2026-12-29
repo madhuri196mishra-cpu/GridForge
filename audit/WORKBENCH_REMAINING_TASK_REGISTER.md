@@ -4150,3 +4150,20 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Show commissioned sensor/channel status in Instrumentation; expose only valid commissioned MeasurementChannels as Control signal sources.
 - [ ] Complete Control signal mapping, acquisition and commissioning engineer journeys. Do not auto-create MeasurementChannels on sensor creation.
 - **Verification:** source fetch-back only. No tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/accessibility/numerical checks.
+
+### SH-11 — Supplemental RTD/Thermocouple route-health projection (2026-12-29)
+- Added immutable route-health evidence for HEALTHY, DISCONNECTED, OUT_OF_SERVICE, REPLACED, MISSING, STALE and HISTORICAL endpoint states.
+- Preserves canonical #2022 A3.20 sensor acquisition identity/Control bridge; this route-health projection is supplemental and read-only.
+- Status: SOURCE IMPLEMENTED — ACCEPTANCE OPEN.
+
+### SH-11 A3.21 — Sensor / acquisition profile / MeasurementChannel / Control-Protection reconciliation (2026-12-29)
+- Joined canonical Core sensor identity and terminal, route health, A3.20 acquisition profile source/kind/channel, MeasurementChannel source/signal/unit, producer identity and trusted producer health, and exact Control/Protection consumer endpoint resolution.
+- Inspector and Instrumentation workspace display profile, producer health, live sample, route and consumer diagnostics. Static configuration and live producer health remain distinct.
+- Canonical A3.20 producer_id-to-sensor identity guard is preserved. No channels, profiles, signals, consumer bindings or engineering records are automatically created or modified.
+- Status: SOURCE IMPLEMENTED — ACCEPTANCE OPEN.
+
+### SH-11 A3.22 — Temperature signal lifecycle dependency invalidation (2026-12-29)
+- Added TemperatureInstrumentInventoryChanged for execute/undo/redo and AcquisitionProfileChanged for upsert/removal, each carrying exact project/activation and dependency identity.
+- Instrumentation workspace refreshes on sensor Core/network/topology, temperature inventory, acquisition profile, MeasurementChannel, physical wiring, Control, Protection and project lifecycle events.
+- A3.21 read-through reconciliation recomputes from active Application authorities; events invalidate only the visible snapshot and never mutate engineering configuration.
+- Status: SOURCE IMPLEMENTED — ACCEPTANCE OPEN. Event delivery under worker-thread load, acquisition freshness refresh cadence, save/reopen, project switch, undo/redo and engineer acceptance remain pending.
