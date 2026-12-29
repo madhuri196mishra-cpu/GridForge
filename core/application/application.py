@@ -5081,6 +5081,13 @@ class Application:
             self._revision_service.initialize_after_project_merge(topology_revision=merge_topology_revision)
         else:
             self._revision_service.reset_for_project()
+        active_presentation = self.presentation
+        if active_presentation is not None:
+            try:
+                self._revision_service.register_document(active_presentation)
+            except Exception as exc:
+                if transition_error is None:
+                    transition_error = exc
         if self._validation_service is not None:
             self._validation_service.invalidate()
             try:
