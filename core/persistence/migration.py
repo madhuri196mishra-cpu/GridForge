@@ -692,6 +692,16 @@ class _SLDSchema4To5(SLDMigration):
         result = deepcopy(dict(data))
         if result.get("project_id") != project_id:
             raise SLDMigrationError("SLD schema 4-to-5 project_id does not match the owning project.")
+        metadata = result.get("metadata")
+        if not isinstance(metadata, Mapping):
+            raise SLDMigrationError("SLD schema 4-to-5 requires a metadata object.")
+        metadata = deepcopy(dict(metadata))
+        metadata.setdefault("application_document_revision", {
+            "document_revision": 0,
+            "engineering_revision": 0,
+            "presentation_revision": 0,
+        })
+        result["metadata"] = metadata
         model = result.get("model")
         if not isinstance(model, Mapping):
             raise SLDMigrationError("SLD schema 4-to-5 requires a model object.")
@@ -798,6 +808,19 @@ def validate_canonical_sld_v5(data: Mapping[str, Any], *, project_id: str | None
         raise SLDMigrationError("SLD v5 project_id does not match project metadata.")
     if data.get("document_type") != "sld" or not isinstance(data.get("metadata"), Mapping):
         raise SLDMigrationError("SLD v5 document type or metadata is invalid.")
+    document_revision = data["metadata"].get("application_document_revision")
+    if document_revision is not None:
+        expected_revision_fields = {
+            "document_revision", "engineering_revision", "presentation_revision"
+        }
+        if not isinstance(document_revision, Mapping) or set(document_revision) != expected_revision_fields:
+            raise SLDMigrationError("SLD v5 Application document revision metadata has invalid fields.")
+        for field in expected_revision_fields:
+            value = document_revision[field]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise SLDMigrationError(
+                    f"SLD v5 Application document revision {field} must be a non-negative integer."
+                )
     model = data.get("model")
     if not isinstance(model, Mapping) or set(model) != {"nodes", "connections"}:
         raise SLDMigrationError("SLD v5 model requires exactly nodes and connections.")
