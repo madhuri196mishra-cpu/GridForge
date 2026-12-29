@@ -97,6 +97,7 @@ from .services.measurement_channel_service import (
     SolverMeasurementResultAttestation,
 )
 from .services.acquisition_profile_registry import AcquisitionProfileRegistry
+from .events import AcquisitionProfileChanged
 from .services.acquisition_adapter import AcquisitionHealthService, AcquisitionRuntimeService
 from .services.analog_acquisition_service import AnalogAcquisitionService
 from .services.sampled_signal_conditioning_service import SampledSignalConditioningService
@@ -1904,21 +1905,41 @@ def create_application(
 
     def upsert_acquisition_profile(profile: Mapping[str, Any]):
         context = application.project_lifecycle.context
+        lifecycle = application.project_lifecycle
         if context is None or acquisition_profile_registry.project_id != context.project_id:
             raise RuntimeError("Acquisition profile authoring requires the active project's registry.")
-        return acquisition_profile_registry.upsert_profile(
-            profile, network=application.project_lifecycle.network,
+        registered = acquisition_profile_registry.upsert_profile(
+            profile, network=lifecycle.network,
             channels=measurement_channel_service.channels,
         )
+        application._event_bus.publish(AcquisitionProfileChanged(
+            operation="upsert",
+            project_id=context.project_id,
+            activation_generation=lifecycle.activation_generation,
+            profile_id=registered.profile_id,
+            source_id=registered.source_id,
+            channel_id=registered.channel_id,
+        ))
+        return registered
 
     def remove_acquisition_profile(profile_id: str) -> None:
         context = application.project_lifecycle.context
+        lifecycle = application.project_lifecycle
         if context is None or acquisition_profile_registry.project_id != context.project_id:
             raise RuntimeError("Acquisition profile editing requires the active project's registry.")
+        registered = acquisition_profile_registry.require(profile_id)
         acquisition_profile_registry.remove_profile(
-            profile_id, network=application.project_lifecycle.network,
+            profile_id, network=lifecycle.network,
             channels=measurement_channel_service.channels,
         )
+        application._event_bus.publish(AcquisitionProfileChanged(
+            operation="remove",
+            project_id=context.project_id,
+            activation_generation=lifecycle.activation_generation,
+            profile_id=registered.profile_id,
+            source_id=registered.source_id,
+            channel_id=registered.channel_id,
+        ))
 
     def upsert_sampling_filter_profile(binding: Mapping[str, Any]):
         context = application.project_lifecycle.context
