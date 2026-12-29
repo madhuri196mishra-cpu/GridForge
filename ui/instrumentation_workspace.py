@@ -11,7 +11,11 @@ from ui.core.qt import QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout, QWid
 from core.application.events import (
     ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
     NetworkCommitted, ProjectClosed, ProjectLoaded, ProjectTransitionFailed,
-    TopologyChanged,
+    TopologyChanged, MeasurementChannelChanged, InstrumentationWiringChanged,
+    TemperatureInstrumentInventoryChanged, AcquisitionProfileChanged, ProtectionChanged,
+    ControlComponentCreated, ControlComponentUpdated, ControlComponentRemoved,
+    ControlConnectionCreated, ControlConnectionRemoved,
+    ControlDependencyCreated, ControlDependencyRemoved, ControlProgramChanged,
 )
 
 
@@ -20,10 +24,17 @@ class InstrumentationWorkspace(QWidget):
 
     refresh_requested = Signal()
 
+    # The joined view is read-through, never cached. Dependency events
+    # invalidate only this visible snapshot; Application/Core authorities remain unchanged.
     _EVENT_TYPES = (
         ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
         NetworkCommitted, TopologyChanged, ProjectLoaded, ProjectClosed,
-        ProjectTransitionFailed,
+        ProjectTransitionFailed, MeasurementChannelChanged,
+        InstrumentationWiringChanged, TemperatureInstrumentInventoryChanged,
+        AcquisitionProfileChanged, ProtectionChanged, ControlComponentCreated,
+        ControlComponentUpdated, ControlComponentRemoved, ControlConnectionCreated,
+        ControlConnectionRemoved, ControlDependencyCreated, ControlDependencyRemoved,
+        ControlProgramChanged,
     )
 
     def __init__(self, *, application, parent: QWidget | None = None) -> None:
@@ -35,7 +46,7 @@ class InstrumentationWorkspace(QWidget):
         self._subscriptions: list[tuple[type, object]] = []
         self._scope_label = QLabel("Instrumentation inventory", self)
         self._scope_label.setObjectName("InstrumentationProjectScope")
-        self._table = QTableWidget(0, 10, self)
+        self._table = QTableWidget(0, 17, self)
         self._table.setObjectName("InstrumentationEquipmentTerminalTable")
         self._table.setHorizontalHeaderLabels((
             "Equipment", "Equipment ID", "Equipment incarnation", "Type",
@@ -78,6 +89,20 @@ class InstrumentationWorkspace(QWidget):
         self._scope_label.setText(
             f"Project {snapshot.project_id} · activation {snapshot.activation_generation}"
         )
+        try:
+            reconciliations = tuple(self._application.read_temperature_signal_consumer_reconciliation())
+            reconciliation_error = None
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            reconciliations = ()
+            reconciliation_error = str(exc)
+        try:
+            route_records = tuple(self._application.read_temperature_sensor_route_health())
+        except (AttributeError, RuntimeError, TypeError, ValueError, KeyError):
+            route_records = ()
+        by_sensor: dict[str, list[object]] = {}
+        for item in reconciliations:
+            by_sensor.setdefault(item.sensor_equipment_id, []).append(item)
+        by_terminal = {(item.equipment_id, item.terminal_role): item for item in route_records}
         rows = [
             (equipment, terminal)
             for equipment in snapshot.equipment
@@ -85,6 +110,30 @@ class InstrumentationWorkspace(QWidget):
         ]
         self._table.setRowCount(len(rows))
         for row, (equipment, terminal) in enumerate(rows):
+            linked = by_sensor.get(equipment.equipment_id, ())
+            channel_ids = sorted({item.channel_id for item in linked if item.channel_id})
+            signal_units = sorted({
+                f"{item.signal_type or 'Unknown'} · {item.unit or 'Unit not declared'}"
+                for item in linked if item.channel_id
+            })
+            profile_states = sorted({
+                f"{item.acquisition_profile_id or 'No profile'} [{item.acquisition_profile_status}]"
+                for item in linked
+            })
+            producer_states = sorted({
+                f"{item.producer_health_status} · {item.producer_health_quality or 'quality unknown'}"
+                for item in linked
+            })
+            sample_states = sorted({
+                f"{item.sample_validity or 'No sample'} ({'available' if item.sample_available else 'unavailable'})"
+                for item in linked
+            })
+            consumers = sorted({
+                f"{consumer.endpoint_kind.replace('_', ' ').title()}: {consumer.owner_id}/{consumer.port} [{consumer.status}]"
+                for item in linked for consumer in item.consumers
+            })
+            overall = sorted({item.overall_status for item in linked})
+            route = by_terminal.get((equipment.equipment_id, terminal.terminal_role))
             values = (
                 equipment.name,
                 equipment.equipment_id,
@@ -96,9 +145,22 @@ class InstrumentationWorkspace(QWidget):
                 terminal.terminal_role,
                 terminal.terminal_key,
                 "Attached" if terminal.connected else "Unattached",
+                ", ".join(channel_ids) or "Not assigned",
+                "; ".join(signal_units) or "No channel contract",
+                route.status if route is not None else "No route evidence",
+                "; ".join(profile_states) or "No instrument mapping",
+                "; ".join(producer_states) or "No producer health evidence",
+                "; ".join(sample_states) or "No channel sample",
+                "; ".join(consumers) or "No Control/Protection consumer",
+                ", ".join(overall) if overall else (
+                    "Unavailable" if reconciliation_error else "No instrument mapping"
+                ),
             )
             for column, value in enumerate(values):
-                self._table.setItem(row, column, QTableWidgetItem(str(value)))
+                cell = QTableWidgetItem(str(value))
+                if column in {13, 14, 17} and reconciliation_error:
+                    cell.setToolTip(reconciliation_error)
+                self._table.setItem(row, column, cell)
         self._table.resizeColumnsToContents()
 
     def dispose(self) -> None:
