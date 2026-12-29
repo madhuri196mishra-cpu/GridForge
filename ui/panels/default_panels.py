@@ -26,7 +26,7 @@ from ui.projection.projection_state import EngineeringParameterState, Projection
 from ui.creation.creation_context import CreationContext, CreationDraft
 
 from ui.core.qt import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QDoubleValidator, QIntValidator, QFormLayout, QLabel, QLineEdit, Signal,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QPlainTextEdit, QDoubleSpinBox, QDoubleValidator, QIntValidator, QFormLayout, QLabel, QLineEdit, Signal,
     QListWidget, QListWidgetItem, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHBoxLayout, QScrollArea, QWidget, QSize, Qt, QDrag, QMimeData,
     QTableWidget, QTableWidgetItem,
 )
@@ -685,6 +685,15 @@ class PropertiesPanelWidget(QWidget):
         self._commit_network_button.setEnabled(False)
         self._commit_network_button.clicked.connect(self._commit_network)
         action_row.addWidget(self._commit_network_button, 1)
+        self._recommission_button = QPushButton("Recommission legacy identity", footer)
+        self._recommission_button.setObjectName("PropertiesInspectorRecommission")
+        self._recommission_button.setProperty("role", "secondaryAction")
+        self._recommission_button.setToolTip(
+            "Review the live Core incarnation and explicitly recommission this legacy SLD binding."
+        )
+        self._recommission_button.clicked.connect(self._recommission_selected_sld_equipment)
+        self._recommission_button.hide()
+        action_row.addWidget(self._recommission_button, 1)
         footer_layout.addLayout(action_row)
         self._action_footer = footer
         root.addWidget(footer, 0)
@@ -1221,6 +1230,136 @@ class PropertiesPanelWidget(QWidget):
             self.clear_sld_annotation_controls()
             return
         self._refresh_sld_annotation_controls()
+        self._refresh_sld_recommission_action(self.logical_panel.target)
+
+    def _refresh_sld_recommission_action(self, target: Any) -> None:
+        button = getattr(self, "_recommission_button", None)
+        if button is None:
+            return
+        node = self._selected_sld_node()
+        binding = None if node is None else getattr(node, "core_binding", None)
+        legacy = (
+            node is not None
+            and bool(getattr(node, "equipment_id", None))
+            and binding is None or (
+                node is not None and bool(getattr(node, "equipment_id", None))
+                and getattr(binding, "qualification", None) == "legacy_unqualified"
+            )
+        )
+        matches_target = (
+            target is not None and node is not None
+            and str(getattr(target, "object_id", "")) == str(node.equipment_id)
+        )
+        button.setVisible(bool(legacy and matches_target and self._sld_controller is not None))
+
+    def _recommission_selected_sld_equipment(self) -> None:
+        """Require a scoped, explicit engineer review before legacy binding qualification."""
+        target = self.logical_panel.target
+        controller = self._sld_controller
+        if target is None or controller is None:
+            return
+        if not self._inspector_target_scope_is_current(target):
+            return
+        node = self._selected_sld_node()
+        if node is None or not getattr(node, "equipment_id", None):
+            return
+        document = getattr(controller, "active_document", None)
+        if document is None or str(document.document_id) != str(getattr(target, "document_id", "")):
+            if self._validation_label is not None:
+                self._validation_label.setText("Recommission blocked: the selected SLD document is no longer active.")
+                self._validation_label.setProperty("role", "validationError")
+            return
+        try:
+            preview = controller.preview_recommission_equipment_binding(node.node_id)
+        except (RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Recommission preview unavailable: {exc}")
+                self._validation_label.setProperty("role", "validationError")
+            return
+        if (
+            preview.get("project_id") != target.project_id
+            or preview.get("activation_generation") != target.activation_generation
+            or preview.get("document_id") != target.document_id
+            or preview.get("equipment_id") != node.equipment_id
+        ):
+            if self._validation_label is not None:
+                self._validation_label.setText("Recommission blocked: preview identity does not match this Inspector scope.")
+                self._validation_label.setProperty("role", "validationError")
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Recommission legacy SLD equipment identity")
+        dialog.setMinimumWidth(520)
+        dialog_layout = QVBoxLayout(dialog)
+        dialog_layout.addWidget(QLabel(
+            "Review the exact existing SLD equipment identity and the live Core incarnation. "
+            "This action does not change the logical equipment ID.", dialog
+        ))
+        dialog_layout.addWidget(QLabel(f"Logical equipment ID: {preview['equipment_id']}", dialog))
+        dialog_layout.addWidget(QLabel(f"Core incarnation UUID: {preview['incarnation_id']}", dialog))
+        dialog_layout.addWidget(QLabel(f"Equipment type: {preview['element_type']}", dialog))
+        note_editor = QPlainTextEdit(dialog)
+        note_editor.setPlaceholderText("Required: record the engineering basis for this recommission.")
+        note_editor.setMaximumHeight(110)
+        dialog_layout.addWidget(QLabel("Engineer confirmation note", dialog))
+        dialog_layout.addWidget(note_editor)
+        confirmation = QCheckBox(
+            "I have checked the equipment identity and confirm this exact Core incarnation.", dialog
+        )
+        dialog_layout.addWidget(confirmation)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dialog
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        dialog_layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        note = note_editor.toPlainText().strip()
+        if not confirmation.isChecked() or not note:
+            if self._validation_label is not None:
+                self._validation_label.setText(
+                    "Recommission not submitted: explicit confirmation and a non-empty engineer note are required."
+                )
+                self._validation_label.setProperty("role", "validationError")
+            return
+
+        # Revalidate project/document/selection after the modal interaction and
+        # refresh the live identity preview immediately before command submission.
+        if (
+            not self._inspector_target_scope_is_current(target)
+            or self.logical_panel.target is not target
+            or controller.active_document is not document
+            or self._selected_sld_node() is not node
+        ):
+            if self._validation_label is not None:
+                self._validation_label.setText("Recommission cancelled: Inspector selection or project scope changed.")
+                self._validation_label.setProperty("role", "validationError")
+            return
+        try:
+            current = controller.preview_recommission_equipment_binding(node.node_id)
+            if any(current.get(key) != preview.get(key) for key in (
+                "project_id", "activation_generation", "document_id",
+                "equipment_id", "incarnation_id", "element_type", "binding",
+            )):
+                raise ValueError("The reviewed SLD/Core identity changed. Reopen the confirmation and review again.")
+            controller.recommission_equipment_binding(
+                node.node_id,
+                expected_incarnation_id=str(preview["incarnation_id"]),
+                engineer_confirmed=True,
+                confirmation_note=note,
+            )
+        except (RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if self._validation_label is not None:
+                self._validation_label.setText(f"Recommission rejected: {exc}")
+                self._validation_label.setProperty("role", "validationError")
+            return
+        self._render_projection(target)
+        if self._validation_label is not None:
+            self._validation_label.setText(
+                "Legacy SLD binding recommissioned. The confirmed incarnation and audit evidence are shown above."
+            )
+            self._validation_label.setProperty("role", "validationSuccess")
 
     def _selected_sld_node(self) -> Any | None:
         controller = self._sld_controller
@@ -3646,6 +3785,7 @@ class PropertiesPanelWidget(QWidget):
         self._branch_endpoint_replacement_panel.set_target(target)
         self._clear_parameter_controls()
         if target is None:
+            self._refresh_sld_recommission_action(None)
             if self._validation_label is not None:
                 self._validation_label.setText("Select an element to inspect.")
                 self._validation_label.setProperty("role", "validationInfo")
@@ -3667,6 +3807,21 @@ class PropertiesPanelWidget(QWidget):
         assert self._form_layout is not None
         self._form_layout.addRow(QLabel("Identity", self), QLabel(str(target.object_id), self))
         self._form_layout.addRow(QLabel("Type", self), QLabel(str(target.display_type), self))
+        self._refresh_sld_recommission_action(target)
+        selected_sld_node = self._selected_sld_node()
+        if (
+            selected_sld_node is not None
+            and str(getattr(target, "object_id", "")) == str(selected_sld_node.equipment_id)
+        ):
+            recommission_evidence = selected_sld_node.properties.get("identity_recommission")
+            if isinstance(recommission_evidence, Mapping):
+                evidence_text = (
+                    f"Incarnation {recommission_evidence.get('incarnation_id', '—')} "
+                    f"· generation {recommission_evidence.get('binding_revision', '—')}"
+                )
+                self._form_layout.addRow(
+                    QLabel("Recommission evidence", self), QLabel(evidence_text, self)
+                )
         if target.identity_kind in {"terminal_block", "terminal_point", "equipment_terminal"}:
             status_text = "Read-only canonical inventory"
         else:
