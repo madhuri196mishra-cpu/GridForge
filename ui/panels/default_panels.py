@@ -3960,6 +3960,10 @@ class PropertiesPanelWidget(QWidget):
                                 ),
                             )
                             self._form_layout.addRow(
+                                QLabel("Physical source validation", self),
+                                QLabel(acquisition_item.physical_source_status, self),
+                            )
+                            self._form_layout.addRow(
                                 QLabel("Acquisition readiness", self),
                                 QLabel(acquisition_item.status, self),
                             )
