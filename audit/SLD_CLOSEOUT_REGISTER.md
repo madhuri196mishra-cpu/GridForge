@@ -621,3 +621,18 @@ A3.8.8 — Core-to-SLD connection reconciliation audit
 - Bus-ended leads remain explicitly incomplete/unbound until the canonical Bus terminal-point identity is available. The opposite lead may still receive a valid binding. The audit now distinguishes intentional incomplete lead state from a missing binding and checks bound intent consistency.
 - No new Core topology records are created for the SLD leads. Existing route geometry and paired-link identities remain the sole SLD route representation.
 - Source fetch-back only. Undo/redo, project activation audit, save/reopen and engineering acceptance remain pending. No tests/imports/compilation/CI/startup/runtime/GUI/numerical checks; no PRs merged.
+
+
+### A3.19/A3.20 — Legacy SLD equipment binding recommission (2026-12-29)
+- [x] Preserve typed `core_binding` on schema-4 SLD node serialization/deserialization and carry existing binding evidence through schema-4-to-v5 migration without manufacturing an incarnation UUID.
+- [x] Preserve node authoring and binding payloads when the SLD controller adds a node through the Application command boundary.
+- [x] Add immutable engineer-confirmed recommission command and SLDService dispatch.
+- [x] Recheck exact selected node, retained logical equipment ID, legacy binding snapshot, live Core incarnation UUID and explicit equipment-type agreement before qualification.
+- [x] Persist a monotonic binding-generation high-water mark in SLD document metadata; guarded inverse refuses to overwrite later node/binding/evidence changes.
+- [x] Add Application-owned detached identity preview and controller forwarding; UI receives no live Core object.
+- [x] Add Properties Inspector confirmation with displayed logical ID/incarnation UUID/type, mandatory engineer note, explicit confirmation and post-dialog project/activation/document/selection/identity revalidation.
+- [ ] Execute schema migration/save-reopen and undo/redo verification when authorized.
+- [ ] Verify Inspector dialog behavior, cancellation, stale-scope refusal, error presentation and audit evidence in the running GUI.
+- [ ] Complete engineer review and acceptance.
+- **Status:** SOURCE IMPLEMENTED — NOT ACCEPTED. Source fetch-back/static inspection only. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+- **Contribution:** Madhuri fork branch `sh11/a3-20-reconcile-2026-12-29-r2`, based on canonical PR #2022 head `8ebd5e82c9724fa841a1c2f90e1114585a04fd4a`. No merge/closure performed.
