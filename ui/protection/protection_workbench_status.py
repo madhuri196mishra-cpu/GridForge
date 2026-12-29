@@ -464,10 +464,18 @@ class ProtectionStatusPanel(QGroupBox):
         self._selection_manager = selection_manager
         self._summary = QLabel("Protection status has not been refreshed.", self)
         self._summary.setWordWrap(True)
+        self._zoom = QLabel("Canvas zoom: 100%", self)
+        self._zoom.setObjectName("ProtectionCanvasZoom")
+        self._zoom.setAccessibleName("Protection canvas zoom")
         layout = QVBoxLayout(self)
         layout.addWidget(self._summary)
+        layout.addWidget(self._zoom)
         self._selection_manager.selection_changed.connect(self._on_selection_changed)
         self.refresh()
+
+    def set_zoom_level(self, level: float) -> None:
+        """Project the canonical Protection canvas scale as a percentage."""
+        self._zoom.setText(f"Canvas zoom: {int(round(float(level) * 100.0))}%")
 
     def _on_selection_changed(self, _selected: Any) -> None:
         self.refresh()
