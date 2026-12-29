@@ -3149,3 +3149,15 @@ Reviewed CT secondary-channel and transient-model editors, Transformer staged co
 - The Application registry is instantiated before initial CommandManager composition; new command participates in instrumentation revision and MeasurementChannelChanged event publication.
 - No automatic MeasurementChannel creation on equipment insertion. Physical terminals and wiring ownership remain unchanged.
 - Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/accessibility/numerical checks.
+
+## 2026-12-29 — SH-11 supplemental RTD/Thermocouple route-health projection
+
+**Status: IMPLEMENTED — SOURCE ONLY; ACCEPTANCE OPEN.** Added immutable active/historical sensor terminal route-health evidence, including disconnected, out-of-service, replaced, missing and stale identities. Preserves canonical #2022 A3.20 acquisition identity/Control bridge and A3.21 atomic channel/profile authoring; no Core or wiring data is mutated.
+
+## 2026-12-29 — SH-11 A3.21-C: Control/Protection consumer reconciliation
+
+**Status: IMPLEMENTED — SOURCE ONLY; ACCEPTANCE OPEN.** Added a project/activation-fenced read-only join across canonical sensor terminals and route health, MeasurementChannel source/signal/unit/sample, and exact Control/Protection consumer endpoints. Reuses canonical A3.21 acquisition readiness/profile/adapter read model and producer identity guard; no duplicate acquisition authority or binding mutation. Control source-picker eligibility filtering remains a separate acceptance item.
+
+## 2026-12-29 — SH-11 A3.22: dependency invalidation
+
+**Status: IMPLEMENTED — SOURCE ONLY; ACCEPTANCE OPEN.** Added semantic events for temperature inventory execute/undo/redo, acquisition profile upsert/removal and runtime adapter registration/removal. Instrumentation workspace refreshes on sensor, inventory, profile, adapter, channel, wiring, Control, Protection and project lifecycle changes, and fences all joined snapshots to one project activation. Sample freshness refresh cadence and engineer acceptance remain pending.
