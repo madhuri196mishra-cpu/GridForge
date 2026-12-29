@@ -5081,13 +5081,22 @@ class Application:
             self._revision_service.initialize_after_project_merge(topology_revision=merge_topology_revision)
         else:
             self._revision_service.reset_for_project()
-        active_presentation = self.presentation
-        if active_presentation is not None:
-            try:
-                self._revision_service.register_document(active_presentation)
-            except Exception as exc:
-                if transition_error is None:
-                    transition_error = exc
+        try:
+            lifecycle = self.project_lifecycle
+            configuration = lifecycle.capture_presentation_configuration()
+            collection_provider = configuration.collection_snapshot_provider
+            if callable(collection_provider):
+                collection = collection_provider()
+                revision_documents = tuple(getattr(collection, "documents", ()))
+            else:
+                revision_documents = ()
+            active_presentation = self.presentation
+            if not revision_documents and active_presentation is not None:
+                revision_documents = (active_presentation,)
+            self._revision_service.register_documents(revision_documents)
+        except Exception as exc:
+            if transition_error is None:
+                transition_error = exc
         if self._validation_service is not None:
             self._validation_service.invalidate()
             try:
