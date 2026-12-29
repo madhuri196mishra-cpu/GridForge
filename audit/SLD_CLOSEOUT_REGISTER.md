@@ -655,7 +655,7 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Verify Inspector dialog behavior, cancellation, stale-scope refusal, error presentation and audit evidence in the running GUI.
 - [ ] Complete engineer review and acceptance.
 - **Status:** SOURCE IMPLEMENTED — NOT ACCEPTED. Source fetch-back/static inspection only. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
-- **Contribution:** Madhuri fork branch `sh11/a3-20-reconcile-2026-12-29-r4`, based on canonical PR #2022 head `a22c01f337dd0200fa0c4aeba17d677018e4d253`. No merge/closure performed.
+- **Contribution:** Madhuri fork branch `sh11/a3-20-reconcile-2026-12-29-r4`, based on canonical PR #2022 head `a22c01f337dd0200fa0c4aeba17d677018e4d253`. PR #2123 was merged upstream on 2026-12-29; this continuation did not perform the merge.
 
 - [x] Include recommission in the existing locked-layer mutation preflight; locked SLD nodes cannot be identity-qualified through this command.
 
@@ -676,3 +676,16 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [x] Audit branch projections for legacy-unqualified and mismatched incarnation bindings.
 - [ ] Verify Line↔Cable replacement, same-ID recreation rejection, undo/redo and multi-document save/reopen when authorized.
 - Source-only; acceptance pending.
+
+
+### B6.7 — Per-document revision ownership and optimistic command fencing (2026-12-29)
+- [x] Add immutable per-document document/engineering/presentation revision values under the existing Application-owned RevisionService.
+- [x] Include per-document revision maps in activation snapshot/restore and clear them only at project boundaries.
+- [x] Attach `document_id` and `expected_document_revision` to the original typed command through an explicit type-preserving scope-copy contract.
+- [x] Reject stale or missing document revisions in CommandManager history-scope preflight before handler execution.
+- [x] Advance counters once in the outer Application transaction boundary; restore metadata and in-memory revision state on rollback.
+- [x] Advance document counters monotonically on undo/redo; persist counters in SLD v5 metadata and validate the v5 envelope.
+- [x] Initialize missing revision counters deterministically to zero in schema-4-to-v5 migration.
+- [ ] Verify stale-command rejection before mutation, exactly-once revision increments, rollback restoration, undo/redo monotonicity, multi-document isolation and save/reopen.
+- **Status:** SOURCE IMPLEMENTED — VERIFICATION/ACCEPTANCE OPEN. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+- **Contribution branch:** `sh11/b6-7-reconcile-2026-12-29-r2`, based on canonical PR #2022 head `dc7b3868d89c875a716dd1649ecf8c438054c5dc`.
