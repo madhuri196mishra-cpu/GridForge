@@ -3818,3 +3818,18 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [ ] Complete comprehensive annotation/layer and package-level structural acceptance review.
 - [ ] Verify project activation, document switching, and save/reopen preserve binding generations and connection intent.
 - Status: source integration committed; runtime and engineering acceptance remain open.
+
+## 2026-12-29 — SH-11 Phase 1F: live zoom feedback for Control and Protection
+
+- Added a read-only `EngineeringCanvasView.navigation_controller` accessor; the existing `NavigationController` remains the sole zoom authority.
+- Control Ladder and Protection now subscribe their existing status presentation to zoom-change notifications and initialize from the controller's current scale. The displayed percentage therefore follows wheel, toolbar and fit/reset navigation paths already published by the controller.
+- Listener removal is an explicit retryable workspace-disposal step and runs before each canvas disposes its navigation controller. No second zoom state, command, persistence field or engineering mutation path was introduced.
+- FBD is not included in this tranche: its editor is not yet evidenced as an `EngineeringCanvasView` spatial viewport. Study charts/tables remain outside this canvas zoom contract. SLD's existing #2109 status-strip implementation is preserved and not duplicated.
+- Source-only fetch-back review; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks. GUI acceptance remains open for Control/Protection wheel, toolbar, fit/reset, workspace transitions and disposal. SH-11 remains PARTIAL.
+
+### SH-11 Phase 1F correction — FBD spatial canvas included (2026-12-29)
+
+- Corrected the earlier exclusion: `FBDWorkspaceView` constructs `EngineeringCanvasView(FBDCanvas)`, so FBD is a spatial engineering canvas using the shared `NavigationController`.
+- Added a read-only zoom percentage beside the existing FBD authoring status. It initializes from the controller's current scale and follows its zoom-change notifications; page-fit continues to use the same controller.
+- The FBD listener is explicitly unregistered before `EngineeringCanvasView.dispose()`. No additional zoom authority, command, persisted setting or authoring mutation was introduced.
+- Studies result charts/tables remain outside the spatial-canvas contract. SLD continues to use its existing #2109 status strip. GUI acceptance remains open; source-only review, no tests/runtime/GUI checks. SH-11 remains PARTIAL.
