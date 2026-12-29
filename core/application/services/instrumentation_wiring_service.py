@@ -128,6 +128,13 @@ class InstrumentationWiringService:
             raise ValueError(
                 f"Wiring terminal owner '{reference.equipment_id}' resolved to a different Core identity."
             )
+        if reference.equipment_incarnation_id is not None and getattr(
+            equipment, "equipment_incarnation_id", None
+        ) != reference.equipment_incarnation_id:
+            raise ValueError(
+                f"Wiring terminal owner '{reference.equipment_id}' has a different equipment incarnation; "
+                "recommission the physical route endpoint before use."
+            )
         terminals = getattr(equipment, "terminals", None)
         if terminals is None:
             raise ValueError(
