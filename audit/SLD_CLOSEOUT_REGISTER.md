@@ -641,3 +641,15 @@ A3.8.8 — Core-to-SLD connection reconciliation audit
 
 
 A3.8.14 source integration note: Application now publishes SLDPresentationChanged alongside TopologyChanged and NetworkChanged for Line/Cable terminal reconnection and paired branch endpoint replacement, carrying the presentation operation and atomicity metadata. Runtime event delivery remains unverified.
+
+
+### B6.7 — Per-document revision ownership and optimistic command fencing (2026-12-29)
+- [x] Add immutable per-document document/engineering/presentation revision values under the existing Application-owned RevisionService.
+- [x] Include per-document revision maps in activation snapshot/restore and clear them only at project boundaries.
+- [x] Attach `document_id` and `expected_document_revision` to the original typed command through an explicit type-preserving scope-copy contract.
+- [x] Reject stale or missing document revisions in CommandManager history-scope preflight before handler execution.
+- [x] Advance counters once in the outer Application transaction boundary; restore metadata and in-memory revision state on rollback.
+- [x] Advance document counters monotonically on undo/redo; persist counters in SLD v5 metadata and validate the v5 envelope.
+- [ ] Verify stale-command rejection before mutation, exactly-once revision increments, rollback restoration, undo/redo monotonicity, multi-document isolation and save/reopen.
+- **Status:** SOURCE IMPLEMENTED — VERIFICATION/ACCEPTANCE OPEN. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+- **Contribution branch:** `sh11/b6-7-document-revision-2026-12-29`, based on canonical PR #2022 head `a22c01f337dd0200fa0c4aeba17d677018e4d253`.
