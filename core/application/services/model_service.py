@@ -24,6 +24,7 @@ from core.application.services.solar_model_service import SolarModelService
 from core.application.services.synchronous_machine_model_service import SynchronousMachineModelService
 from core.application.services.switching_model_service import SwitchingModelService
 from core.application.services.transformer_model_service import TransformerModelService
+from core.application.services.temperature_sensor_model_service import TemperatureSensorModelService
 from core.application.transaction import Transaction
 from core.model.breaker import Breaker
 from core.model.breaker import Breaker
@@ -63,6 +64,7 @@ class ModelService(ModelServiceSupport):
         self._measurement_service = MeasurementModelService(network)
         self._pt_service = PTModelService(network)
         self._battery_service = BatteryModelService(network)
+        self._temperature_sensor_service = TemperatureSensorModelService(network)
 
     @property
     def bus_service(self): return self._bus_service
@@ -88,6 +90,8 @@ class ModelService(ModelServiceSupport):
     def pt_service(self): return self._pt_service
     @property
     def battery_service(self): return self._battery_service
+    @property
+    def temperature_sensor_service(self): return self._temperature_sensor_service
     @property
     def line_service(self): return self._line_service
     @property
@@ -183,6 +187,12 @@ class ModelService(ModelServiceSupport):
     def delete_battery(self, **kwargs): return self._battery_service.delete_battery(**kwargs)
     def put_battery_in_service(self, **kwargs): return self._battery_service.put_battery_in_service(**kwargs)
     def take_battery_out_of_service(self, **kwargs): return self._battery_service.take_battery_out_of_service(**kwargs)
+    def create_rtd(self, **kwargs): return self._temperature_sensor_service.create_rtd(**kwargs)
+    def update_rtd(self, **kwargs): return self._temperature_sensor_service.update_rtd(**kwargs)
+    def delete_rtd(self, **kwargs): return self._temperature_sensor_service.delete_rtd(**kwargs)
+    def create_thermocouple(self, **kwargs): return self._temperature_sensor_service.create_thermocouple(**kwargs)
+    def update_thermocouple(self, **kwargs): return self._temperature_sensor_service.update_thermocouple(**kwargs)
+    def delete_thermocouple(self, **kwargs): return self._temperature_sensor_service.delete_thermocouple(**kwargs)
 
 
 __all__ = ["ModelService"]
