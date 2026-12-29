@@ -506,11 +506,11 @@ Added an assertion that each injected partial SLD creation failure restores the 
 - Control, measurement, instrumentation, protection and IEC 61850 endpoint types fail closed in the Core-only validator until their owning aggregate validators are connected. They are not coerced into Core terminal identity.
 - Domain validator integration, full v5 structural envelope, v4 migration and active persistence remain open. No tests/runtime checks; acceptance pending.
 
-### 2026-12-29 — B6.7 per-document revision ownership — DESIGN FROZEN, IMPLEMENTATION OPEN
+### 2026-12-29 — B6.7 per-document revision ownership — DESIGN FROZEN, SOURCE IMPLEMENTED
 - Revision authority belongs to Application/RevisionService; SLDService is active-document scoped and transaction-bound; DocumentManager dirty state is projection only.
 - Common SLD commands currently lack target document identity and expected-revision fencing. Post-handler validation is too late to prevent stale writes.
 - Frozen: per-document monotonic document/engineering/presentation counters; every SLD command carries document_id + expected_document_revision; reject stale writes before handler mutation; advance once per successful outer transaction; undo/redo advance rather than rewind; activation rollback and v5 persistence carry revision state.
-- No partial counter code was introduced. Integration must cover dispatch, outer commit, undo/redo and persistence together. Acceptance pending.
+- The coherent dispatch/outer-commit/undo-redo/v5-persistence implementation is now recorded in the later B6.7 closeout entry. Verification and acceptance remain OPEN.
 
 
 ### 2026-12-29 — A3.8.1 SLD binding qualification and generation ownership — SOURCE IMPLEMENTED, ACCEPTANCE PENDING
