@@ -44,6 +44,7 @@ from .transformer_configuration_editor import TransformerConfigurationEditor
 from .ct_secondary_channel_editor import CTSecondaryChannelEditor
 from .ct_secondary_circuit_panel import CTSecondaryCircuitPanel
 from .instrumentation_wiring_schedule_export_panel import InstrumentationWiringScheduleExportPanel
+from ui.instrumentation_sensor_terminal_picker import InstrumentationSensorTerminalPickerAdapter, InstrumentationTerminalChoice
 from .ct_transient_model_editor import CTTransientModelEditor
 from .voltage_transformer_secondary_circuit_panel import VoltageTransformerSecondaryCircuitPanel
 from .branch_conductor_configuration_editor import BranchConductorConfigurationEditor
@@ -2565,6 +2566,62 @@ class PropertiesPanelWidget(QWidget):
         )
         layout.addRow(add_jumper)
 
+        # Sensor-only Core terminals are selected from the Application read model;
+        # they are not represented by synthetic SLD nodes.
+        layout.addRow(QLabel("RTD / Thermocouple physical terminal picker", self))
+        sensor_terminal_picker = QComboBox(self)
+        sensor_terminal_picker.setObjectName("InstrumentationSensorTerminalPicker")
+        sensor_terminal_picker.addItem("Select a commissioned sensor terminal…", None)
+        sensor_picker_adapter = InstrumentationSensorTerminalPickerAdapter()
+        sensor_read_models = ()
+        try:
+            sensor_read_models = controller.application.read_temperature_sensor_terminals()
+            lifecycle = controller.application.project_lifecycle
+            sensor_choices = sensor_picker_adapter.choices(
+                sensor_read_models,
+                project_id=lifecycle.context.project_id,
+                activation_generation=lifecycle.activation_generation,
+            )
+            for choice in sensor_choices:
+                state = "in service" if choice.in_service else "out of service"
+                sensor_terminal_picker.addItem(f"{choice.label} · {state}", choice)
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            sensor_terminal_picker.addItem(f"Sensor terminal list unavailable: {exc}", None)
+        layout.addRow("Canonical sensor terminal", sensor_terminal_picker)
+
+        def append_selected_sensor_terminal(target: QLineEdit) -> None:
+            choice = sensor_terminal_picker.currentData()
+            if not isinstance(choice, InstrumentationTerminalChoice):
+                if self._validation_label is not None:
+                    self._validation_label.setText("Select an available RTD/Thermocouple terminal first.")
+                return
+            try:
+                application = controller.application
+                lifecycle = application.project_lifecycle
+                current_models = application.read_temperature_sensor_terminals()
+                reference = sensor_picker_adapter.resolve_selection(
+                    choice, current_models,
+                    project_id=lifecycle.context.project_id,
+                    activation_generation=lifecycle.activation_generation,
+                )
+                fragment = "|".join((reference.equipment_id, reference.terminal_role, reference.designation))
+                existing = target.text().strip()
+                identities = {
+                    tuple(part.strip() for part in entry.split("|")[:2])
+                    for entry in existing.split(";") if entry.strip()
+                }
+                if (reference.equipment_id, reference.terminal_role) in identities:
+                    raise ValueError("Selected sensor terminal is already present in this route path.")
+                target.setText(f"{existing}; {fragment}" if existing else fragment)
+            except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+                if self._validation_label is not None:
+                    self._validation_label.setText(f"Sensor terminal selection rejected: {exc}")
+
+        append_sensor_to_jumper = QPushButton("Append Sensor to Panel-Wire Path", self)
+        append_sensor_to_jumper.setObjectName("AppendSensorTerminalToPanelWirePath")
+        append_sensor_to_jumper.clicked.connect(lambda _=False, target=jumper_path: append_selected_sensor_terminal(target))
+        layout.addRow(append_sensor_to_jumper)
+
         layout.addRow(QLabel("Revise an existing physical carrier route", self))
         revise_kind = QComboBox(self)
         revise_kind.addItem("Cable core", CarrierKind.CABLE_CORE.value)
@@ -2636,6 +2693,16 @@ class PropertiesPanelWidget(QWidget):
             )
         )
         layout.addRow(revise_route)
+        append_sensor_to_revised_route = QPushButton("Append Selected Sensor to Revised Route", self)
+        append_sensor_to_revised_route.setObjectName("AppendSensorTerminalToRevisedRoute")
+        append_sensor_to_revised_route.setToolTip(
+            "Append the currently selected, revalidated RTD/Thermocouple terminal to the "
+            "complete replacement route. The route is not changed until Revise Existing Route is committed."
+        )
+        append_sensor_to_revised_route.clicked.connect(
+            lambda _=False, target=revise_path: append_selected_sensor_terminal(target)
+        )
+        layout.addRow(append_sensor_to_revised_route)
 
         retire_carrier = QPushButton("Retire Selected Physical Carrier", self)
         retire_carrier.setObjectName("RetirePhysicalCarrier")
