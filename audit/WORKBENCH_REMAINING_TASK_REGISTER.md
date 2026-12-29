@@ -4148,3 +4148,10 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - Properties Inspector and dedicated Instrumentation workspace show per-instrument channel, source status, signal/unit, sample validity, route health, consumer endpoints and diagnostics.
 - No channels, signals, consumer bindings or engineering records are created or modified.
 - Status: SOURCE IMPLEMENTED — ACCEPTANCE OPEN. Save/reopen, project-switch, stale-activation and engineer acceptance remain pending.
+
+### SH-11 A3.22 — Temperature signal lifecycle dependency invalidation (2026-12-29)
+- Added TemperatureInstrumentInventoryChanged semantic event with exact changed-collection scope, project/activation provenance, command correlation and execute/undo/redo operation.
+- Instrumentation workspace now refreshes on temperature inventory, MeasurementChannel, physical wiring, Control component/connection/program/dependency, Protection, Core equipment/network/topology and project activation/closure changes.
+- A3.21 read-through reconciliation is rebuilt from active Application authorities; no cache, consumer binding or engineering data is mutated.
+- Reconciled canonical equipment-local terminal display index in ReadService.
+- Status: SOURCE IMPLEMENTED — ACCEPTANCE OPEN. Event delivery, worker-thread load, save/reopen, project switch, undo/redo and engineer acceptance remain pending.
