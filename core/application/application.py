@@ -9718,6 +9718,12 @@ class Application:
                     health_unavailable = True
             else:
                 health_unavailable = True
+            # Resolve persisted Control/Protection consumers once and join by exact channel ID.
+            consumer_resolutions = self.resolve_instrumentation_signal_endpoints()
+            consumers_by_channel: dict[str, list[SignalEndpointResolutionReadModel]] = {}
+            for endpoint in consumer_resolutions:
+                if endpoint.channel_id is not None:
+                    consumers_by_channel.setdefault(endpoint.channel_id, []).append(endpoint)
             items: list[InstrumentationAcquisitionStatusItemReadModel] = []
 
             for equipment in equipment_snapshot.equipment:
@@ -9770,7 +9776,35 @@ class Application:
                 monitored_equipment_id = None
                 monitored_point_id = None
                 physical_source_status = "NO_CHANNEL"
+                source_terminal_role = None
+                source_terminal_status = "NO_CHANNEL"
                 if channel_configuration is not None:
+                    if channel_configuration.source_reference is not None:
+                        source_terminal_status = "NOT_APPLICABLE_INTERFACE_SOURCE"
+                    else:
+                        reference = channel_configuration.source_terminal_reference
+                        if reference is None:
+                            source_terminal_status = "NOT_CONFIGURED"
+                        elif str(reference.get("kind", "")).casefold() != "terminal":
+                            source_terminal_status = "INVALID_REFERENCE"
+                        else:
+                            source_owner = reference.get("object_id")
+                            source_terminal_role = reference.get("terminal_role")
+                            source_equipment_type = reference.get("equipment_type")
+                            if source_owner != equipment.equipment_id:
+                                source_terminal_status = "OWNER_MISMATCH"
+                            elif (
+                                source_equipment_type is not None
+                                and str(source_equipment_type).strip().upper() != equipment.equipment_type.upper()
+                            ):
+                                source_terminal_status = "TYPE_MISMATCH"
+                            elif not isinstance(source_terminal_role, str) or not any(
+                                terminal.terminal_role == source_terminal_role
+                                for terminal in equipment.terminals
+                            ):
+                                source_terminal_status = "TERMINAL_ROLE_MISSING"
+                            else:
+                                source_terminal_status = "MATCHED"
                     if channel_configuration.source_reference is None:
                         physical_source_status = (
                             "CORE_TERMINAL_SOURCE"
@@ -9841,7 +9875,9 @@ class Application:
                     adapter_id is not None and registered_adapter_id == adapter_id
                 )
                 if profile is not None and channel_configuration is not None:
-                    if physical_source_status not in {"PHYSICAL_SOURCE_VALIDATED", "CORE_TERMINAL_SOURCE"}:
+                    if source_terminal_status not in {"MATCHED", "NOT_APPLICABLE_INTERFACE_SOURCE"}:
+                        status = "SOURCE_TERMINAL_" + source_terminal_status
+                    elif physical_source_status not in {"PHYSICAL_SOURCE_VALIDATED", "CORE_TERMINAL_SOURCE"}:
                         status = physical_source_status
                     elif registered_adapter_id is not None and registered_adapter_id != adapter_id:
                         status = "ADAPTER_IDENTITY_MISMATCH"
@@ -9897,6 +9933,20 @@ class Application:
                     monitored_point_id=monitored_point_id,
                     physical_source_status=physical_source_status,
                     status=status,
+                    source_terminal_role=source_terminal_role,
+                    source_terminal_status=source_terminal_status,
+                    consumers=tuple(consumers_by_channel.get(channel_id, ())) if channel_id is not None else (),
+                    consumer_status=(
+                        "NO_CONSUMERS"
+                        if not consumers_by_channel.get(channel_id, ())
+                        else "RESOLVED"
+                        if all(item.status == "RESOLVED" for item in consumers_by_channel[channel_id])
+                        else "AMBIGUOUS"
+                        if all(item.status == "AMBIGUOUS" for item in consumers_by_channel[channel_id])
+                        else "UNRESOLVED"
+                        if all(item.status == "UNRESOLVED" for item in consumers_by_channel[channel_id])
+                        else "MIXED"
+                    ) if channel_id is not None else "NO_CONSUMERS",
                 ))
             return InstrumentationAcquisitionStatusReadModel(
                 project_id=project_id,
