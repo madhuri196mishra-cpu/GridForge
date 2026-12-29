@@ -132,6 +132,12 @@ class TemperatureInstrumentService:
                 configuration = getattr(configuration_value, "value", configuration_value)
                 if not isinstance(configuration, str) or not configuration.strip():
                     raise ValueError(f"Sensor {equipment.id!r} has no canonical configuration.")
+                incarnation_id = equipment.equipment_incarnation_id
+                if not isinstance(incarnation_id, str) or not incarnation_id.strip():
+                    raise ValueError(
+                        f"Sensor {equipment.id!r} has no qualified equipment incarnation; "
+                        "recommission it before using it as a new physical route endpoint."
+                    )
                 for order, terminal in enumerate(tuple(getattr(equipment, "terminals", ()))):
                     if getattr(terminal, "owner", None) is not equipment:
                         raise ValueError(f"Sensor terminal {equipment.id!r}:{getattr(terminal, 'role', None)!r} has a mismatched Core owner.")
@@ -142,7 +148,7 @@ class TemperatureInstrumentService:
                         project_id=self._project_id,
                         activation_generation=self._activation_generation,
                         equipment_id=equipment.id,
-                        equipment_incarnation_id=str(equipment.equipment_incarnation_id),
+                        equipment_incarnation_id=incarnation_id,
                         equipment_type=equipment_type,
                         equipment_name=equipment.name or equipment.id,
                         terminal_role=role,
