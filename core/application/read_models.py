@@ -441,6 +441,8 @@ class InstrumentationAcquisitionStatusItemReadModel:
     monitored_point_id: str | None
     physical_source_status: str
     status: str
+    consumer_status: str = "NO_CONSUMERS"
+    consumers: tuple[SignalEndpointResolutionReadModel, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("equipment_id", "equipment_type", "status"):
@@ -458,6 +460,18 @@ class InstrumentationAcquisitionStatusItemReadModel:
                 raise ValueError(f"{name} must be a non-empty string or None.")
         if not isinstance(self.physical_source_status, str) or not self.physical_source_status.strip():
             raise ValueError("physical_source_status must be a non-empty string.")
+        consumer_status = str(self.consumer_status).strip().upper()
+        if consumer_status not in {"NO_CONSUMERS", "RESOLVED", "UNRESOLVED", "AMBIGUOUS", "MIXED"}:
+            raise ValueError("consumer_status is not a supported reconciliation state.")
+        object.__setattr__(self, "consumer_status", consumer_status)
+        consumers = tuple(self.consumers)
+        if any(not isinstance(item, SignalEndpointResolutionReadModel) for item in consumers):
+            raise TypeError("consumers must contain SignalEndpointResolutionReadModel values.")
+        if self.channel_id is None and consumers:
+            raise ValueError("Consumers cannot be joined without an exact MeasurementChannel identity.")
+        if any(item.channel_id != self.channel_id for item in consumers):
+            raise ValueError("Consumer endpoints must reference this exact MeasurementChannel identity.")
+        object.__setattr__(self, "consumers", consumers)
         if not isinstance(self.adapter_registered, bool) or not isinstance(self.channel_available, bool):
             raise TypeError("adapter_registered and channel_available must be boolean.")
         if self.timestamp is not None and (
