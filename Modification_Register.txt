@@ -25568,3 +25568,14 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - SLDController resolves the canonical branch projection node and its typed `SLDCoreEquipmentBinding`, validates the paired FROM/TO presentation leads, reconstructs canonical Core endpoints and submits the captured incarnation token.
 - SLD branch presentation audit now reports legacy-unqualified and incarnation-mismatched branch nodes. Adapted the earlier PR #2114 intent to the current canonical `incarnation_id` field; did not import its obsolete `equipment_incarnation_id` binding shape. The existing authoritative Core-object projection path already creates the typed binding, so no duplicate Application binding path was added.
 - Source-only; no tests/imports/compilation/CI/startup/runtime/GUI/numerical checks. Acceptance remains open.
+
+
+### 2026-12-29 — SH-11 B6.7 per-document revision ownership and optimistic fencing
+- Added immutable `DocumentRevision` value with monotonic document, engineering and presentation counters. `RevisionService` remains the sole in-memory authority and includes the per-document map in activation snapshots/rollback.
+- Added explicit typed `Command.with_document_scope()` copying that preserves the specialized command class, payload and command identity while attaching `document_id` and `expected_document_revision`.
+- Application captures the active document revision before dispatch. `CommandManager` history-scope resolution rechecks the fence before invoking the handler, rejecting stale/missing document revisions before mutation.
+- The outer Application pre-commit hook advances counters exactly once and persists them in SLD v5 document metadata. Transaction rollback restores both metadata and revision authority; existing project-level revision handling remains intact.
+- Successful document/project history undo and redo advance the owning document counters monotonically rather than rewinding them. Direct persistent presentation-change recording advances the presentation counter.
+- SLD v5 persistence validation checks the persisted counter envelope; schema-4-to-v5 migration initializes missing counters deterministically to zero. Workspace/project activation hydrates the restored document collection.
+- Source fetch-back/static inspection only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. Stale-command rejection, undo/redo, activation rollback and save/reopen behavior remain unverified pending authorized checks.
+- Working branch: `sh11/b6-7-reconcile-2026-12-29-r2`; based on canonical #2022 head `dc7b3868d89c875a716dd1649ecf8c438054c5dc`.
