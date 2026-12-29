@@ -9718,6 +9718,13 @@ class Application:
                     health_unavailable = True
             else:
                 health_unavailable = True
+            # Resolve the existing persisted Control/Protection consumer bindings once
+            # from their owning services, then join only by exact MeasurementChannel ID.
+            consumer_resolutions = self.resolve_instrumentation_signal_endpoints()
+            consumers_by_channel: dict[str, list[SignalEndpointResolutionReadModel]] = {}
+            for endpoint in consumer_resolutions:
+                if endpoint.channel_id is not None:
+                    consumers_by_channel.setdefault(endpoint.channel_id, []).append(endpoint)
             items: list[InstrumentationAcquisitionStatusItemReadModel] = []
 
             for equipment in equipment_snapshot.equipment:
@@ -9897,6 +9904,18 @@ class Application:
                     monitored_point_id=monitored_point_id,
                     physical_source_status=physical_source_status,
                     status=status,
+                    consumers=tuple(consumers_by_channel.get(channel_id, ())) if channel_id is not None else (),
+                    consumer_status=(
+                        "NO_CONSUMERS"
+                        if not consumers_by_channel.get(channel_id, ())
+                        else "RESOLVED"
+                        if all(item.status == "RESOLVED" for item in consumers_by_channel[channel_id])
+                        else "AMBIGUOUS"
+                        if all(item.status == "AMBIGUOUS" for item in consumers_by_channel[channel_id])
+                        else "UNRESOLVED"
+                        if all(item.status == "UNRESOLVED" for item in consumers_by_channel[channel_id])
+                        else "MIXED"
+                    ) if channel_id is not None else "NO_CONSUMERS",
                 ))
             return InstrumentationAcquisitionStatusReadModel(
                 project_id=project_id,
