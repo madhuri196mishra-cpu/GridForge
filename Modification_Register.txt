@@ -25576,3 +25576,12 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - Closed the 20 superseded/overlapping contribution drafts after posting per-PR reconciliation notes; source branches and commit histories remain preserved. PR #2022 is the sole remaining open PR and remains Draft against `main`.
 - Current #2022 head: `dc7b3868d89c875a716dd1649ecf8c438054c5dc`. No merge to `main` was performed.
 - Verification boundary remains source-only: no tests/imports/compilation/CI/startup/runtime/GUI/keyboard/accessibility/numerical checks. Persistence round-trip, undo/redo, visual and engineer acceptance remain pending. A3.12 equipment-family lifecycle reconciliation remains open.
+
+
+### SH-11 — A3.16 Instrumentation sensor-terminal picker adapter (2026-12-29)
+- Added the active-project Application read boundary for canonical RTD/Thermocouple terminal choices and a detached read model carrying project activation, equipment incarnation, configuration and exact terminal role.
+- Added a UI-side, widget-neutral Instrumentation picker adapter. It groups/selects the existing Core terminal identities, retains out-of-service entries as explicitly unavailable, and converts only a current, revalidated selection into the existing `WiringTerminalReference` value object.
+- Selection revalidation requires matching project ID, activation generation, equipment ID, terminal role and equipment incarnation. Missing/replaced/ambiguous or out-of-service terminals fail closed.
+- The adapter does not mutate Core terminals, register duplicate UI terminals, create physical wiring records, add SLD nodes, or change Control/Protection consumer bindings. Existing InstrumentationWiringService remains the sole physical wiring mutation authority.
+- Remaining: bind this adapter to the eventual Instrumentation workspace endpoint-picker widget/host and connect its returned reference to the existing wiring command preparation flow. No Instrumentation canvas host/picker widget exists in the inspected canonical UI tree, so no speculative panel or duplicate workspace was introduced.
+- Source fetch-back only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
