@@ -200,6 +200,38 @@ class AcquisitionAdapterChanged(ApplicationEvent):
 
 
 @dataclass(frozen=True)
+class AcquisitionProfileChanged(ApplicationEvent):
+    """Project-scoped semantic fact that a typed acquisition profile changed."""
+
+    def __init__(
+        self, *, operation: str, profile_id: str, source_id: str, channel_id: str,
+        project_id: str, activation_generation: int,
+        correlation_id: UUID | None = None, causation_id: UUID | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        if operation not in {"upsert", "remove", "execute", "undo", "redo"}:
+            raise ValueError("Acquisition profile operation is unsupported.")
+        for name, value in (
+            ("profile_id", profile_id), ("source_id", source_id),
+            ("channel_id", channel_id), ("project_id", project_id),
+        ):
+            if not isinstance(value, str) or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a canonical non-empty string.")
+        if isinstance(activation_generation, bool) or not isinstance(activation_generation, int) or activation_generation < 1:
+            raise ValueError("activation_generation must be positive.")
+        payload = dict(metadata or {})
+        payload.update({
+            "operation": operation, "profile_id": profile_id, "source_id": source_id,
+            "channel_id": channel_id, "project_id": project_id,
+            "activation_generation": activation_generation,
+        })
+        super().__init__(
+            "acquisition.profile_changed", payload,
+            correlation_id=correlation_id, causation_id=causation_id,
+        )
+
+
+@dataclass(frozen=True)
 class MeasurementChannelChanged(ApplicationEvent):
     """Semantic fact that a project's logical measurement-channel definition changed."""
 
@@ -518,7 +550,7 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "ApplicationEvent", "ElementCreated", "ElementRemoved", "ElementUpdated",
-    "TopologyChanged", "NetworkChanged", "SimpleWireConnectionCreated", "SimpleWireConnectionRemoved", "MeasurementChannelChanged", "TemperatureInstrumentInventoryChanged", "InstrumentationWiringChanged", "DrawingRegisterChanged", "ProtectionChanged", "CTTransientModelChanged", "SLDPresentationChanged", "OperationCompleted",
+    "TopologyChanged", "NetworkChanged", "SimpleWireConnectionCreated", "SimpleWireConnectionRemoved", "MeasurementChannelChanged", "AcquisitionProfileChanged", "TemperatureInstrumentInventoryChanged", "InstrumentationWiringChanged", "DrawingRegisterChanged", "ProtectionChanged", "CTTransientModelChanged", "SLDPresentationChanged", "OperationCompleted",
     "ProtectionTripRequested",
     "ProjectLoaded", "ProjectSaved", "ProjectClosed", "ProjectTransitionFailed", "DraftChanged",
     "StudyCaseCreated", "StudyQueued", "StudyStarted", "StudyCompleted", "StudyFailed", "StudyCancelled", "ValidationChanged",
