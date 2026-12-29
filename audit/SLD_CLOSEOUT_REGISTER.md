@@ -505,3 +505,10 @@ Added an assertion that each injected partial SLD creation failure restores the 
 - Bus attachment endpoints are validated through Core EndpointCompatibility and the authoritative Network.
 - Control, measurement, instrumentation, protection and IEC 61850 endpoint types fail closed in the Core-only validator until their owning aggregate validators are connected. They are not coerced into Core terminal identity.
 - Domain validator integration, full v5 structural envelope, v4 migration and active persistence remain open. No tests/runtime checks; acceptance pending.
+
+
+### SLD — A3.20 explicit legacy equipment recommission (2026-12-29)
+
+Added an immutable Application command and transactional SLDService operation to recommission a legacy-unqualified equipment node. The operation requires the reviewed legacy binding snapshot, unchanged logical equipment ID, exact expected Core incarnation UUID, engineer confirmation and reason note. It resolves the live object through ApplicationContext Network identity, checks canonical UUID and matching equipment type, allocates a monotonic binding generation, and stores audit evidence. A guarded transaction inverse restores the exact previous binding/properties only if the original node and recommission result are unchanged; undo does not decrement the generation allocator. SLDController exposes the operation with an explicit confirmation contract. The confirmation/Inspector UI integration and regression fixtures remain pending. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
+
+The binding-generation high-water mark is persisted in SLD document metadata and restored when the service binds a document, so undo/save/reload/redo cannot reuse an issued generation.
