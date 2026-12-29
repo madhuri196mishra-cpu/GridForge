@@ -96,6 +96,11 @@ class InstrumentationWorkspace(QWidget):
             return
         try:
             acquisition_snapshot = self._application.read_instrumentation_acquisition_status()
+            if (
+                acquisition_snapshot.project_id != snapshot.project_id
+                or acquisition_snapshot.activation_generation != snapshot.activation_generation
+            ):
+                raise RuntimeError("Acquisition status belongs to a different project activation.")
             acquisition_by_equipment = {
                 item.equipment_id: item for item in acquisition_snapshot.items
             }
@@ -107,6 +112,12 @@ class InstrumentationWorkspace(QWidget):
             consumer_reconciliation = tuple(
                 self._application.read_temperature_signal_consumer_reconciliation()
             )
+            if any(
+                item.project_id != snapshot.project_id
+                or item.activation_generation != snapshot.activation_generation
+                for item in consumer_reconciliation
+            ):
+                raise RuntimeError("Consumer reconciliation belongs to a different project activation.")
             consumer_by_sensor: dict[str, list[object]] = {}
             for item in consumer_reconciliation:
                 consumer_by_sensor.setdefault(item.sensor_equipment_id, []).append(item)
@@ -116,6 +127,12 @@ class InstrumentationWorkspace(QWidget):
             consumer_reconciliation_error = str(exc)
         try:
             route_health = tuple(self._application.read_temperature_sensor_route_health())
+            if any(
+                item.project_id != snapshot.project_id
+                or item.activation_generation != snapshot.activation_generation
+                for item in route_health
+            ):
+                raise RuntimeError("Sensor route health belongs to a different project activation.")
             route_by_terminal = {
                 (item.equipment_id, item.terminal_role): item for item in route_health
             }
