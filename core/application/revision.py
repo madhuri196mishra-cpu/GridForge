@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, Mapping
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,5 +54,41 @@ class ProjectRevision:
             if value < 0:
                 raise ValueError(f"{name} must not be negative.")
 
+@dataclass(frozen=True, slots=True)
+class DocumentRevision:
+    """Monotonic revision counters for one persistent SLD document."""
 
-__all__ = ["ProjectRevision"]
+    document_revision: int = 0
+    engineering_revision: int = 0
+    presentation_revision: int = 0
+
+    def __post_init__(self) -> None:
+        for name in ("document_revision", "engineering_revision", "presentation_revision"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer.")
+            if value < 0:
+                raise ValueError(f"{name} must not be negative.")
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "document_revision": self.document_revision,
+            "engineering_revision": self.engineering_revision,
+            "presentation_revision": self.presentation_revision,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "DocumentRevision":
+        if not isinstance(value, Mapping):
+            raise TypeError("Document revision metadata must be a mapping.")
+        expected = {"document_revision", "engineering_revision", "presentation_revision"}
+        if set(value) != expected:
+            raise ValueError("Document revision metadata has an invalid field set.")
+        return cls(
+            document_revision=value["document_revision"],
+            engineering_revision=value["engineering_revision"],
+            presentation_revision=value["presentation_revision"],
+        )
+
+
+__all__ = ["ProjectRevision", "DocumentRevision"]
