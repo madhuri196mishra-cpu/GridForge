@@ -112,6 +112,14 @@ class Document:
         self._metadata[key] = detached_value
         self.mark_modified()
 
+    def remove_metadata(self, key: str) -> None:
+        """Remove one metadata value while preserving Document dirty tracking."""
+        if not key:
+            raise ValueError("metadata key must not be empty")
+        if key in self._metadata:
+            del self._metadata[key]
+            self.mark_modified()
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "document_id": self.document_id,
