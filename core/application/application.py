@@ -98,7 +98,7 @@ from .project_lifecycle import ProjectLifecycleService
 from .project_transition import ProjectTransitionDecision, ProjectTransitionRequired
 from .recovery import ApplicationRecoveryStatus
 from .recovery_artifacts import RecoveryArtifactStore
-from .read_models import (DrawingRegisterEntryReadModel, DrawingRegisterReadModel, ConfigurationReviewReadModel, ElementReadModel, MeasurementChannelReadModel, MeasurementChannelBindingCommissioningReadModel, MeasurementChannelConfigurationReadModel, NetworkReadModel, PhaseDomainEndpointCatalog, ProtectionReadModel, RelayReadModel, SimpleWireReadModel, InstrumentationWiringReadModel, InstrumentationEquipmentReadModel, SignalEndpointResolutionReadModel, PhysicalRelayConfigurationReadModel, ProtectionSettingValueReadModel, ProtectionFunctionConfigurationReadModel, ProtectionMeasurementBindingReadModel, ProtectionTCCCurveReadModel)
+from .read_models import (DrawingRegisterEntryReadModel, DrawingRegisterReadModel, ConfigurationReviewReadModel, ElementReadModel, MeasurementChannelReadModel, MeasurementChannelBindingCommissioningReadModel, MeasurementChannelConfigurationReadModel, NetworkReadModel, PhaseDomainEndpointCatalog, ProtectionReadModel, RelayReadModel, SimpleWireReadModel, InstrumentationWiringReadModel, InstrumentationEquipmentReadModel, SignalEndpointResolutionReadModel, PhysicalRelayConfigurationReadModel, ProtectionSettingValueReadModel, ProtectionFunctionConfigurationReadModel, ProtectionMeasurementBindingReadModel, ProtectionTCCCurveReadModel, TemperatureSensorTerminalReadModel, TemperatureSensorRouteHealthReadModel)
 from .read_service import MeasurementChannelReadService, ProtectionReadService, ReadService, StudyReadService
 from .study_result_export import StudyResultExportService
 from .results import ApplicationResult
@@ -9765,6 +9765,55 @@ class Application:
                 measurement_channels=channel_samples,
                 control_signal_mapping=control_mapping,
                 protection_configuration=protection_configuration,
+            )
+
+    def read_temperature_sensor_terminals(self) -> tuple[TemperatureSensorTerminalReadModel, ...]:
+        """Return canonical RTD/Thermocouple terminal choices for Instrumentation UI."""
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("Sensor terminal reads require an active project.")
+            service = self._temperature_instrument_service
+            if service is None:
+                raise RuntimeError("Application temperature instrument service is not configured.")
+            if service.project_id != lifecycle.context.project_id or service.activation_generation != lifecycle.activation_generation:
+                raise RuntimeError("Sensor terminal catalogue belongs to a stale project activation.")
+            return service.sensor_terminal_catalog()
+
+    def read_temperature_sensor_route_health(self) -> tuple[TemperatureSensorRouteHealthReadModel, ...]:
+        """Return read-only active and historical RTD/Thermocouple route-health evidence."""
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE":
+                raise RuntimeError("Sensor route-health reads require an active project.")
+            service = self._temperature_instrument_service
+            if service is None:
+                raise RuntimeError("Application temperature instrument service is not configured.")
+            if service.project_id != lifecycle.context.project_id or service.activation_generation != lifecycle.activation_generation:
+                raise RuntimeError("Sensor route-health projection belongs to a stale project activation.")
+            return service.sensor_route_health_catalog()
+
+    def read_temperature_signal_consumer_reconciliation(self):
+        """Join temperature sensors, channels and configured consumers as read-only evidence."""
+        from .temperature_signal_consumer_reconciliation import build_temperature_signal_consumer_reconciliation
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE" or lifecycle.context is None:
+                raise RuntimeError("Temperature signal reconciliation requires an active project.")
+            service = self._temperature_instrument_service
+            if service is None or service.project_id != lifecycle.context.project_id or service.activation_generation != lifecycle.activation_generation:
+                raise RuntimeError("Temperature instrument inventory is stale for the active project generation.")
+            if self._measurement_channel_service is None or self._measurement_channel_service.project_id != lifecycle.context.project_id or self._measurement_channel_service.activation_generation != lifecycle.activation_generation:
+                raise RuntimeError("MeasurementChannel registry is unavailable or stale for the active project generation.")
+            return build_temperature_signal_consumer_reconciliation(
+                project_id=lifecycle.context.project_id,
+                activation_generation=lifecycle.activation_generation,
+                inventory=service.inventory,
+                sensor_terminals=self.read_temperature_sensor_terminals(),
+                route_health=self.read_temperature_sensor_route_health(),
+                channel_configurations=self.read_measurement_channel_configurations(),
+                channel_samples=self.read_measurement_channels(),
+                consumer_endpoints=self.resolve_instrumentation_signal_endpoints(),
             )
 
     def read_temperature_instruments(self):
