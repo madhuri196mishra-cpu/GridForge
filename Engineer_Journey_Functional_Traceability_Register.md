@@ -4218,3 +4218,10 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 - Typed v5 serializer/deserializer methods exist but are dormant. The migration registry has no SLD 4-to-5 step; `SLD_SCHEMA_VERSION` remains 4.
 - v5 connections require explicit intent and typed endpoint references. Legacy v4 connections must migrate conservatively as incomplete/non-authoritative unless exact Core binding evidence can be established.
 - **Status:** BLOCKING PERSISTENCE DEFECT IDENTIFIED; implementation pending. Do not claim save/reopen integrity or lifecycle acceptance.
+
+## 2026-12-29 — SH-11 Phase 1F: canvas zoom visibility
+
+- Control Ladder engineer journey: current zoom is visible in the Control status bar and follows the shared NavigationController notifications. Initial readout uses the controller's actual scale.
+- Protection engineer journey: current zoom is visible in Protection Status and follows the Protection canvas NavigationController notifications.
+- Workspace disposal explicitly unregisters both listeners before disposing the canvas view, preventing retained workspace callbacks. FBD and Study result surfaces are excluded until they are confirmed to own spatial EngineeringCanvasView navigation.
+- Source-level behavior is recorded as implemented, not GUI-accepted. Wheel/toolbar/fit/reset and workspace lifecycle acceptance remain open.
