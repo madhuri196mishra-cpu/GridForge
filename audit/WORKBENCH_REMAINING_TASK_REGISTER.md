@@ -4009,7 +4009,7 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [x] Attach immutable document identity and expected revision to typed commands without reconstructing them as generic commands.
 - [x] Reject stale document command revisions before handler execution, including asynchronous DraftNetwork commits.
 - [x] Advance revision counters once at the outer transaction boundary and restore them plus SLD metadata on rollback.
-- [x] Advance document counters on undo/redo without rewinding; persist and validate counters in SLD v5 metadata.
+- [x] Advance document counters on undo without rewinding; redo refreshes its expected revision and advances once through the normal transaction; persist and validate counters in SLD v5 metadata.
 - [x] Initialize absent counters to zero in deterministic schema-4-to-v5 migration.
 - [ ] Verify multi-document isolation, stale write refusal, rollback, undo/redo and persistence round-trip when authorized.
 - **Status:** source implementation complete for this tranche; acceptance OPEN. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
