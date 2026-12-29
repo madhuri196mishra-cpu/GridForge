@@ -833,7 +833,7 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - **Revision authority:** Application-owned `RevisionService` owns immutable per-document document/engineering/presentation counters and snapshots them for activation rollback.
 - **Command fence:** document-scoped commands retain their specialized type and carry `document_id` plus `expected_document_revision`; CommandManager history-scope preflight rejects stale revisions before handler invocation.
 - **Transaction boundary:** the outer Application pre-commit hook advances counters once per successful transaction. Rollback restores both revision authority and the persisted SLD metadata value.
-- **History:** undo and redo advance the same document's counters; they do not rewind revision values.
+- **History:** undo advances the same document's counters; redo refreshes the expected revision and advances once through normal transaction pre-commit. Neither operation rewinds counters.
 - **Persistence:** counters are stored in SLD v5 metadata; schema-4 migration initializes missing counters to zero and v5 validation checks the exact revision envelope.
 - **Async boundary:** asynchronous DraftNetwork commit captures the same document revision token before queueing and is checked again by CommandManager on the worker before Core mutation.
 - **Status:** source implementation present on the latest #2022 continuation baseline; no tests/runtime/GUI/save-reopen verification performed. Acceptance remains OPEN.
