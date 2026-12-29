@@ -3140,3 +3140,15 @@ Reviewed CT secondary-channel and transient-model editors, Transformer staged co
 - Corrected AcquisitionProfileRegistry to require producer_id == configuration.sensor_id for RTD/Thermocouple profiles, preventing a profile/channel mismatch from surviving activation and failing only at sample publication.
 - No MeasurementChannel, profile, adapter or Control binding is auto-created. Explicit temperature channel/profile authoring and project source-interface commissioning remain open.
 - Source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/accessibility/numerical checks.
+
+## 2026-12-29 — SH-11 supplemental sensor route-health projection
+
+**Status: IMPLEMENTED — SOURCE ONLY; ACCEPTANCE OPEN.** Added immutable Application route-health evidence for active and historical RTD/Thermocouple terminal paths, including disconnected, out-of-service, replaced, missing and stale identities. This is supplemental to canonical PR #2022 A3.20 (sensor acquisition identity and Control bridge); no Core or wiring data is mutated.
+
+## 2026-12-29 — SH-11 A3.21: temperature sensor, acquisition profile, MeasurementChannel and consumer reconciliation
+
+**Status: IMPLEMENTED — SOURCE ONLY; ACCEPTANCE OPEN.** The project/activation-scoped read projection now joins exact Core sensor and terminal identity, route health, canonical A3.20 acquisition profile identity, MeasurementChannel source/signal/unit, producer identity and trusted producer health, plus exact Control/Protection consumer endpoints. The canonical producer_id-to-sensor identity guard is preserved. UI only displays detached evidence; no engineering configuration is changed.
+
+## 2026-12-29 — SH-11 A3.22: dependency invalidation
+
+**Status: IMPLEMENTED — SOURCE ONLY; ACCEPTANCE OPEN.** Added project/activation-scoped temperature inventory and acquisition-profile semantic events, including execute/undo/redo for inventory mutations and upsert/remove for profiles. Instrumentation workspace refreshes for all sensor, channel, wiring, acquisition profile, Control, Protection and project lifecycle dependencies. Reconciliation remains read-through; events refresh presentation only. Worker-thread delivery and engineer acceptance remain pending.
