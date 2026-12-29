@@ -3197,3 +3197,7 @@ Reviewed CT secondary-channel and transient-model editors, Transformer staged co
 - **Correction:** Added immutable TemperatureInstrumentReadModel and project/activation-fenced Application read API; added non-mutating per-instrument continuity status and execute/undo/redo semantic event; connected Instrumentation workspace refresh and detail presentation.
 - **Ownership:** Core, TemperatureInstrumentService, InstrumentationWiringService, MeasurementChannelService and acquisition services retain their authorities. Application joins read-side evidence only; UI creates no engineering identities.
 - **Verification:** Source fetch-back only. No tests/imports/compilation/CI/startup/runtime/GUI/numerical checks. Persistence, project transition, undo/redo and engineer acceptance remain open.
+
+## 2026-12-29 — SH-11 A3.22: sensor acquisition and consumer dependency invalidation
+
+**Status: SOURCE IMPLEMENTED — ENGINEER ACCEPTANCE OPEN.** Preserved canonical A3.21 read-only sensor-to-MeasurementChannel and Control/Protection reconciliation. Added project/activation-scoped AcquisitionProfileChanged publication for profile upsert/removal and atomic temperature-channel/profile command history. Instrumentation workspace now refreshes on physical wiring, Protection, Control component/connection/dependency/program and existing sensor/channel/adapter/project events. Refresh invalidates presentation only; no engineering records are changed.
