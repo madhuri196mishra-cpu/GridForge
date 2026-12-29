@@ -4238,3 +4238,10 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Add explicit engineer authoring/commissioning workflow with transaction rollback, undo/redo and project-generation fencing.
 - [ ] Complete acceptance only after authorized persistence, runtime, GUI and engineer-journey verification.
 - Status: NOT STARTED.
+
+### SH-11 A3.22 — Sensor acquisition and consumer dependency invalidation (2026-12-29)
+- Preserved canonical A3.21 read-only sensor, MeasurementChannel, route-health and Control/Protection consumer reconciliation.
+- Added AcquisitionProfileChanged with profile/source/channel/project/activation identity. Published after profile upsert/removal and atomic temperature channel/profile command execute/undo/redo.
+- Instrumentation workspace refreshes on physical wiring, Protection, Control component/connection/dependency/program, temperature inventory, MeasurementChannel, acquisition adapter/profile, Core network/topology and project lifecycle events.
+- Refresh events invalidate presentation only; projections re-read authoritative Application state and do not mutate engineering records.
+- Status: SOURCE IMPLEMENTED — ENGINEER ACCEPTANCE OPEN. Worker-thread delivery, live freshness refresh cadence, save/reopen, undo/redo, project-switch and engineer acceptance remain pending.
