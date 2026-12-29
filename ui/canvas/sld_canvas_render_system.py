@@ -1775,7 +1775,30 @@ class SLDCanvasRenderSystem:
             sync_metrics["annotation_realizations"] = int(sync_metrics["annotation_realizations"]) + 1
 
         annotation_reflow_started = perf_counter()
-        self._reflow_annotation_layout()
+        # Collision checks use this synchronization's realized presentation only.
+        annotation_node_ids = {node.node_id for node in committed.nodes}
+        annotation_node_ids.update(
+            self._draft_render_id(node.draft_id) for node in draft.nodes
+        )
+        annotation_owners = {
+            self._annotation_render_id(annotation.block_id): annotation.node_id
+            for annotation in committed.annotations
+        }
+        annotation_wire_ids = {
+            connection.connection_id for connection in committed.connections
+        }
+        annotation_wire_ids.update(
+            self._draft_render_id(connection.connection_id)
+            for connection in draft.connections
+        )
+        if phase_domain_overlay is not None:
+            annotation_wire_ids.update(
+                f"phase-domain:connection:{segment.connection_id}"
+                for segment in phase_domain_overlay.segments
+            )
+        self._reflow_annotation_layout(
+            realized, annotation_node_ids, annotation_owners, annotation_wire_ids
+        )
         sync_metrics["annotation_reflow_seconds"] = max(0.0, perf_counter() - annotation_reflow_started)
         if self._selection_manager is not None:
             reconcile_selection = getattr(self._selection_manager, "sync_graphics", None)
@@ -1787,9 +1810,33 @@ class SLDCanvasRenderSystem:
         sync_metrics["synchronize_seconds"] = max(0.0, perf_counter() - sync_started)
         self._last_sync_metrics = sync_metrics
 
-    def _reflow_annotation_layout(self) -> None:
-        """Resolve label collisions using rendered scene bounds and transient scaling."""
-        occupied = []
+    def _reflow_annotation_layout(
+        self,
+        realized_nodes: dict[str, Any],
+        node_render_ids: set[str],
+        annotation_owners: dict[str, str],
+        wire_render_ids: set[str],
+    ) -> None:
+        """Place labels clear of other equipment, wires and higher-priority labels.
+
+        An annotation may remain near its own equipment anchor. Other visible
+        equipment and all visible committed/draft/phase-domain wires remain
+        obstacles. Geometry is transient presentation only.
+        """
+        node_bounds = {}
+        for node_id in sorted(node_render_ids):
+            node = realized_nodes.get(node_id)
+            if node is None or not node.isVisible():
+                continue
+            node_bounds[node_id] = node.sceneBoundingRect().adjusted(-4.0, -3.0, 4.0, 3.0)
+        wire_bounds = []
+        for wire_id in sorted(wire_render_ids):
+            items = self._items.get(wire_id, ())
+            wire = items[0] if items else None
+            if wire is None or not wire.isVisible():
+                continue
+            wire_bounds.append(wire.sceneBoundingRect().adjusted(-4.0, -4.0, 4.0, 4.0))
+        placed_annotation_bounds = []
         candidates = sorted(
             self._annotation_priorities,
             key=lambda render_id: (self._annotation_priorities[render_id], render_id),
@@ -1811,12 +1858,19 @@ class SLDCanvasRenderSystem:
                 item.setVisible(False)
                 continue
             item.setVisible(True)
+            owner_id = annotation_owners.get(render_id)
+            occupied = [
+                bounds for node_id, bounds in node_bounds.items()
+                if node_id != owner_id
+            ]
+            occupied.extend(wire_bounds)
+            occupied.extend(placed_annotation_bounds)
             placed = False
             for scale in (1.0, 0.9, 0.8, 0.7, 0.6):
                 item.setScale(scale)
                 bounds = item.sceneBoundingRect().adjusted(-4.0, -3.0, 4.0, 3.0)
                 if not any(bounds.intersects(other) for other in occupied):
-                    occupied.append(bounds)
+                    placed_annotation_bounds.append(bounds)
                     placed = True
                     break
             if not placed:
