@@ -44,6 +44,7 @@ from .transformer_configuration_editor import TransformerConfigurationEditor
 from .ct_secondary_channel_editor import CTSecondaryChannelEditor
 from .ct_secondary_circuit_panel import CTSecondaryCircuitPanel
 from .instrumentation_wiring_schedule_export_panel import InstrumentationWiringScheduleExportPanel
+from ui.instrumentation_sensor_terminal_picker import InstrumentationSensorTerminalPickerAdapter, InstrumentationTerminalChoice
 from .ct_transient_model_editor import CTTransientModelEditor
 from .voltage_transformer_secondary_circuit_panel import VoltageTransformerSecondaryCircuitPanel
 from .branch_conductor_configuration_editor import BranchConductorConfigurationEditor
@@ -1770,14 +1771,15 @@ class PropertiesPanelWidget(QWidget):
         references = []
         for index, entry in enumerate(entries, start=1):
             fields = [value.strip() for value in entry.split("|")]
-            if len(fields) not in {3, 4} or any(not value for value in fields[:3]):
+            if len(fields) not in {3, 4, 5} or any(not value for value in fields[:3]):
                 raise ValueError(
-                    f"Terminal {index}: use equipment_id|terminal_role|designation|terminal_point_id; "
-                    "leave the final field empty for an equipment terminal."
+                    f"Terminal {index}: use equipment_id|terminal_role|designation|terminal_point_id|equipment_incarnation_id; "
+                    "leave optional trailing fields empty when unavailable."
                 )
             references.append(WiringTerminalReference(
                 equipment_id=fields[0], terminal_role=fields[1], designation=fields[2],
-                terminal_point_id=(fields[3] or None) if len(fields) == 4 else None,
+                terminal_point_id=(fields[3] or None) if len(fields) >= 4 else None,
+                equipment_incarnation_id=(fields[4] or None) if len(fields) == 5 else None,
             ))
         if len({item.canonical_identity for item in references}) != len(references):
             raise ValueError("A route cannot visit the same physical terminal more than once.")
@@ -2565,6 +2567,62 @@ class PropertiesPanelWidget(QWidget):
         )
         layout.addRow(add_jumper)
 
+        # Sensor-only Core terminals are selected from the Application read model;
+        # they are not represented by synthetic SLD nodes.
+        layout.addRow(QLabel("RTD / Thermocouple physical terminal picker", self))
+        sensor_terminal_picker = QComboBox(self)
+        sensor_terminal_picker.setObjectName("InstrumentationSensorTerminalPicker")
+        sensor_terminal_picker.addItem("Select a commissioned sensor terminal…", None)
+        sensor_picker_adapter = InstrumentationSensorTerminalPickerAdapter()
+        sensor_read_models = ()
+        try:
+            sensor_read_models = controller.application.read_temperature_sensor_terminals()
+            lifecycle = controller.application.project_lifecycle
+            sensor_choices = sensor_picker_adapter.choices(
+                sensor_read_models,
+                project_id=lifecycle.context.project_id,
+                activation_generation=lifecycle.activation_generation,
+            )
+            for choice in sensor_choices:
+                state = "in service" if choice.in_service else "out of service"
+                sensor_terminal_picker.addItem(f"{choice.label} · {state}", choice)
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            sensor_terminal_picker.addItem(f"Sensor terminal list unavailable: {exc}", None)
+        layout.addRow("Canonical sensor terminal", sensor_terminal_picker)
+
+        def append_selected_sensor_terminal(target: QLineEdit) -> None:
+            choice = sensor_terminal_picker.currentData()
+            if not isinstance(choice, InstrumentationTerminalChoice):
+                if self._validation_label is not None:
+                    self._validation_label.setText("Select an available RTD/Thermocouple terminal first.")
+                return
+            try:
+                application = controller.application
+                lifecycle = application.project_lifecycle
+                current_models = application.read_temperature_sensor_terminals()
+                reference = sensor_picker_adapter.resolve_selection(
+                    choice, current_models,
+                    project_id=lifecycle.context.project_id,
+                    activation_generation=lifecycle.activation_generation,
+                )
+                fragment = "|".join((reference.equipment_id, reference.terminal_role, reference.designation, "", reference.equipment_incarnation_id or ""))
+                existing = target.text().strip()
+                identities = {
+                    tuple(part.strip() for part in entry.split("|")[:2])
+                    for entry in existing.split(";") if entry.strip()
+                }
+                if (reference.equipment_id, reference.terminal_role) in identities:
+                    raise ValueError("Selected sensor terminal is already present in this route path.")
+                target.setText(f"{existing}; {fragment}" if existing else fragment)
+            except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+                if self._validation_label is not None:
+                    self._validation_label.setText(f"Sensor terminal selection rejected: {exc}")
+
+        append_sensor_to_jumper = QPushButton("Append Sensor to Panel-Wire Path", self)
+        append_sensor_to_jumper.setObjectName("AppendSensorTerminalToPanelWirePath")
+        append_sensor_to_jumper.clicked.connect(lambda _=False, target=jumper_path: append_selected_sensor_terminal(target))
+        layout.addRow(append_sensor_to_jumper)
+
         layout.addRow(QLabel("Revise an existing physical carrier route", self))
         revise_kind = QComboBox(self)
         revise_kind.addItem("Cable core", CarrierKind.CABLE_CORE.value)
@@ -2636,6 +2694,16 @@ class PropertiesPanelWidget(QWidget):
             )
         )
         layout.addRow(revise_route)
+        append_sensor_to_revised_route = QPushButton("Append Selected Sensor to Revised Route", self)
+        append_sensor_to_revised_route.setObjectName("AppendSensorTerminalToRevisedRoute")
+        append_sensor_to_revised_route.setToolTip(
+            "Append the currently selected, revalidated RTD/Thermocouple terminal to the "
+            "complete replacement route. The route is not changed until Revise Existing Route is committed."
+        )
+        append_sensor_to_revised_route.clicked.connect(
+            lambda _=False, target=revise_path: append_selected_sensor_terminal(target)
+        )
+        layout.addRow(append_sensor_to_revised_route)
 
         retire_carrier = QPushButton("Retire Selected Physical Carrier", self)
         retire_carrier.setObjectName("RetirePhysicalCarrier")
@@ -3813,6 +3881,90 @@ class PropertiesPanelWidget(QWidget):
         else:
             status_text = "Draft" if target.identity_kind == "draft" else str(target.status or "Unknown")
         self._form_layout.addRow(QLabel("Status", self), QLabel(status_text, self))
+
+        if target.identity_kind == "element" and str(target.display_type).strip().upper() in {"RTD", "THERMOCOUPLE"}:
+            health_reader = getattr(self._application, "read_temperature_sensor_route_health", None)
+            if callable(health_reader):
+                try:
+                    health_records = tuple(
+                        item for item in health_reader()
+                        if item.equipment_id == str(target.object_id)
+                    )
+                except (RuntimeError, ValueError, TypeError) as exc:
+                    health_records = ()
+                    self._form_layout.addRow(
+                        QLabel("Sensor route health", self),
+                        QLabel(f"Unavailable: {exc}", self),
+                    )
+                for item in health_records:
+                    summary = item.status.replace("_", " ").title()
+                    if item.route_ids:
+                        summary += " · Routes: " + ", ".join(item.route_ids)
+                    self._form_layout.addRow(
+                        QLabel(f"Route · {item.terminal_role}", self),
+                        QLabel(summary, self),
+                    )
+                    for diagnostic in item.diagnostics:
+                        self._form_layout.addRow(
+                            QLabel("Diagnostic", self),
+                            QLabel(diagnostic, self),
+                        )
+
+        if target.identity_kind == "element" and str(target.display_type).strip().upper() in {"RTD", "THERMOCOUPLE"}:
+            reconciliation_reader = getattr(self._application, "read_temperature_signal_consumer_reconciliation", None)
+            if callable(reconciliation_reader):
+                try:
+                    reconciliations = tuple(
+                        item for item in reconciliation_reader()
+                        if item.sensor_equipment_id == str(target.object_id)
+                    )
+                except (RuntimeError, ValueError, TypeError, KeyError) as exc:
+                    reconciliations = ()
+                    self._form_layout.addRow(
+                        QLabel("Measurement / consumer reconciliation", self),
+                        QLabel(f"Unavailable: {exc}", self),
+                    )
+                for item in reconciliations:
+                    self._form_layout.addRow(
+                        QLabel("Temperature instrument", self),
+                        QLabel(item.instrument_tag, self),
+                    )
+                    self._form_layout.addRow(
+                        QLabel("MeasurementChannel", self),
+                        QLabel(item.channel_id or "Not assigned", self),
+                    )
+                    self._form_layout.addRow(
+                        QLabel("Channel source", self),
+                        QLabel(f"{item.channel_source_status} · {item.actual_source_id or 'No source'}", self),
+                    )
+                    self._form_layout.addRow(
+                        QLabel("Channel signal / unit", self),
+                        QLabel(f"{item.signal_type or 'Unknown'} · {item.unit or 'Unit not declared'}", self),
+                    )
+                    self._form_layout.addRow(
+                        QLabel("Live sample", self),
+                        QLabel(f"{item.sample_validity or 'No sample'} · {'Available' if item.sample_available else 'Unavailable'}", self),
+                    )
+                    self._form_layout.addRow(
+                        QLabel("Consumer reconciliation", self),
+                        QLabel(f"{item.consumer_status} · Overall: {item.overall_status}", self),
+                    )
+                    for consumer in item.consumers:
+                        self._form_layout.addRow(
+                            QLabel(f"{consumer.endpoint_kind.replace('_', ' ').title()} · {consumer.port}", self),
+                            QLabel(f"{consumer.owner_id}/{consumer.endpoint_id}: {consumer.status}", self),
+                        )
+                        for diagnostic in consumer.diagnostics:
+                            self._form_layout.addRow(
+                                QLabel("Consumer diagnostic", self),
+                                QLabel(diagnostic, self),
+                            )
+                    for diagnostic in item.diagnostics:
+                        self._form_layout.addRow(
+                            QLabel("Reconciliation diagnostic", self),
+                            QLabel(diagnostic, self),
+                        )
+
         if target.identity_kind == "terminal_block":
             terminal_details = (
                 ("Tag", target.attributes.get("tag")),
