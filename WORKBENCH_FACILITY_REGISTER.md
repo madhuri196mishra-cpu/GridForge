@@ -735,3 +735,14 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - SLD v5 core_terminal currently requires terminal_id. Core Terminal has no independent persisted ID; canonical Core endpoint identity is owning equipment ID + terminal_role (EndpointReference and TopologyEndpointReference).
 - Do not synthesize terminal_id from a display label or role. Either align the SLD v5 endpoint union to equipment_id + semantic_role or introduce durable Core terminal IDs across Terminal, EndpointReference and TopologyEndpointReference with migration. Recommended: align SLD v5 to the existing Core identity and keep terminal designation/numbering separate.
 - Await explicit approval before changing the frozen endpoint schema. B6 remains open.
+
+
+## 2026-12-29 — A3.20 explicit legacy SLD equipment recommission
+
+- Added immutable `RecommissionSLDEquipmentBindingCommand` with the exact legacy binding snapshot, same logical equipment ID, expected incarnation UUID shown to the engineer, explicit confirmation flag, and confirmation note.
+- Added Application SLDService operation: resolve the current Core object through ApplicationContext Network identity; require the same logical ID, exact expected incarnation UUID, and matching SLD/Core equipment type; allocate the next binding generation only after validation.
+- Recommission writes a node-level audit record (operation, equipment ID, incarnation UUID, generation, confirmation note, command ID) and changes only SLD binding/presentation lifecycle state; Core equipment is not mutated.
+- Registered a guarded transaction inverse. Undo restores the prior qualified/unqualified state only if the original node and exact recommission result remain unchanged. The generation allocator remains monotonic and is not decremented on undo; redo allocates a fresh generation.
+- Added `SLDController.recommission_equipment_binding` as the controller entry point. Its caller must display the logical ID and target incarnation UUID before explicit confirmation.
+- Recommission is deliberately restricted to the same logical equipment ID. Changing the equipment assignment is a separate workflow.
+- Remaining: connect the controller operation to a professional confirmation/Inspector workflow; add regression fixtures for stale incarnation, type mismatch, same-ID recreation, undo conflict and redo generation. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
