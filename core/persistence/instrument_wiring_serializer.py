@@ -242,7 +242,7 @@ def deserialize_instrumentation_wiring(data: Mapping[str, Any] | None) -> Instru
     if not isinstance(data, Mapping):
         raise InstrumentationWiringSerializationError("Instrumentation wiring payload must be an object.")
     schema = data.get("schema")
-    if isinstance(schema, bool) or schema not in {2, 3, 4, 5, 6, 7, 8, 9, 10, WIRING_SCHEMA_VERSION}:
+    if isinstance(schema, bool) or schema not in {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, WIRING_SCHEMA_VERSION}:
         raise InstrumentationWiringSerializationError(
             f"Unsupported instrumentation wiring schema {schema!r}."
         )
