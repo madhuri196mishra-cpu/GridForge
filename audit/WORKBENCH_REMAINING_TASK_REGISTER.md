@@ -4201,3 +4201,16 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Join exact sensor lead mappings to canonical wiring carrier paths and per-instrument physical continuity status.
 - [ ] Add Control consumer mapping and restrict Control source pickers to explicitly commissioned/qualified channels.
 - **Verification:** source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/accessibility/numerical checks.
+
+### SH-11 A3.21 — Sensor-to-MeasurementChannel and Control/Protection consumer reconciliation (2026-12-29)
+- Extended the canonical acquisition status read model with exact Control/Protection endpoint evidence joined only by MeasurementChannel ID.
+- Direct Core-terminal sources are checked against the canonical RTD/Thermocouple owner ID, equipment type and terminal role; identity mismatches block ACQUISITION_READY.
+- Instrumentation workspace displays source-terminal identity, consumer owners/ports, reconciliation status and resolver diagnostics.
+- No channels, profiles, adapters, Control components, Protection bindings, routes or Core identities are automatically created or repaired.
+- Status: SOURCE IMPLEMENTED — ENGINEER ACCEPTANCE OPEN.
+
+### SH-11 A3.22 — Sensor acquisition and consumer dependency invalidation (2026-12-29)
+- Added AcquisitionProfileChanged for profile upsert/removal and TemperatureInstrumentInventoryChanged for execute/undo/redo inventory changes, both project/activation scoped.
+- Workspace refreshes on sensor Core/network/topology, temperature inventory, MeasurementChannel, acquisition profile/adapter, physical wiring, Control, Protection and project lifecycle events.
+- Refresh events invalidate presentation only; read-side reconciliation is rebuilt from authoritative Application owners.
+- Status: SOURCE IMPLEMENTED — ENGINEER ACCEPTANCE OPEN. Worker-thread event delivery, freshness refresh, save/reopen, undo/redo, project-switch and engineer acceptance remain pending.
