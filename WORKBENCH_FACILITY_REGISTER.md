@@ -772,3 +772,12 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - SLD command envelopes do not carry a common document identity or expected-document-revision fence. The selection-delete batch has a document_id check, but other SLD commands do not. A post-commit counter increment cannot prevent stale commands.
 - Frozen implementation contract: per-document counters remain Application-owned; every SLD command carries document_id + expected_document_revision and is checked before mutation; one document revision advances per successful outer transaction; engineering/presentation counters advance by explicit semantic classification; undo/redo advance monotonic counters and never restore prior revision values; activation rollback snapshots include per-document revision state.
 - No partial counter implementation was made. It must be integrated at command dispatch, transaction commit, undo/redo and persistence boundaries as one coherent change. No tests/runtime checks; acceptance pending.
+
+
+## 2026-12-29 — B6.7 per-document revision facility
+- **Revision authority:** Application-owned `RevisionService` now owns immutable per-document document/engineering/presentation counters.
+- **Command fence:** document-scoped commands retain their specialized type and carry `document_id` plus `expected_document_revision`; the CommandManager history-scope preflight rejects stale revisions before handler invocation.
+- **Transaction boundary:** the outer Application pre-commit hook advances counters once per successful transaction. Rollback restores both revision authority and the persisted SLD metadata value.
+- **History:** undo and redo advance the same document's counters; they do not rewind revision values.
+- **Persistence:** counters are stored in SLD v5 metadata and validated during canonical v5 persistence validation. Workspace collection registration hydrates each restored document.
+- **Status:** source implementation present; no tests/runtime/GUI/save-reopen verification performed. Acceptance remains OPEN.
