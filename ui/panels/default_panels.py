@@ -2693,6 +2693,16 @@ class PropertiesPanelWidget(QWidget):
             )
         )
         layout.addRow(revise_route)
+        append_sensor_to_revised_route = QPushButton("Append Selected Sensor to Revised Route", self)
+        append_sensor_to_revised_route.setObjectName("AppendSensorTerminalToRevisedRoute")
+        append_sensor_to_revised_route.setToolTip(
+            "Append the currently selected, revalidated RTD/Thermocouple terminal to the "
+            "complete replacement route. The route is not changed until Revise Existing Route is committed."
+        )
+        append_sensor_to_revised_route.clicked.connect(
+            lambda _=False, target=revise_path: append_selected_sensor_terminal(target)
+        )
+        layout.addRow(append_sensor_to_revised_route)
 
         retire_carrier = QPushButton("Retire Selected Physical Carrier", self)
         retire_carrier.setObjectName("RetirePhysicalCarrier")
