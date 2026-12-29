@@ -9263,6 +9263,9 @@ class Application:
                 raise RuntimeError("SLD history mutation requires an active persistent document_id.")
             if active_document_id != document_id:
                 raise RuntimeError("SLD history mutation does not target the active document.")
+            current_revision = self._revision_service.register_document(
+                self._document_for_revision(document_id)
+            )
             if command is not None and require_document_revision:
                 expected_revision = command.expected_document_revision
                 if (
@@ -9271,9 +9274,6 @@ class Application:
                     or expected_revision < 0
                 ):
                     raise RuntimeError("Every document-scoped command must carry expected_document_revision.")
-                current_revision = self._revision_service.register_document(
-                    self._document_for_revision(document_id)
-                )
                 if expected_revision != current_revision.document_revision:
                     raise RuntimeError(
                         f"Stale document command for {document_id!r}: expected revision "
@@ -9284,8 +9284,15 @@ class Application:
                 "project_id": project_id or "legacy",
                 "activation_generation": generation,
                 "document_id": document_id,
+                "expected_document_revision": current_revision.document_revision,
             }
         project_document_id = command_document_id if is_project_core_commit else None
+        current_project_document_revision = (
+            self._revision_service.register_document(
+                self._document_for_revision(project_document_id)
+            )
+            if project_document_id is not None else None
+        )
         if command is not None and project_document_id is not None and require_document_revision:
             expected_revision = command.expected_document_revision
             if (
@@ -9294,19 +9301,21 @@ class Application:
                 or expected_revision < 0
             ):
                 raise RuntimeError("Project-scoped SLD/Core commands must carry expected_document_revision.")
-            current_revision = self._revision_service.register_document(
-                self._document_for_revision(project_document_id)
-            )
-            if expected_revision != current_revision.document_revision:
+            if expected_revision != current_project_document_revision.document_revision:
                 raise RuntimeError(
                     f"Stale project-scoped document command for {project_document_id!r}: "
-                    f"expected revision {expected_revision}, current revision {current_revision.document_revision}."
+                    f"expected revision {expected_revision}, current revision "
+                    f"{current_project_document_revision.document_revision}."
                 )
         return {
             "scope_kind": "project",
             "project_id": project_id or "legacy",
             "activation_generation": generation,
             "document_id": project_document_id,
+            "expected_document_revision": (
+                None if current_project_document_revision is None
+                else current_project_document_revision.document_revision
+            ),
         }
 
     def _history_scope_key(self, scope_kind: str) -> str:
