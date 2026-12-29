@@ -11,7 +11,12 @@ from ui.core.qt import QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBo
 from core.application.events import (
     ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
     NetworkCommitted, ProjectClosed, ProjectLoaded, ProjectTransitionFailed,
-    TopologyChanged, MeasurementChannelChanged, AcquisitionAdapterChanged, TemperatureInstrumentInventoryChanged,
+    TopologyChanged, MeasurementChannelChanged, AcquisitionAdapterChanged,
+    AcquisitionProfileChanged, TemperatureInstrumentInventoryChanged,
+    InstrumentationWiringChanged, ProtectionChanged,
+    ControlComponentCreated, ControlComponentUpdated, ControlComponentRemoved,
+    ControlConnectionCreated, ControlConnectionRemoved,
+    ControlDependencyCreated, ControlDependencyRemoved, ControlProgramChanged,
 )
 
 
@@ -20,10 +25,17 @@ class InstrumentationWorkspace(QWidget):
 
     refresh_requested = Signal()
 
+    # The workspace composes a read-through sensor/channel/consumer projection.
+    # Every owning domain invalidates presentation; none of these events mutates data.
     _EVENT_TYPES = (
         ElementCreated, ElementRemoved, ElementUpdated, NetworkChanged,
         NetworkCommitted, TopologyChanged, ProjectLoaded, ProjectClosed,
-        ProjectTransitionFailed, MeasurementChannelChanged, AcquisitionAdapterChanged, TemperatureInstrumentInventoryChanged,
+        ProjectTransitionFailed, MeasurementChannelChanged, AcquisitionAdapterChanged,
+        AcquisitionProfileChanged, TemperatureInstrumentInventoryChanged,
+        InstrumentationWiringChanged, ProtectionChanged, ControlComponentCreated,
+        ControlComponentUpdated, ControlComponentRemoved, ControlConnectionCreated,
+        ControlConnectionRemoved, ControlDependencyCreated, ControlDependencyRemoved,
+        ControlProgramChanged,
     )
 
     def __init__(self, *, application, parent: QWidget | None = None) -> None:
