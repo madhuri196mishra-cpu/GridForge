@@ -772,3 +772,12 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - SLD command envelopes do not carry a common document identity or expected-document-revision fence. The selection-delete batch has a document_id check, but other SLD commands do not. A post-commit counter increment cannot prevent stale commands.
 - Frozen implementation contract: per-document counters remain Application-owned; every SLD command carries document_id + expected_document_revision and is checked before mutation; one document revision advances per successful outer transaction; engineering/presentation counters advance by explicit semantic classification; undo/redo advance monotonic counters and never restore prior revision values; activation rollback snapshots include per-document revision state.
 - No partial counter implementation was made. It must be integrated at command dispatch, transaction commit, undo/redo and persistence boundaries as one coherent change. No tests/runtime checks; acceptance pending.
+
+
+## 2026-12-29 — SH-11 A3.19/A3.20 legacy SLD identity recommission
+- **Inspector facility:** selected legacy-unqualified SLD equipment can open an explicit identity review. The dialog presents the retained logical equipment ID, live Core incarnation UUID and equipment type; it requires a deliberate confirmation and engineering basis note.
+- **Application facility:** read-only preview resolves the active project's authoritative Core Network and returns detached identity evidence. The UI does not query or retain live Core objects.
+- **Command facility:** recommission is an immutable Application command. The service rechecks node/binding snapshot, logical identity, incarnation UUID and equipment type before allocating a monotonic binding generation.
+- **Persistence/undo facility:** typed bindings are retained by SLD node serialization and schema migration. The high-water mark is stored in document metadata. Undo restores only an unchanged original node/binding/evidence state and never rewinds the generation allocator.
+- **Boundary:** this does not change Core equipment identity, logical equipment assignment, electrical parameters or topology. Legacy values remain unqualified until an engineer explicitly confirms the exact live incarnation.
+- **Status:** source implemented on the SH-11 continuation branch; tests, runtime, GUI, persistence round-trip and engineer acceptance not performed. Facility remains unaccepted pending authorized verification.
