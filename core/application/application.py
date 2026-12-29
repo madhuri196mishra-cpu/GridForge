@@ -9877,7 +9877,9 @@ class Application:
                     adapter_id is not None and registered_adapter_id == adapter_id
                 )
                 if profile is not None and channel_configuration is not None:
-                    if physical_source_status not in {"PHYSICAL_SOURCE_VALIDATED", "CORE_TERMINAL_SOURCE"}:
+                    if source_terminal_status not in {"MATCHED", "NOT_APPLICABLE_INTERFACE_SOURCE"}:
+                        status = "SOURCE_TERMINAL_" + source_terminal_status
+                    elif physical_source_status not in {"PHYSICAL_SOURCE_VALIDATED", "CORE_TERMINAL_SOURCE"}:
                         status = physical_source_status
                     elif registered_adapter_id is not None and registered_adapter_id != adapter_id:
                         status = "ADAPTER_IDENTITY_MISMATCH"
