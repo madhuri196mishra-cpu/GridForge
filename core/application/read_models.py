@@ -512,6 +512,127 @@ class InstrumentationAcquisitionStatusReadModel:
 
 
 @dataclass(frozen=True, slots=True)
+class TemperatureSensorTerminalReadModel:
+    """Detached canonical Core terminal entry for Instrumentation authoring."""
+
+    project_id: str
+    activation_generation: int
+    equipment_id: str
+    equipment_incarnation_id: str
+    equipment_type: str
+    equipment_name: str
+    terminal_role: str
+    terminal_order: int
+    configuration: str
+    in_service: bool
+    connected: bool
+
+    def __post_init__(self) -> None:
+        for name in ("project_id", "equipment_id", "equipment_incarnation_id", "equipment_type", "equipment_name", "terminal_role", "configuration"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string.")
+            object.__setattr__(self, name, value.strip())
+        if isinstance(self.activation_generation, bool) or not isinstance(self.activation_generation, int) or self.activation_generation < 1:
+            raise ValueError("activation_generation must be positive.")
+        if isinstance(self.terminal_order, bool) or not isinstance(self.terminal_order, int) or self.terminal_order < 0:
+            raise ValueError("terminal_order must be non-negative.")
+        if self.equipment_type not in {"RTD", "THERMOCOUPLE"}:
+            raise ValueError("equipment_type must be RTD or THERMOCOUPLE.")
+        if not isinstance(self.in_service, bool) or not isinstance(self.connected, bool):
+            raise TypeError("in_service and connected must be booleans.")
+
+    @property
+    def canonical_identity(self) -> tuple[str, str]:
+        return self.equipment_id, self.terminal_role
+
+
+@dataclass(frozen=True, slots=True)
+class TemperatureSensorRouteHealthReadModel:
+    """Read-only route-health evidence for one canonical RTD/Thermocouple terminal."""
+
+    project_id: str
+    activation_generation: int
+    equipment_id: str
+    equipment_incarnation_id: str | None
+    equipment_type: str
+    equipment_name: str
+    terminal_role: str
+    status: str
+    route_ids: tuple[str, ...] = ()
+    diagnostics: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in ("project_id", "equipment_id", "equipment_type", "equipment_name", "terminal_role"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string.")
+            object.__setattr__(self, name, value.strip())
+        if self.equipment_incarnation_id is not None and (
+            not isinstance(self.equipment_incarnation_id, str) or not self.equipment_incarnation_id.strip()
+        ):
+            raise ValueError("equipment_incarnation_id must be a non-empty string or None.")
+        if isinstance(self.activation_generation, bool) or not isinstance(self.activation_generation, int) or self.activation_generation < 1:
+            raise ValueError("activation_generation must be positive.")
+        if self.equipment_type not in {"RTD", "THERMOCOUPLE"}:
+            raise ValueError("equipment_type must be RTD or THERMOCOUPLE.")
+        status = str(self.status).strip().upper()
+        if status not in {"HEALTHY", "DISCONNECTED", "OUT_OF_SERVICE", "REPLACED", "MISSING", "STALE", "HISTORICAL"}:
+            raise ValueError("Unsupported temperature sensor route-health status.")
+        object.__setattr__(self, "status", status)
+        route_ids = tuple(sorted({str(item).strip() for item in self.route_ids if str(item).strip()}))
+        diagnostics = tuple(str(item).strip() for item in self.diagnostics)
+        if any(not item for item in diagnostics):
+            raise ValueError("diagnostics must contain non-empty strings.")
+        object.__setattr__(self, "route_ids", route_ids)
+        object.__setattr__(self, "diagnostics", diagnostics)
+
+
+
+
+@dataclass(frozen=True, slots=True)
+class InstrumentationWiringReadModel:
+    """Detached, immutable Application projection of project wiring identity.
+
+    Values are plain read-side data. Core records, mutable dictionaries and
+    canvas geometry are never exposed through this boundary.
+    """
+
+    project_id: str
+    activation_generation: int
+    cables: tuple[Mapping[str, Any], ...]
+    cores: tuple[Mapping[str, Any], ...]
+    panel_wires: tuple[Mapping[str, Any], ...]
+    signals: tuple[Mapping[str, Any], ...]
+    signal_bindings: tuple[Mapping[str, Any], ...]
+    tag_policy: tuple[Mapping[str, Any], ...]
+    connection_hops: tuple[Mapping[str, Any], ...] = ()
+    terminal_blocks: tuple[Mapping[str, Any], ...] = ()
+    terminal_points: tuple[Mapping[str, Any], ...] = ()
+    terminal_accessories: tuple[Mapping[str, Any], ...] = ()
+    ct_secondary_circuits: tuple[Mapping[str, Any], ...] = ()
+    voltage_transformer_secondary_circuits: tuple[Mapping[str, Any], ...] = ()
+    endpoint_bindings: tuple[Mapping[str, Any], ...] = ()
+    voltage_transformer_secondary_diagnostics: tuple[Mapping[str, Any], ...] = ()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.project_id, str) or not self.project_id.strip():
+            raise ValueError("InstrumentationWiringReadModel.project_id must be non-empty")
+        if isinstance(self.activation_generation, bool) or not isinstance(self.activation_generation, int) or self.activation_generation < 1:
+            raise ValueError("InstrumentationWiringReadModel.activation_generation must be positive")
+        for name in (
+            "cables", "cores", "panel_wires", "signals", "signal_bindings", "tag_policy", "endpoint_bindings",
+            "connection_hops", "terminal_blocks", "terminal_points", "terminal_accessories", "ct_secondary_circuits",
+            "voltage_transformer_secondary_circuits", "voltage_transformer_secondary_diagnostics",
+        ):
+            values = tuple(getattr(self, name))
+            if any(not isinstance(item, Mapping) for item in values):
+                raise TypeError(f"InstrumentationWiringReadModel.{name} must contain mappings")
+            object.__setattr__(self, name, tuple(_freeze(item) for item in values))
+
+
+
+@dataclass(frozen=True, slots=True)
 class InstrumentationWiringReadModel:
     """Detached, immutable Application projection of project wiring identity.
 
