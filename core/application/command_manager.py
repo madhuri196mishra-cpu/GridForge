@@ -74,6 +74,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from datetime import datetime, timezone
+import inspect
 from types import MappingProxyType
 import json
 import os
@@ -260,12 +261,18 @@ class CommandManager:
             # for the current fence without comparing the original command's
             # historical expected revision.
             try:
+                provider_parameters = inspect.signature(
+                    self._history_scope_provider
+                ).parameters
+            except (TypeError, ValueError):
+                provider_parameters = {}
+            if "require_document_revision" in provider_parameters:
                 scope = dict(
                     self._history_scope_provider(
                         command, require_document_revision=False
                     )
                 )
-            except TypeError:
+            else:
                 scope = dict(self._history_scope_provider(command))
         kind = str(scope.get("scope_kind", "project"))
         project_id = scope.get("project_id")
