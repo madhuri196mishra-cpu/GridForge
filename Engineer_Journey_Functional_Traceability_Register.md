@@ -4246,3 +4246,16 @@ A3.8.5 refinement: v5 validation now covers the layer registry, node/connection 
 - Document switching reuses the canonical registered SLDDocument instance. Typed node binding and connection intent/binding data are not rebuilt from equipment logical IDs in the inspected transition path.
 - Fixed null active_document_id normalization when a non-empty persisted document collection exists: choose its first document to satisfy ProjectPresentationCollection's required active-member invariant and align with load's existing fallback.
 - Acceptance remains pending: no runtime, project reopen, multi-document switching, or binding-generation round-trip checks were run.
+
+## 2026-12-29 — SH-11 Phase 1F: canvas zoom visibility
+
+- Control Ladder engineer journey: current zoom is visible in the Control status bar and follows the shared NavigationController notifications. Initial readout uses the controller's actual scale.
+- Protection engineer journey: current zoom is visible in Protection Status and follows the Protection canvas NavigationController notifications.
+- Workspace disposal explicitly unregisters both listeners before disposing the canvas view, preventing retained workspace callbacks. FBD and Study result surfaces are excluded until they are confirmed to own spatial EngineeringCanvasView navigation.
+- Source-level behavior is recorded as implemented, not GUI-accepted. Wheel/toolbar/fit/reset and workspace lifecycle acceptance remain open.
+
+### SH-11 Phase 1F correction — FBD canvas zoom (2026-12-29)
+
+- FBD engineer journey: the existing authoring status row now shows the current spatial-canvas zoom percentage. The value is projected from the `EngineeringCanvasView`'s canonical `NavigationController`, initialized from its actual scale and refreshed by zoom-change notifications.
+- `FBDWorkspaceView.dispose()` unregisters the listener before disposing the view. This is presentation-only and does not change FBD page, node, port, connection or variable authoring semantics.
+- GUI acceptance for wheel/toolbar/fit/reset, page switching and workspace disposal remains pending; source-only implementation is recorded.
