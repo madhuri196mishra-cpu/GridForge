@@ -72,6 +72,7 @@ Author:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from copy import copy
 from types import MappingProxyType
 from typing import Any, Mapping
 from uuid import UUID, uuid4
@@ -164,6 +165,8 @@ class Command:
     command_id: UUID
     correlation_id: UUID | None = None
     causation_id: UUID | None = None
+    document_id: str | None = None
+    expected_document_revision: int | None = None
 
     # ========================================================
     # POST INITIALIZATION
@@ -208,6 +211,18 @@ class Command:
             raise TypeError(
                 "causation_id must be a UUID or None."
             )
+        if self.document_id is not None and (
+            not isinstance(self.document_id, str) or not self.document_id.strip()
+        ):
+            raise ValueError("document_id must be a non-empty string or None.")
+        if self.expected_document_revision is not None and (
+            isinstance(self.expected_document_revision, bool)
+            or not isinstance(self.expected_document_revision, int)
+            or self.expected_document_revision < 0
+        ):
+            raise ValueError("expected_document_revision must be a non-negative integer or None.")
+        if (self.document_id is None) != (self.expected_document_revision is None):
+            raise ValueError("document_id and expected_document_revision must be supplied together.")
 
         if not isinstance(self.payload, Mapping):
             raise TypeError(
@@ -257,6 +272,29 @@ class Command:
         value = self.payload.get("equipment_incarnation_id")
         return value if isinstance(value, str) else None
 
+
+    def with_document_scope(
+        self, *, document_id: str, expected_document_revision: int
+    ) -> "Command":
+        """Return this same typed command with an immutable document revision fence.
+
+        This explicit scope-copy operation preserves the specialized command
+        class, command identity and immutable payload. It is the sole supported
+        way for Application to attach the active document's optimistic fence.
+        """
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("document_id must be a non-empty string.")
+        if (
+            isinstance(expected_document_revision, bool)
+            or not isinstance(expected_document_revision, int)
+            or expected_document_revision < 0
+        ):
+            raise ValueError("expected_document_revision must be a non-negative integer.")
+        scoped = copy(self)
+        object.__setattr__(scoped, "document_id", document_id.strip())
+        object.__setattr__(scoped, "expected_document_revision", expected_document_revision)
+        return scoped
+
     def with_equipment_incarnation_id(self, value: str) -> "Command":
         """Return an immutable command envelope carrying the supplied incarnation."""
         payload = dict(self.payload)
@@ -267,6 +305,8 @@ class Command:
             command_id=self.command_id,
             correlation_id=self.correlation_id,
             causation_id=self.causation_id,
+            document_id=self.document_id,
+            expected_document_revision=self.expected_document_revision,
         )
 
 
