@@ -81,12 +81,23 @@ class CreateBusCommand(Command):
     def __init__(self, *, bus_id: str, name: str = "", nominal_voltage_kv: float = 0.0, voltage_pu: float = 1.0,
                  angle_deg: float = 0.0, frequency_hz: float = 50.0, in_service: bool = True,
                  presentation_x: float | None = None, presentation_y: float | None = None,
+                 equipment_incarnation_id: str | None = None,
                  command_id: UUID | None = None, correlation_id: UUID | None = None, causation_id: UUID | None = None) -> None:
+        if equipment_incarnation_id is None:
+            equipment_incarnation_id = str(uuid4())
+        elif not isinstance(equipment_incarnation_id, str):
+            raise TypeError("equipment_incarnation_id must be a canonical UUID string.")
+        try:
+            normalized_incarnation_id = str(UUID(equipment_incarnation_id))
+        except (ValueError, AttributeError) as exc:
+            raise ValueError("equipment_incarnation_id must be a canonical UUID string.") from exc
+        if equipment_incarnation_id != normalized_incarnation_id:
+            raise ValueError("equipment_incarnation_id must use canonical lowercase UUID form.")
         super().__init__(**_command(CREATE_BUS, {
             "presentation_x": presentation_x, "presentation_y": presentation_y,
             "bus_id": bus_id, "name": name, "nominal_voltage_kv": nominal_voltage_kv,
             "voltage_pu": voltage_pu, "angle_deg": angle_deg, "frequency_hz": frequency_hz,
-            "in_service": in_service,
+            "in_service": in_service, "equipment_incarnation_id": normalized_incarnation_id,
         }, command_id=command_id, correlation_id=correlation_id, causation_id=causation_id))
 
 class UpdateBusCommand(Command):
