@@ -482,3 +482,8 @@ Added an assertion that each injected partial SLD creation failure restores the 
 ### 2026-12-29 — B6.2 Core terminal identity conflict — DECISION REQUIRED
 - SLD v5 requires terminal_id, but Core Terminal/EndpointReference identity is equipment ID + terminal_role and has no independent persisted terminal ID.
 - No inferred or display-derived terminal IDs will be created. Recommended resolution is to align SLD v5 core_terminal references to equipment_id + semantic_role; alternative is a coordinated Core terminal-ID schema expansion. Await user approval before v5 endpoint implementation. B6 remains OPEN.
+
+
+### SLD — A3.20 explicit legacy equipment recommission (2026-12-29)
+
+Added an immutable Application command and transactional SLDService operation to recommission a legacy-unqualified equipment node. The operation requires the reviewed legacy binding snapshot, unchanged logical equipment ID, exact expected Core incarnation UUID, engineer confirmation and reason note. It resolves the live object through ApplicationContext Network identity, checks canonical UUID and matching equipment type, allocates a monotonic binding generation, and stores audit evidence. A guarded transaction inverse restores the exact previous binding/properties only if the original node and recommission result are unchanged; undo does not decrement the generation allocator. SLDController exposes the operation with an explicit confirmation contract. The confirmation/Inspector UI integration and regression fixtures remain pending. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks run.
