@@ -3793,3 +3793,11 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [ ] Wire v5 serializer/deserializer and canonical validation into package save/load as one coherent version transition.
 - [ ] Audit project activation, document switching, and generation allocator seeding after successful load.
 - **Disposition:** BLOCKED by active save-path omission of typed binding metadata. No tests/runtime checks.
+
+## 2026-12-29 — SH-11 Phase 1F: live zoom feedback for Control and Protection
+
+- Added a read-only `EngineeringCanvasView.navigation_controller` accessor; the existing `NavigationController` remains the sole zoom authority.
+- Control Ladder and Protection now subscribe their existing status presentation to zoom-change notifications and initialize from the controller's current scale. The displayed percentage therefore follows wheel, toolbar and fit/reset navigation paths already published by the controller.
+- Listener removal is an explicit retryable workspace-disposal step and runs before each canvas disposes its navigation controller. No second zoom state, command, persistence field or engineering mutation path was introduced.
+- FBD is not included in this tranche: its editor is not yet evidenced as an `EngineeringCanvasView` spatial viewport. Study charts/tables remain outside this canvas zoom contract. SLD's existing #2109 status-strip implementation is preserved and not duplicated.
+- Source-only fetch-back review; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks. GUI acceptance remains open for Control/Protection wheel, toolbar, fit/reset, workspace transitions and disposal. SH-11 remains PARTIAL.
