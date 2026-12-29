@@ -1771,14 +1771,15 @@ class PropertiesPanelWidget(QWidget):
         references = []
         for index, entry in enumerate(entries, start=1):
             fields = [value.strip() for value in entry.split("|")]
-            if len(fields) not in {3, 4} or any(not value for value in fields[:3]):
+            if len(fields) not in {3, 4, 5} or any(not value for value in fields[:3]):
                 raise ValueError(
-                    f"Terminal {index}: use equipment_id|terminal_role|designation|terminal_point_id; "
-                    "leave the final field empty for an equipment terminal."
+                    f"Terminal {index}: use equipment_id|terminal_role|designation|terminal_point_id|equipment_incarnation_id; "
+                    "leave optional trailing fields empty when unavailable."
                 )
             references.append(WiringTerminalReference(
                 equipment_id=fields[0], terminal_role=fields[1], designation=fields[2],
-                terminal_point_id=(fields[3] or None) if len(fields) == 4 else None,
+                terminal_point_id=(fields[3] or None) if len(fields) >= 4 else None,
+                equipment_incarnation_id=(fields[4] or None) if len(fields) == 5 else None,
             ))
         if len({item.canonical_identity for item in references}) != len(references):
             raise ValueError("A route cannot visit the same physical terminal more than once.")
@@ -2604,7 +2605,7 @@ class PropertiesPanelWidget(QWidget):
                     project_id=lifecycle.context.project_id,
                     activation_generation=lifecycle.activation_generation,
                 )
-                fragment = "|".join((reference.equipment_id, reference.terminal_role, reference.designation))
+                fragment = "|".join((reference.equipment_id, reference.terminal_role, reference.designation, "", reference.equipment_incarnation_id or ""))
                 existing = target.text().strip()
                 identities = {
                     tuple(part.strip() for part in entry.split("|")[:2])
