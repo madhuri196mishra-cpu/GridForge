@@ -9,9 +9,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Any
 
 from .command import Command
-from .revision import ProjectRevision
+from .revision import DocumentRevision, ProjectRevision
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,7 +23,15 @@ class _RevisionTransition:
 
 
 class RevisionService:
-    """Own the authoritative in-memory revision state for the active project."""
+    """Own the authoritative in-memory project and per-document revision state."""
+
+    DOCUMENT_REVISION_METADATA_KEY = "application_document_revision"
+    _SLD_PROJECTION_COMMANDS = frozenset({
+        "connectivity.create_simple_wire", "connectivity.remove_simple_wire",
+        "connectivity.reconnect_simple_wire", "connectivity.replace_committed_simple_wire",
+        "model.create_line", "model.create_cable", "model.delete_line", "model.delete_cable",
+        "network.commit_draft", "sld.delete_selection_batch",
+    })
 
     # Draft authoring is serialized in the canonical project package. Draft
     # commands therefore participate in project dirty-state tracking even
@@ -128,10 +137,156 @@ class RevisionService:
         self._undo: list[_RevisionTransition] = []
         self._redo: list[_RevisionTransition] = []
         self._persisted_generation = 0
+        self._document_revisions: dict[str, DocumentRevision] = {}
 
     @property
     def revision(self) -> ProjectRevision:
         return self._current
+
+    def register_document(self, document: object) -> DocumentRevision:
+        """Load one document's persisted counters without making the document dirty."""
+        document_id = getattr(document, "document_id", None)
+        getter = getattr(document, "get_metadata", None)
+        if not isinstance(document_id, str) or not document_id.strip() or not callable(getter):
+            raise TypeError("A revision-scoped document must expose document_id and get_metadata().")
+        existing = self._document_revisions.get(document_id)
+        persisted = getter(self.DOCUMENT_REVISION_METADATA_KEY, None)
+        if persisted is None:
+            loaded = DocumentRevision()
+        else:
+            loaded = DocumentRevision.from_dict(persisted)
+        if existing is not None:
+            if existing != loaded:
+                raise RuntimeError(
+                    f"Document revision metadata for {document_id!r} diverges from Application authority."
+                )
+            return existing
+        self._document_revisions[document_id] = loaded
+        return loaded
+
+    def register_documents(self, documents: object) -> dict[str, DocumentRevision]:
+        """Register a complete restored document collection without mutating it."""
+        if isinstance(documents, (str, bytes)):
+            raise TypeError("documents must be an iterable of persistent documents.")
+        try:
+            values = tuple(documents)
+        except TypeError as exc:
+            raise TypeError("documents must be an iterable of persistent documents.") from exc
+        registered: dict[str, DocumentRevision] = {}
+        for document in values:
+            document_id = getattr(document, "document_id", None)
+            if not isinstance(document_id, str) or not document_id.strip():
+                raise TypeError("Every registered document must have a persistent document_id.")
+            if document_id in registered:
+                raise ValueError(f"Duplicate document identity {document_id!r} in revision registration.")
+            registered[document_id] = self.register_document(document)
+        return registered
+
+    def document_revision(self, document_id: str) -> DocumentRevision:
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("document_id must be a non-empty string.")
+        try:
+            return self._document_revisions[document_id]
+        except KeyError as exc:
+            raise KeyError(f"Document {document_id!r} has not been registered with RevisionService.") from exc
+
+    @classmethod
+    def _document_revision_deltas(cls, command: Command) -> tuple[int, int]:
+        """Classify one outer command as engineering and/or presentation change."""
+        if not isinstance(command, Command):
+            raise TypeError("command must be a Command.")
+        command_type = command.command_type
+        if command_type.startswith("sld."):
+            engineering = 0
+            if command_type == "sld.delete_selection_batch":
+                children = tuple(command.payload.get("commands", ()))
+                engineering = int(any(
+                    isinstance(child, Command) and (
+                        child.command_type.startswith("model.delete_")
+                        or child.command_type.startswith("connectivity.remove_")
+                    )
+                    for child in children
+                ))
+            return engineering, 1
+        if command_type.startswith("draft."):
+            return 1, 0
+        if command_type.startswith("electrical_insertion."):
+            return 1, 1
+        has_presentation_geometry = (
+            command.payload.get("presentation_x") is not None
+            and command.payload.get("presentation_y") is not None
+        )
+        if command_type in cls._SLD_PROJECTION_COMMANDS or has_presentation_geometry:
+            return 1, 1
+        return 1, 0
+
+    def record_document_mutation(
+        self, document: object, command: Command, *, expected_document_revision: int
+    ) -> DocumentRevision:
+        """Advance one document once inside the outer transaction commit boundary."""
+        if not isinstance(command, Command):
+            raise TypeError("command must be a Command.")
+        document_id = getattr(document, "document_id", None)
+        if command.document_id != document_id:
+            raise ValueError("Committed command document scope does not match the target document.")
+        if command.expected_document_revision != expected_document_revision:
+            raise ValueError("Committed command does not carry its captured document revision.")
+        current = self.register_document(document)
+        if current.document_revision != expected_document_revision:
+            raise RuntimeError(
+                f"Stale document revision for {document_id!r}: expected "
+                f"{expected_document_revision}, current {current.document_revision}."
+            )
+        engineering_delta, presentation_delta = self._document_revision_deltas(command)
+        updated = DocumentRevision(
+            document_revision=current.document_revision + 1,
+            engineering_revision=current.engineering_revision + engineering_delta,
+            presentation_revision=current.presentation_revision + presentation_delta,
+        )
+        setter = getattr(document, "set_metadata", None)
+        if not callable(setter):
+            raise TypeError("A revision-scoped document must expose set_metadata().")
+        setter(self.DOCUMENT_REVISION_METADATA_KEY, updated.to_dict())
+        self._document_revisions[document_id] = updated
+        return updated
+
+    def record_document_history_change(
+        self, document: object, command: Command, *, operation: str
+    ) -> DocumentRevision:
+        """Advance document counters after a committed undo/redo; never rewind them."""
+        if operation not in {"undo", "redo"}:
+            raise ValueError("Document history operation must be 'undo' or 'redo'.")
+        document_id = getattr(document, "document_id", None)
+        if command.document_id != document_id:
+            raise ValueError("History command document scope does not match the active document.")
+        # The command inverse may restore a prior whole-document metadata
+        # snapshot. Keep the Application-owned in-memory high-water counters
+        # authoritative and overwrite any such historical metadata value.
+        current = self._document_revisions.get(document_id)
+        if current is None:
+            current = self.register_document(document)
+        engineering_delta, presentation_delta = self._document_revision_deltas(command)
+        updated = DocumentRevision(
+            document_revision=current.document_revision + 1,
+            engineering_revision=current.engineering_revision + engineering_delta,
+            presentation_revision=current.presentation_revision + presentation_delta,
+        )
+        document.set_metadata(self.DOCUMENT_REVISION_METADATA_KEY, updated.to_dict())
+        self._document_revisions[document_id] = updated
+        return updated
+
+    def record_document_presentation_change(self, document: object) -> DocumentRevision:
+        """Record a non-command persistent presentation change on the active document."""
+        document_id = getattr(document, "document_id", None)
+        current = self.register_document(document)
+        updated = DocumentRevision(
+            document_revision=current.document_revision + 1,
+            engineering_revision=current.engineering_revision,
+            presentation_revision=current.presentation_revision + 1,
+        )
+        document.set_metadata(self.DOCUMENT_REVISION_METADATA_KEY, updated.to_dict())
+        self._document_revisions[document_id] = updated
+        return updated
 
     @property
     def is_dirty(self) -> bool:
@@ -158,6 +313,7 @@ class RevisionService:
         tuple[_RevisionTransition, ...],
         tuple[_RevisionTransition, ...],
         int,
+        dict[str, DocumentRevision],
     ]:
         """Capture all revision state needed by an activation rollback."""
         return (
@@ -166,19 +322,15 @@ class RevisionService:
             tuple(self._undo),
             tuple(self._redo),
             self._persisted_generation,
+            dict(self._document_revisions),
         )
 
-    def restore_state(self, state: tuple[
-        ProjectRevision,
-        ProjectRevision,
-        tuple[_RevisionTransition, ...],
-        tuple[_RevisionTransition, ...],
-        int,
-    ]) -> None:
+    def restore_state(self, state: tuple[Any, ...]) -> None:
         """Restore a previously captured activation revision state."""
-        if not isinstance(state, tuple) or len(state) != 5:
+        if not isinstance(state, tuple) or len(state) not in {5, 6}:
             raise TypeError("Invalid revision transaction state.")
-        current, persisted, undo, redo, generation = state
+        current, persisted, undo, redo, generation = state[:5]
+        document_revisions = state[5] if len(state) == 6 else {}
         if not isinstance(current, ProjectRevision) or not isinstance(persisted, ProjectRevision):
             raise TypeError("Invalid revision snapshots.")
         if not isinstance(undo, tuple) or not all(isinstance(item, _RevisionTransition) and isinstance(item.command_id, str) for item in undo):
@@ -191,7 +343,13 @@ class RevisionService:
         self._persisted_state = persisted
         self._undo = list(undo)
         self._redo = list(redo)
+        if not isinstance(document_revisions, dict) or any(
+            not isinstance(key, str) or not isinstance(value, DocumentRevision)
+            for key, value in document_revisions.items()
+        ):
+            raise TypeError("Invalid per-document revision snapshot.")
         self._persisted_generation = generation
+        self._document_revisions = dict(document_revisions)
 
     def mark_persisted(self, snapshot: ProjectRevision | None = None) -> ProjectRevision:
         """Record the revision represented by a successful persistence operation.
@@ -512,6 +670,7 @@ class RevisionService:
         self._undo.clear()
         self._redo.clear()
         self._persisted_generation = 0
+        self._document_revisions.clear()
         return self._current
 
     def clear_transitions(self) -> None:
@@ -533,6 +692,7 @@ class RevisionService:
         self._undo.clear()
         self._redo.clear()
         self._persisted_generation = 0
+        self._document_revisions.clear()
         return self._current
 
     def reset_for_project(self) -> ProjectRevision:
@@ -542,6 +702,7 @@ class RevisionService:
         self._undo.clear()
         self._redo.clear()
         self._persisted_generation = 0
+        self._document_revisions.clear()
         return self._current
 
 
