@@ -4201,3 +4201,12 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Join exact sensor lead mappings to canonical wiring carrier paths and per-instrument physical continuity status.
 - [ ] Add Control consumer mapping and restrict Control source pickers to explicitly commissioned/qualified channels.
 - **Verification:** source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/accessibility/numerical checks.
+
+### SH-11 A3.25 — Sensor route and Control/Protection consumer reconciliation (2026-12-29)
+- Preserves canonical #2022 A3.20–A3.24 acquisition identity, atomic channel/profile authoring, acquisition/producer status and physical source interface/installation join.
+- Added immutable RTD/Thermocouple terminal and active/historical route-health evidence.
+- Added read-only exact sensor/interface-to-MeasurementChannel-to-Control/Protection consumer reconciliation using canonical physical_source_status and exact endpoint resolver.
+- Inspector and Instrumentation workspace display route health, signal/unit, physical source validation, acquisition readiness and consumer diagnostics.
+- Added TemperatureInstrumentInventoryChanged for execute/undo/redo and AcquisitionProfileChanged for direct profile upsert/removal; reuses canonical MeasurementChannelChanged and AcquisitionAdapterChanged. Refresh subscriptions cover physical wiring, Control, Protection and project lifecycle.
+- Joined snapshots are fenced to one project/activation generation. No engineering configuration or consumer binding is automatically changed.
+- Status: SOURCE IMPLEMENTED — ACCEPTANCE OPEN. Control source-picker eligibility filtering, sample freshness refresh cadence, save/reopen, project switch, undo/redo and engineer acceptance remain pending.
