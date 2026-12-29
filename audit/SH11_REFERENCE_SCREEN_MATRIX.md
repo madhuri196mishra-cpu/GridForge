@@ -774,3 +774,19 @@ The newly supplied ETAP Load Flow Analysis screenshot is a direct main-window ar
 - Study Mode disables these authoring-only controls while preserving the drawing canvas, equipment selection/navigation, Project Explorer and Inspector for read-only inspection.
 - This is an interaction-policy requirement complementary to the reference layout; it does not claim pixel-level visual parity.
 - Source fetch-back only. Confirm disabled-state legibility, available inspection/navigation actions and all responsive layouts in an authorized GUI session. SH-11 remains PARTIAL.
+
+
+### SH-11 SLD — VIS-DRAW-01 annotation clearance from equipment and wires (2026-12-29)
+
+- Visible committed/draft equipment, committed connections, draft connections and phase-domain overlay segments now participate in transient annotation collision avoidance using realized scene bounds plus clearance.
+- Each annotation excludes only its own equipment symbol; wires are never excluded by annotation ownership. Hidden layers do not obstruct visible labels. Higher-priority labels remain obstacles.
+- Existing priority, density, zoom and scale-down/hide behavior are retained. No persisted annotation coordinates, equipment/endpoint identities, route ownership, Core topology or engineering geometry are changed.
+- Source fetch-back only. Dense layouts, terminal-block labels, viewport-edge clipping, zoom/high-DPI and rendered GUI acceptance remain open. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks; SH-11 remains PARTIAL.
+
+
+### SH-11 SLD — VIS-DRAW-01 viewport-edge annotation containment (2026-12-29)
+
+- The renderer derives the visible scene rectangle from the active NavigationController's GraphicsView viewport. Reflow is refreshed after horizontal/vertical scrolling, zoom changes and GraphicsView resize notifications.
+- Non-selectable annotation graphics are reset to their engineer-authored base coordinates for each layout pass, then receive only a transient presentation translation when their bounds would cross the viewport's six-pixel interior margin. Selectable terminal-block labels are never translated by reflow because their drag-to-commit path must retain the authored position; they are scaled within the existing 1.0-to-0.6 ladder or hidden until the viewport contains them. Collision checks are repeated after any translation.
+- If no candidate fits inside the viewport and clears other visible equipment, wires and higher-priority labels, the label is hidden until a later viewport change makes it fit. No SLD document coordinates or terminal-block layout offsets are written by reflow.
+- This corrects renderer-side clipping/overflow behavior in source. Dense edge cases, selectable terminal-block drag/commit behavior, resize/pan/zoom transitions and high-DPI visual acceptance remain open. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run; SH-11 remains PARTIAL.
