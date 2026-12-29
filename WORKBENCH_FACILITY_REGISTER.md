@@ -772,3 +772,16 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - SLD command envelopes do not carry a common document identity or expected-document-revision fence. The selection-delete batch has a document_id check, but other SLD commands do not. A post-commit counter increment cannot prevent stale commands.
 - Frozen implementation contract: per-document counters remain Application-owned; every SLD command carries document_id + expected_document_revision and is checked before mutation; one document revision advances per successful outer transaction; engineering/presentation counters advance by explicit semantic classification; undo/redo advance monotonic counters and never restore prior revision values; activation rollback snapshots include per-document revision state.
 - No partial counter implementation was made. It must be integrated at command dispatch, transaction commit, undo/redo and persistence boundaries as one coherent change. No tests/runtime checks; acceptance pending.
+
+## 2026-12-29 — SH-11 Phase 1F facility update
+
+- **Control Ladder canvas:** live zoom percentage is now exposed through the existing Control status bar, driven only by the shared `NavigationController`.
+- **Protection canvas:** live zoom percentage is now exposed through the existing Protection Status panel, driven only by its `NavigationController`.
+- Both workspace-owned listener subscriptions have explicit disposal cleanup before canvas disposal. Existing SLD zoom status work in #2109 remains a separate contribution; no duplicate shared status panel was introduced.
+- FBD spatial navigation applicability and Study result chart/table behavior remain outside this tranche. GUI/reference acceptance remains pending; source-only review performed.
+
+## 2026-12-29 — SH-11 Phase 1F correction: FBD canvas zoom
+
+- **FBD canvas:** confirmed spatial viewport (`FBDWorkspaceView` → `EngineeringCanvasView` → canonical `NavigationController`). Added live zoom percentage to the existing authoring status row with initial-scale projection and listener-driven updates.
+- FBD workspace disposal explicitly unregisters its listener before view disposal. This corrects the earlier facility note that FBD spatial applicability was unconfirmed.
+- Studies result charts/tables remain excluded from spatial zoom feedback. GUI/reference acceptance remains pending; source-only review performed.
