@@ -3752,11 +3752,11 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [x] Confirm SLDService is bound to the Application-authoritative active document and mutates within the outer transaction.
 - [x] Confirm DocumentManager dirty state is a projection and must not become a second revision authority.
 - [x] Identify missing common SLD command `document_id` and `expected_document_revision` fence; post-handler pre-commit is too late for stale-write rejection.
-- [ ] B6.7a add immutable validated per-document revision value and RevisionService snapshot state.
-- [ ] B6.7b capture target document identity + expected revision on every SLD command and reject stale writes before handler mutation.
-- [ ] B6.7c advance document/engineering/presentation counters once per successful outer transaction; integrate monotonic undo/redo and rollback.
-- [ ] B6.7d persist required revisions in v5 envelope and save snapshot; deterministic v4 migration.
-- **Disposition:** B6.7 ownership contract frozen; implementation remains OPEN. No partial counters introduced.
+- [x] B6.7a add immutable validated per-document revision value and RevisionService snapshot state.
+- [x] B6.7b capture target document identity + expected revision on every SLD command and reject stale writes before handler mutation.
+- [x] B6.7c advance document/engineering/presentation counters once per successful outer transaction; integrate monotonic undo/redo and rollback.
+- [x] B6.7d persist required revisions in v5 envelope and save snapshot; deterministic v4 migration.
+- **Disposition:** B6.7 source implementation complete on the SH-11 branch; verification/acceptance remains OPEN.
 
 
 ## 2026-12-29 — A3.8.1 SLD binding qualification and generation ownership
@@ -4002,3 +4002,16 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Complete save/reopen, undo/redo, persistence round-trip and multi-document acceptance.
 - [ ] Complete GUI, keyboard/accessibility and engineer-journey acceptance after authorization.
 - Status: integration consolidation complete at source level; no tests/imports/compilation/CI/startup/runtime/GUI/numerical checks run. #2022 remains unmerged into `main`.
+
+
+## 2026-12-29 — SH-11 B6.7 per-document revision ownership
+- [x] Add Application-owned `DocumentRevision` counters for document, engineering and presentation domains.
+- [x] Attach immutable document identity and expected revision to typed commands without reconstructing them as generic commands.
+- [x] Reject stale document command revisions before handler execution, including asynchronous DraftNetwork commits.
+- [x] Advance revision counters once at the outer transaction boundary and restore them plus SLD metadata on rollback.
+- [x] Advance document counters on undo/redo without rewinding; persist and validate counters in SLD v5 metadata.
+- [x] Initialize absent counters to zero in deterministic schema-4-to-v5 migration.
+- [ ] Verify multi-document isolation, stale write refusal, rollback, undo/redo and persistence round-trip when authorized.
+- **Status:** source implementation complete for this tranche; acceptance OPEN. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+- **Baseline:** canonical #2022 head `6dab8d2fe84c3f2c3d28f484078c813e8926da87`.
+- **Working branch:** `sh11/b6-7-reconcile-2026-12-29-r3`.
