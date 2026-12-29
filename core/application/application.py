@@ -8787,6 +8787,9 @@ class Application:
                 draft_network=draft_payload,
                 document_id=document_id,
             )
+            # Capture the per-document optimistic fence with the same
+            # lock-consistent snapshot as project generation and DraftNetwork.
+            command = self._attach_document_revision_scope(command)
             # Keep lock ordering consistent with execute/undo/redo and project
             # save: execution lock first, then commit-state lock.
             with self._commit_state_lock:
