@@ -230,9 +230,7 @@ class RevisionService:
             raise ValueError("Committed command document scope does not match the target document.")
         if command.expected_document_revision != expected_document_revision:
             raise ValueError("Committed command does not carry its captured document revision.")
-        current = self._document_revisions.get(document_id)
-        if current is None:
-            current = self.register_document(document)
+        current = self.register_document(document)
         if current.document_revision != expected_document_revision:
             raise RuntimeError(
                 f"Stale document revision for {document_id!r}: expected "
@@ -260,9 +258,7 @@ class RevisionService:
         document_id = getattr(document, "document_id", None)
         if command.document_id != document_id:
             raise ValueError("History command document scope does not match the active document.")
-        current = self._document_revisions.get(document_id)
-        if current is None:
-            current = self.register_document(document)
+        current = self.register_document(document)
         engineering_delta, presentation_delta = self._document_revision_deltas(command)
         updated = DocumentRevision(
             document_revision=current.document_revision + 1,
@@ -276,9 +272,7 @@ class RevisionService:
     def record_document_presentation_change(self, document: object) -> DocumentRevision:
         """Record a non-command persistent presentation change on the active document."""
         document_id = getattr(document, "document_id", None)
-        current = self._document_revisions.get(document_id)
-        if current is None:
-            current = self.register_document(document)
+        current = self.register_document(document)
         updated = DocumentRevision(
             document_revision=current.document_revision + 1,
             engineering_revision=current.engineering_revision,
@@ -313,6 +307,7 @@ class RevisionService:
         tuple[_RevisionTransition, ...],
         tuple[_RevisionTransition, ...],
         int,
+        dict[str, DocumentRevision],
     ]:
         """Capture all revision state needed by an activation rollback."""
         return (
@@ -324,13 +319,7 @@ class RevisionService:
             dict(self._document_revisions),
         )
 
-    def restore_state(self, state: tuple[
-        ProjectRevision,
-        ProjectRevision,
-        tuple[_RevisionTransition, ...],
-        tuple[_RevisionTransition, ...],
-        int,
-    ]) -> None:
+    def restore_state(self, state: tuple[Any, ...]) -> None:
         """Restore a previously captured activation revision state."""
         if not isinstance(state, tuple) or len(state) not in {5, 6}:
             raise TypeError("Invalid revision transaction state.")
