@@ -3610,3 +3610,15 @@ Status: PARTIAL — Ladder and Protection source paths implemented; SLD/FBD/Stud
 - [ ] Update controller/canvas consumers to resolve typed Core bindings while retaining v4 compatibility.
 - [ ] Implement durable project-level quarantine and atomic all-document migration.
 - [ ] Keep A3 and schema version cutover blocked until source integration is complete.
+
+
+## 2026-12-29 — SH-11 VIS-DRAW-01 annotation/equipment/wire collision
+
+- [x] Feed current committed and draft realized-node scene bounds into transient annotation reflow.
+- [x] Exclude only each annotation's owning `node_id`; other visible equipment remains an obstacle.
+- [x] Include visible committed connections, draft connections and phase-domain overlay segments as wire obstacles using realized scene bounds plus clearance.
+- [x] Keep hidden wire layers out of the obstacle set; do not exempt wires based on annotation ownership.
+- [x] Preserve annotation priority, density, zoom, scale-down/hide policy and persisted authoring coordinates.
+- [ ] Verify dense multi-wire diagrams, multiple labels, hidden layers, zoom and high-DPI in authorized GUI acceptance.
+- [ ] Assess viewport-edge clipping/overflow separately.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. Static source fetch-back only; no tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
