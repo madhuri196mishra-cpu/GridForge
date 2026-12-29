@@ -360,6 +360,42 @@ class AcquisitionProfileChanged(ApplicationEvent):
 
 
 @dataclass(frozen=True)
+class AcquisitionAdapterChanged(ApplicationEvent):
+    """Semantic fact that a runtime acquisition adapter was registered or removed."""
+
+    def __init__(
+        self, *, project_id: str, activation_generation: int,
+        source_id: str, adapter_id: str, registered: bool,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        for name, value in (
+            ("project_id", project_id), ("source_id", source_id), ("adapter_id", adapter_id),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty.")
+        if (
+            isinstance(activation_generation, bool)
+            or not isinstance(activation_generation, int)
+            or activation_generation < 1
+        ):
+            raise ValueError("activation_generation must be positive.")
+        if not isinstance(registered, bool):
+            raise TypeError("registered must be boolean.")
+        payload = dict(metadata or {})
+        payload.update({
+            "project_id": project_id.strip(),
+            "activation_generation": activation_generation,
+            "source_id": source_id.strip(),
+            "adapter_id": adapter_id.strip(),
+            "registered": registered,
+        })
+        super().__init__(
+            "acquisition.adapter_changed",
+            payload,
+        )
+
+
+@dataclass(frozen=True)
 class CTTransientModelChanged(ApplicationEvent):
     """Semantic fact that an engineer-authored CT transient model changed."""
 
@@ -581,7 +617,7 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "ApplicationEvent", "ElementCreated", "ElementRemoved", "ElementUpdated",
-    "TopologyChanged", "NetworkChanged", "SimpleWireConnectionCreated", "SimpleWireConnectionRemoved", "MeasurementChannelChanged", "InstrumentationWiringChanged", "TemperatureInstrumentInventoryChanged", "AcquisitionProfileChanged", "DrawingRegisterChanged", "ProtectionChanged", "CTTransientModelChanged", "SLDPresentationChanged", "OperationCompleted",
+    "TopologyChanged", "NetworkChanged", "SimpleWireConnectionCreated", "SimpleWireConnectionRemoved", "MeasurementChannelChanged", "InstrumentationWiringChanged", "TemperatureInstrumentInventoryChanged", "AcquisitionProfileChanged", "AcquisitionAdapterChanged", "DrawingRegisterChanged", "ProtectionChanged", "CTTransientModelChanged", "SLDPresentationChanged", "OperationCompleted",
     "ProtectionTripRequested",
     "ProjectLoaded", "ProjectSaved", "ProjectClosed", "ProjectTransitionFailed", "DraftChanged",
     "StudyCaseCreated", "StudyQueued", "StudyStarted", "StudyCompleted", "StudyFailed", "StudyCancelled", "ValidationChanged",
