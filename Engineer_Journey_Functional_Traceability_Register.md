@@ -4191,3 +4191,19 @@ StudyService now supports escalation from non-blocking to blocking shutdown with
 - The composition root projects the same Application-owned mode into the SLD editor as it already does for Control, Protection and Studies.
 - Application command guards remain the final protection against mutation through alternate routes; this is a presentation/interaction correction, not a replacement authorization layer.
 - **Status:** SOURCE IMPLEMENTED — UNACCEPTED. GUI inspection, keyboard/shortcut bypass review and end-to-end read-only acceptance remain open. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run.
+
+
+### SH-11 VIS-DRAW-01 — annotation readability in dense SLDs (2026-12-29)
+
+- Engineer journey: inspect equipment and read annotations without labels obscuring neighbouring equipment or conductors.
+- Transient annotation reflow uses realized scene bounds for visible committed/draft equipment, committed/draft connections and phase-domain overlay segments. Each annotation excludes only its owning equipment; all visible wires remain obstacles.
+- Existing priority/density/zoom and scale-down/hide rules remain. No Core/Application state, equipment/endpoint identity, topology, route ownership or persisted annotation coordinates change.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. Dense route, multi-label, hidden-layer, zoom/high-DPI and viewport-edge GUI acceptance remains open. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
+
+
+### SH-11 VIS-DRAW-01 — viewport-edge annotation readability (2026-12-29)
+
+- Engineer journey: pan, zoom and resize a dense SLD while keeping equipment labels readable rather than clipped at the visible canvas boundary.
+- Renderer reflow reads the active viewport's scene bounds and refreshes on navigation scroll, zoom and view resize notifications. Non-selectable labels receive transient edge correction from their authored base position, then are checked again against equipment, visible wires and higher-priority labels. Selectable terminal-block labels are not translated, preserving their drag-to-commit position; they are scaled or hidden until the viewport can contain them.
+- Existing scale-down behavior remains; a label that cannot fit and remain collision-free is temporarily hidden and reconsidered on subsequent viewport changes. No authored/persisted annotation position or terminal-block layout offset is changed by reflow.
+- **Status:** SOURCE IMPLEMENTED — UNACCEPTED. Edge/corner, tiny viewport, repeated pan/zoom/resize, terminal-block visibility/drag-commit and high-DPI GUI acceptance remain open. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks were run.
