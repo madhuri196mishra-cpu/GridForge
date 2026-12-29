@@ -9,6 +9,7 @@ from core.application.commands.temperature_instrument_commands import (
     SET_TEMPERATURE_INSTRUMENT_INVENTORY, SetTemperatureInstrumentInventoryCommand,
 )
 from core.application.results import ApplicationResult
+from core.application.read_models import TemperatureSensorTerminalReadModel
 from core.application.transaction import Transaction
 from core.model.temperature_instrument import (
     TemperatureAlarmTripBinding, TemperatureInstrument, TemperatureInstrumentInventory,
@@ -111,6 +112,49 @@ class TemperatureInstrumentService:
     @property
     def inventory(self) -> TemperatureInstrumentInventory:
         return self._inventory
+
+    def sensor_terminal_catalog(self) -> tuple[TemperatureSensorTerminalReadModel, ...]:
+        """Expose exact active Network RTD/Thermocouple terminals as detached values."""
+        if self._project_id is None or self._network is None or self._activation_generation < 1:
+            raise RuntimeError("Sensor terminal catalogue requires an active project.")
+        records: list[TemperatureSensorTerminalReadModel] = []
+        for equipment_type, collection_name in (("RTD", "rtds"), ("THERMOCOUPLE", "thermocouples")):
+            collection = getattr(self._network, collection_name, None)
+            if collection is None:
+                raise RuntimeError(f"Canonical Network does not expose {collection_name}.")
+            for equipment in tuple(collection):
+                if self._network.get_by_identity(equipment.id) is not equipment:
+                    raise ValueError(f"Sensor {equipment.id!r} is not the exact registered Network object.")
+                configuration_value = (
+                    getattr(equipment, "wiring_configuration", None)
+                    if equipment_type == "RTD" else getattr(equipment, "thermocouple_type", None)
+                )
+                configuration = getattr(configuration_value, "value", configuration_value)
+                if not isinstance(configuration, str) or not configuration.strip():
+                    raise ValueError(f"Sensor {equipment.id!r} has no canonical configuration.")
+                for order, terminal in enumerate(tuple(getattr(equipment, "terminals", ()))):
+                    if getattr(terminal, "owner", None) is not equipment:
+                        raise ValueError(f"Sensor terminal {equipment.id!r}:{getattr(terminal, 'role', None)!r} has a mismatched Core owner.")
+                    role = getattr(terminal, "role", None)
+                    if not isinstance(role, str) or not role.strip():
+                        raise ValueError(f"Sensor {equipment.id!r} has a terminal without a canonical role.")
+                    records.append(TemperatureSensorTerminalReadModel(
+                        project_id=self._project_id,
+                        activation_generation=self._activation_generation,
+                        equipment_id=equipment.id,
+                        equipment_incarnation_id=str(equipment.equipment_incarnation_id),
+                        equipment_type=equipment_type,
+                        equipment_name=equipment.name or equipment.id,
+                        terminal_role=role,
+                        terminal_order=order,
+                        configuration=configuration,
+                        in_service=equipment.in_service,
+                        connected=terminal.is_connected,
+                    ))
+        identities = tuple(item.canonical_identity for item in records)
+        if len(identities) != len(set(identities)):
+            raise ValueError("Canonical sensor terminal catalogue contains duplicate equipment/role identities.")
+        return tuple(sorted(records, key=lambda item: (item.equipment_type, item.equipment_id, item.terminal_order)))
 
     def snapshot_state(self) -> TemperatureInstrumentServiceState:
         return TemperatureInstrumentServiceState(
