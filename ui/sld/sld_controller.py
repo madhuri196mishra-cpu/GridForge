@@ -28,7 +28,9 @@ from core.application.commands.draft_commands import RemoveDraftEquipmentCommand
 from core.application.events import ProjectClosed, ProjectLoaded
 from core.application.commands.model_commands import ReplaceBranchModelCommand
 from ui.sld.simple_wire_selection import _core_endpoint
+from core.application.sld_presentation_types import SLDCoreEquipmentBinding
 from core.application.commands.sld_commands import (
+    RecommissionSLDEquipmentBindingCommand,
     AddSLDConnectionCommand,
     AddSLDNodeCommand,
     RemoveSLDConnectionCommand,
@@ -461,6 +463,42 @@ class SLDController:
         result = self.application.execute(AddSLDNodeCommand(
             node_id=node.node_id, equipment_id=node.equipment_id, x=node.x, y=node.y, layer_id=layer_id,
         ))
+        if not result.success:
+            raise RuntimeError(result.message)
+        self._state.mark_dirty()
+
+    def recommission_equipment_binding(
+        self, node_id: str, *, expected_incarnation_id: str,
+        engineer_confirmed: bool, confirmation_note: str,
+    ) -> None:
+        """Submit an explicit rebind after engineer review of the Core incarnation."""
+        document = self._require_active_document()
+        node = document.model.get_node_optional(node_id)
+        if node is None:
+            raise ValueError(f"Unknown SLD node: {node_id!r}.")
+        if not node.equipment_id:
+            raise ValueError("Only an SLD node with a retained logical equipment ID can be recommissioned.")
+        binding = node.core_binding
+        if isinstance(binding, Mapping):
+            binding = SLDCoreEquipmentBinding.from_dict(binding)
+        if binding is None:
+            binding = SLDCoreEquipmentBinding(
+                equipment_id=node.equipment_id, incarnation_id=None,
+                binding_revision=None, qualification="legacy_unqualified",
+            )
+        if not isinstance(binding, SLDCoreEquipmentBinding):
+            raise TypeError("SLD node has an unsupported Core binding representation.")
+        if binding.qualification != "legacy_unqualified":
+            raise ValueError("Only legacy-unqualified SLD equipment nodes can be recommissioned.")
+        result = self.application.execute(
+            RecommissionSLDEquipmentBindingCommand(
+                node_id=node.node_id, equipment_id=node.equipment_id,
+                expected_binding=binding.to_dict(),
+                expected_incarnation_id=expected_incarnation_id,
+                engineer_confirmed=engineer_confirmed,
+                confirmation_note=confirmation_note,
+            )
+        )
         if not result.success:
             raise RuntimeError(result.message)
         self._state.mark_dirty()
