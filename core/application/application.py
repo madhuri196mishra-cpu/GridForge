@@ -9808,6 +9808,21 @@ class Application:
                 raise RuntimeError("Temperature instrument inventory is stale for the active project generation.")
             if self._measurement_channel_service is None or self._measurement_channel_service.project_id != lifecycle.context.project_id or self._measurement_channel_service.activation_generation != lifecycle.activation_generation:
                 raise RuntimeError("MeasurementChannel registry is unavailable or stale for the active project generation.")
+            acquisition_registry = getattr(self, "acquisition_profile_registry", None)
+            if acquisition_registry is not None and acquisition_registry.project_id != lifecycle.context.project_id:
+                raise RuntimeError("Acquisition profile registry belongs to a different project activation.")
+            acquisition_profiles = (
+                tuple(acquisition_registry.profiles.values())
+                if acquisition_registry is not None else ()
+            )
+            acquisition_health = getattr(self, "acquisition_health_service", None)
+            producer_health = ()
+            acquisition_diagnostics = ()
+            if acquisition_health is not None:
+                evaluate_health = getattr(acquisition_health, "evaluate_channels", None)
+                if callable(evaluate_health):
+                    producer_health = tuple(evaluate_health())
+                acquisition_diagnostics = tuple(getattr(acquisition_health, "diagnostics", ()))
             return build_temperature_signal_consumer_reconciliation(
                 project_id=lifecycle.context.project_id,
                 activation_generation=lifecycle.activation_generation,
@@ -9817,6 +9832,9 @@ class Application:
                 channel_configurations=self.read_measurement_channel_configurations(),
                 channel_samples=self.read_measurement_channels(),
                 consumer_endpoints=self.resolve_instrumentation_signal_endpoints(),
+                acquisition_profiles=acquisition_profiles,
+                producer_health=producer_health,
+                acquisition_diagnostics=acquisition_diagnostics,
             )
 
     def read_temperature_instruments(self):
