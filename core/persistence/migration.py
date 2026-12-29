@@ -12,6 +12,7 @@ from abc import ABC, abstractmethod
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Mapping
+from uuid import UUID
 
 from .project_package import PROJECT_SCHEMA_VERSION, PRESENTATION_SCHEMA_VERSION, SLD_SCHEMA_VERSION, CONNECTIVITY_SERIALIZATION_VERSION
 
@@ -705,12 +706,32 @@ class _SLDSchema4To5(SLDMigration):
                 raise SLDMigrationError(f"SLD schema 4 node[{index}] must be an object.")
             item = deepcopy(dict(node))
             equipment_id = item.pop("equipment_id", None)
+            existing_binding = item.pop("core_binding", None)
             node_id = item.get("node_id")
+            if existing_binding is not None:
+                if not isinstance(existing_binding, Mapping):
+                    raise SLDMigrationError(f"SLD schema 4 node[{index}] has an invalid Core binding.")
+                binding_equipment_id = existing_binding.get("equipment_id")
+                if equipment_id is not None and equipment_id != binding_equipment_id:
+                    raise SLDMigrationError(f"SLD schema 4 node[{index}] equipment_id conflicts with Core binding.")
+                if equipment_id is None:
+                    equipment_id = binding_equipment_id
             if isinstance(node_id, str):
                 node_equipment_ids[node_id] = equipment_id if isinstance(equipment_id, str) else None
             item["authoring"] = None
             item["core_binding"] = None
-            if equipment_id is not None:
+            if existing_binding is not None:
+                if set(existing_binding) == {"kind", "qualification", "equipment_id", "incarnation_id", "binding_revision"}:
+                    item["core_binding"] = dict(existing_binding)
+                elif set(existing_binding) == {"kind", "equipment_id", "binding_revision"}:
+                    item["core_binding"] = {
+                        "kind": "equipment", "qualification": "legacy_unqualified",
+                        "equipment_id": existing_binding["equipment_id"],
+                        "incarnation_id": None, "binding_revision": None,
+                    }
+                else:
+                    raise SLDMigrationError(f"SLD schema 4 node[{index}] has unsupported Core binding fields.")
+            elif equipment_id is not None:
                 if not isinstance(equipment_id, str) or not equipment_id.strip():
                     raise SLDMigrationError(f"SLD schema 4 node[{index}] has an invalid equipment_id.")
                 item["core_binding"] = {
@@ -964,7 +985,7 @@ def validate_canonical_sld_v5(data: Mapping[str, Any], *, project_id: str | None
 SLD_DOCUMENT_FIELDS = frozenset({"schema", "document_id", "project_id", "document_type", "name", "metadata", "model", "annotation_blocks", "layers"})
 SLD_MODEL_FIELDS = frozenset({"nodes", "connections"})
 SLD_LAYER_FIELDS = frozenset({"layer_id", "name", "visible", "locked", "opacity", "order"})
-SLD_NODE_FIELDS = frozenset({"node_id", "equipment_id", "x", "y", "presentation", "properties", "layer_id"})
+SLD_NODE_FIELDS = frozenset({"node_id", "equipment_id", "x", "y", "presentation", "properties", "layer_id", "core_binding"})
 SLD_CONNECTION_FIELDS = frozenset({"connection_id", "source_node_id", "target_node_id", "source_endpoint", "target_endpoint", "route", "properties", "layer_id"})
 SLD_ENDPOINT_FIELDS = frozenset({"kind", "node_id", "equipment_id", "terminal_role", "bus_id", "attachment_id", "terminal_point_id"})
 SLD_ROUTE_FIELDS = frozenset({"routing_mode", "ownership", "points"})
@@ -1073,6 +1094,36 @@ def validate_canonical_sld(data: Mapping[str, Any], *, project_id: str | None = 
             raise SLDMigrationError("Duplicate SLD node_id " + repr(node["node_id"]) + ".")
         node_ids.add(node["node_id"])
         _sld_string(node["equipment_id"], "equipment_id", context, nullable=True)
+        binding = node.get("core_binding")
+        if binding is not None:
+            legacy_fields = {"kind", "equipment_id", "binding_revision"}
+            qualified_fields = {"kind", "qualification", "equipment_id", "incarnation_id", "binding_revision"}
+            if not isinstance(binding, Mapping) or set(binding) not in (legacy_fields, qualified_fields):
+                raise SLDMigrationError("SLD " + context + " Core binding has invalid fields.")
+            if binding.get("kind") != "equipment":
+                raise SLDMigrationError("SLD " + context + " Core binding kind must be 'equipment'.")
+            _sld_string(binding.get("equipment_id"), "core_binding.equipment_id", context)
+            if node["equipment_id"] is not None and node["equipment_id"] != binding["equipment_id"]:
+                raise SLDMigrationError("SLD " + context + " equipment_id conflicts with Core binding.")
+            if set(binding) == legacy_fields:
+                revision = binding["binding_revision"]
+                if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
+                    raise SLDMigrationError("SLD " + context + " legacy binding revision must be non-negative.")
+            elif binding["qualification"] == "qualified":
+                try:
+                    canonical = str(UUID(binding["incarnation_id"]))
+                except (TypeError, ValueError, AttributeError) as exc:
+                    raise SLDMigrationError("SLD " + context + " binding incarnation_id must be a UUID.") from exc
+                if canonical != binding["incarnation_id"]:
+                    raise SLDMigrationError("SLD " + context + " binding incarnation_id must be canonical.")
+                revision = binding["binding_revision"]
+                if isinstance(revision, bool) or not isinstance(revision, int) or revision <= 0:
+                    raise SLDMigrationError("SLD " + context + " qualified binding revision must be positive.")
+            elif binding["qualification"] == "legacy_unqualified":
+                if binding["incarnation_id"] is not None or binding["binding_revision"] is not None:
+                    raise SLDMigrationError("SLD " + context + " legacy-unqualified binding must have null incarnation and revision.")
+            else:
+                raise SLDMigrationError("SLD " + context + " has unsupported Core binding qualification.")
         _sld_number(node["x"], "x", context); _sld_number(node["y"], "y", context)
         if node["presentation"] is not None:
             presentation = node["presentation"]
