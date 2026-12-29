@@ -98,6 +98,9 @@ class ModelCommandHandlers:
             PUT_PT_IN_SERVICE: self.put_pt_in_service, TAKE_PT_OUT_OF_SERVICE: self.take_pt_out_of_service,
             CREATE_BATTERY: self.create_battery, UPDATE_BATTERY: self.update_battery, DELETE_BATTERY: self.delete_battery,
             PUT_BATTERY_IN_SERVICE: self.put_battery_in_service, TAKE_BATTERY_OUT_OF_SERVICE: self.take_battery_out_of_service,
+            CREATE_RTD: self.create_rtd, UPDATE_RTD: self.update_rtd, DELETE_RTD: self.delete_rtd,
+            CREATE_THERMOCOUPLE: self.create_thermocouple, UPDATE_THERMOCOUPLE: self.update_thermocouple,
+            DELETE_THERMOCOUPLE: self.delete_thermocouple,
         }
         for command_type, handler in tuple(handlers.items()):
             if command_type.startswith("model.create_"):
@@ -254,6 +257,7 @@ class ModelCommandHandlers:
     def delete_battery(self, command, context, transaction): return self._model_service.battery_service.delete_battery(transaction=transaction, **command.payload)
     def put_battery_in_service(self, command, context, transaction): return self._model_service.battery_service.put_battery_in_service(transaction=transaction, **command.payload)
     def take_battery_out_of_service(self, command, context, transaction): return self._model_service.battery_service.take_battery_out_of_service(transaction=transaction, **command.payload)
+
     def create_rtd(self, command, context, transaction):
         payload = dict(command.payload)
         payload["endpoints"] = {
@@ -262,16 +266,20 @@ class ModelCommandHandlers:
             if endpoint is not None
         }
         return self._model_service.temperature_sensor_service.create_rtd(transaction=transaction, **payload)
-    def update_rtd(self, command, context, transaction): return self._model_service.temperature_sensor_service.update_rtd(transaction=transaction, **command.payload)
-    def delete_rtd(self, command, context, transaction): return self._model_service.temperature_sensor_service.delete_rtd(transaction=transaction, **command.payload)
+    def update_rtd(self, command, context, transaction):
+        return self._model_service.temperature_sensor_service.update_rtd(transaction=transaction, **command.payload)
+    def delete_rtd(self, command, context, transaction):
+        return self._model_service.temperature_sensor_service.delete_rtd(transaction=transaction, **command.payload)
     def create_thermocouple(self, command, context, transaction):
         payload = dict(command.payload)
         for key in ("positive_endpoint", "negative_endpoint"):
             if payload[key] is not None:
                 payload[key] = EndpointResolver.resolve(context, payload[key])
         return self._model_service.temperature_sensor_service.create_thermocouple(transaction=transaction, **payload)
-    def update_thermocouple(self, command, context, transaction): return self._model_service.temperature_sensor_service.update_thermocouple(transaction=transaction, **command.payload)
-    def delete_thermocouple(self, command, context, transaction): return self._model_service.temperature_sensor_service.delete_thermocouple(transaction=transaction, **command.payload)
+    def update_thermocouple(self, command, context, transaction):
+        return self._model_service.temperature_sensor_service.update_thermocouple(transaction=transaction, **command.payload)
+    def delete_thermocouple(self, command, context, transaction):
+        return self._model_service.temperature_sensor_service.delete_thermocouple(transaction=transaction, **command.payload)
 
 
 def build_model_command_handlers(model_service: Any) -> Mapping[str, Handler]: return ModelCommandHandlers(model_service).handlers()
