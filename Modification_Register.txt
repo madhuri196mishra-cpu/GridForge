@@ -25509,3 +25509,14 @@ A3.8.8 — Core-to-SLD connection reconciliation audit
 
 
 A3.8.14 source integration note: Application now publishes SLDPresentationChanged alongside TopologyChanged and NetworkChanged for Line/Cable terminal reconnection and paired branch endpoint replacement, carrying the presentation operation and atomicity metadata. Runtime event delivery remains unverified.
+
+
+### 2026-12-29 — SH-11 B6.7 per-document revision ownership and optimistic fencing
+- Added immutable `DocumentRevision` value with monotonic document, engineering and presentation counters. `RevisionService` remains the sole in-memory authority and includes the per-document map in activation snapshots/rollback.
+- Added explicit typed `Command.with_document_scope()` copying that preserves the specialized command class, payload and command identity while attaching `document_id` and `expected_document_revision`.
+- Application captures the active document revision before dispatch. `CommandManager` history-scope resolution rechecks the fence before invoking the handler, rejecting stale/missing document revisions before mutation.
+- The outer Application pre-commit hook advances the document counters exactly once and persists them in SLD v5 document metadata. Transaction rollback restores both metadata and revision authority; the existing project-level RevisionService path remains intact.
+- Successful document/project history undo and redo advance the owning document counters monotonically rather than rewinding them. Direct persistent presentation-change recording advances the presentation counter.
+- SLD v5 persistence validation now validates the persisted counter envelope. Workspace collection registration hydrates document counters; successful project activation rehydrates the active document after resetting project state.
+- Source fetch-back/static inspection only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. Stale-command rejection, undo/redo, activation rollback and save/reopen behavior remain unverified pending authorized checks.
+- Working branch: `sh11/b6-7-document-revision-2026-12-29`; baseline canonical #2022 head: `a22c01f337dd0200fa0c4aeba17d677018e4d253`.
