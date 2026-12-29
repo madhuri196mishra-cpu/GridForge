@@ -41,7 +41,7 @@ class InstrumentationWorkspace(QWidget):
         self._scope_label.setObjectName("InstrumentationProjectScope")
         self._refresh_button = QPushButton("Refresh inventory and acquisition status", self)
         self._refresh_button.clicked.connect(self.refresh)
-        self._table = QTableWidget(0, 27, self)
+        self._table = QTableWidget(0, 29, self)
         self._table.setObjectName("InstrumentationEquipmentTerminalTable")
         self._table.setHorizontalHeaderLabels((
             "Equipment", "Equipment ID", "Equipment incarnation", "Type",
@@ -53,6 +53,7 @@ class InstrumentationWorkspace(QWidget):
             "Physical interface", "Interface quantity", "Interface unit",
             "Installation", "Monitored equipment", "Monitored point",
             "Physical source status", "Acquisition status",
+            "Control / Protection consumers", "Consumer reconciliation",
         ))
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -150,6 +151,16 @@ class InstrumentationWorkspace(QWidget):
                 (
                     acquisition.status if acquisition is not None
                     else "Unavailable" if acquisition_unavailable else "No status"
+                ),
+                (
+                    "; ".join(
+                        f"{item.endpoint_kind.replace('_', ' ').title()}: {item.owner_id}/{item.port} [{item.status}]"
+                        for item in acquisition.consumers
+                    )
+                    if acquisition is not None and acquisition.consumers else "No Control/Protection consumer"
+                ),
+                acquisition.consumer_status if acquisition is not None else (
+                    "Unavailable" if acquisition_unavailable else "No status"
                 ),
             )
             for column, value in enumerate(values):
