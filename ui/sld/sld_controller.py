@@ -467,6 +467,14 @@ class SLDController:
             raise RuntimeError(result.message)
         self._state.mark_dirty()
 
+    def preview_recommission_equipment_binding(self, node_id: str) -> Mapping[str, Any]:
+        """Return an Application-owned immutable preview; never expose a live Core object."""
+        self._require_active_document()
+        preview = self.application.preview_sld_equipment_recommission(node_id)
+        if preview.get("document_id") != self._require_active_document().document_id:
+            raise RuntimeError("The recommission preview belongs to a different active SLD document.")
+        return preview
+
     def recommission_equipment_binding(
         self, node_id: str, *, expected_incarnation_id: str,
         engineer_confirmed: bool, confirmation_note: str,
