@@ -18,6 +18,7 @@ from uuid import UUID
 from ui.core.qt import (
     QLabel,
     QComboBox,
+    QHBoxLayout,
     QListWidget,
     QPushButton,
     QSplitter,

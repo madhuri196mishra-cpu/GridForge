@@ -15848,3 +15848,25 @@ Verification boundary:
 - Source fetched back for content verification only.
 - No tests, imports, CI, Qt runtime, application startup or GUI interaction.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Reports workspace QHBoxLayout import correction
+Date: 2026-12-29
+Branch: fix/reports-workspace-qhboxlayout-2026-12-29
+
+Correction:
+- Imported QHBoxLayout from ui.core.qt in engineering_workspace_tabs.py.
+- Resolves the observed ReportsWorkspaceView NameError during startup
+  when constructing the study-result filter row.
+- No workspace behavior, ownership, layout ordering or engineering logic
+  was changed.
+
+Files:
+- ui/workspace/engineering_workspace_tabs.py
+- Modification_Register.txt
+
+Verification boundary:
+- Source fetched from Madhuri main and edited by a single import addition.
+- No tests, imports, CI, Qt runtime, application startup or GUI interaction.
+======================================================================
