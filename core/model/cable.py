@@ -71,8 +71,8 @@ class Cable(Branch):
             r=0.0,
             x=0.0,
             b=0.0,
-            name=name
-            equipment_incarnation_id=equipment_incarnation_id,,
+            name=name,
+            equipment_incarnation_id=equipment_incarnation_id,
             rate_mva=thermal_limit_mva,
             in_service=in_service,
             conductor_system=conductor_system,
