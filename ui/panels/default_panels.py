@@ -3929,6 +3929,40 @@ class PropertiesPanelWidget(QWidget):
                         QLabel("Temperature instrument", self),
                         QLabel(item.instrument_tag, self),
                     )
+                    acquisition_reader = getattr(self._application, "read_instrumentation_acquisition_status", None)
+                    if callable(acquisition_reader):
+                        try:
+                            acquisition_snapshot = acquisition_reader()
+                            acquisition_item = next(
+                                (
+                                    value for value in acquisition_snapshot.items
+                                    if value.equipment_id == item.sensor_equipment_id
+                                ),
+                                None,
+                            )
+                        except (RuntimeError, ValueError, TypeError, KeyError):
+                            acquisition_item = None
+                        if acquisition_item is not None:
+                            self._form_layout.addRow(
+                                QLabel("Acquisition profile", self),
+                                QLabel(
+                                    f"{acquisition_item.profile_id or 'Not configured'} · "
+                                    f"{acquisition_item.profile_kind or 'Unknown kind'}",
+                                    self,
+                                ),
+                            )
+                            self._form_layout.addRow(
+                                QLabel("Acquisition adapter", self),
+                                QLabel(
+                                    f"{acquisition_item.adapter_id or 'Not declared'} · "
+                                    f"{'Registered' if acquisition_item.adapter_registered else 'Not registered'}",
+                                    self,
+                                ),
+                            )
+                            self._form_layout.addRow(
+                                QLabel("Acquisition readiness", self),
+                                QLabel(acquisition_item.status, self),
+                            )
                     self._form_layout.addRow(
                         QLabel("MeasurementChannel", self),
                         QLabel(item.channel_id or "Not assigned", self),
