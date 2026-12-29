@@ -4162,3 +4162,21 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Surface commissioning state in Instrumentation and only commissioned MeasurementChannels in Control signal pickers.
 - [ ] Complete rollback, undo/redo, project-switch and commissioning acceptance after verification is authorized.
 - **Verification:** source fetch-back only; no tests/imports/compilation/lint/CI/workflows/startup/runtime/GUI/accessibility/numerical checks.
+
+### SH-11 — Supplemental RTD/Thermocouple route-health projection (2026-12-29)
+- Added immutable route-health evidence for HEALTHY, DISCONNECTED, OUT_OF_SERVICE, REPLACED, MISSING, STALE and HISTORICAL endpoint states.
+- Preserves canonical #2022 A3.20 acquisition identity/Control bridge and A3.21 atomic channel/profile authoring; read-only supplemental projection.
+- Status: SOURCE IMPLEMENTED — ACCEPTANCE OPEN.
+
+### SH-11 A3.21-C — Control/Protection consumer reconciliation (2026-12-29)
+- Joined canonical Core sensor terminal and route health, MeasurementChannel source/signal/unit/sample and exact Control/Protection consumer endpoint resolution.
+- Reuses canonical A3.21 acquisition status/profile/adapter read model and producer identity guard; Inspector and Instrumentation workspace show both acquisition readiness and consumer diagnostics.
+- No channels, profiles, signals, consumer bindings or engineering records are created or modified by the projection.
+- Control source-picker filtering to commissioned/valid channels remains pending.
+- Status: SOURCE IMPLEMENTED — ACCEPTANCE OPEN.
+
+### SH-11 A3.22 — Temperature signal lifecycle dependency invalidation (2026-12-29)
+- Added TemperatureInstrumentInventoryChanged for execute/undo/redo, AcquisitionProfileChanged for profile upsert/removal and AcquisitionAdapterChanged for runtime adapter register/unregister.
+- Instrumentation workspace refreshes on sensor Core/network/topology, temperature inventory, acquisition profile/adapter, MeasurementChannel, physical wiring, Control, Protection and project lifecycle events.
+- Joined equipment, acquisition, route-health and consumer projections are checked against one project/activation generation before display.
+- Status: SOURCE IMPLEMENTED — ACCEPTANCE OPEN. Event delivery under worker-thread load, sample freshness refresh cadence, save/reopen, project switch, undo/redo and engineer acceptance remain pending.
