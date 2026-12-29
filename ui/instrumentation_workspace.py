@@ -46,7 +46,7 @@ class InstrumentationWorkspace(QWidget):
         self._subscriptions: list[tuple[type, object]] = []
         self._scope_label = QLabel("Instrumentation inventory", self)
         self._scope_label.setObjectName("InstrumentationProjectScope")
-        self._table = QTableWidget(0, 17, self)
+        self._table = QTableWidget(0, 18, self)
         self._table.setObjectName("InstrumentationEquipmentTerminalTable")
         self._table.setHorizontalHeaderLabels((
             "Equipment", "Equipment ID", "Equipment incarnation", "Type",
