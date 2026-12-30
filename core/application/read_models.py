@@ -1016,6 +1016,7 @@ class TemperatureInstrumentReadModel:
     channel_reconciliation: Mapping[str, Any] | None = None
     channel_commissioning_status: str = "NOT COMMISSIONED"
     channel_commissioning_diagnostics: tuple[str, ...] = ()
+    commissioning_history: tuple[Mapping[str, Any], ...] = ()
     acquisition: Mapping[str, Any] | None = None
     join_status: str = "PARTIAL"
 
@@ -1059,6 +1060,7 @@ class TemperatureInstrumentReadModel:
         tuple_fields = (
             "sensor_terminals", "core_sensor_terminals", "sensor_input_mappings",
             "receiver_terminals", "thermocouple_cable_specs", "alarm_trip_bindings",
+            "commissioning_history",
         )
         for name in tuple_fields:
             values = tuple(getattr(self, name))
