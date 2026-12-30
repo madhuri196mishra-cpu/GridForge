@@ -25946,3 +25946,11 @@ A3.47 — Studies STD-08 transient network source-vector consumption: TransientN
 - Corrected all three transient event-dispatch failure paths in TransientStabilitySolver: full run() interval dispatch, incremental step() interval dispatch, and _process_due_events() current-time dispatch. After EventManager reports a failed dispatch (including its transaction rollback/quarantine handling), the solver now refreshes the DAE component-coupling seed from the accepted pre-event DAESolution before propagating the failure.
 - This keeps the next solver operation anchored to the accepted pre-event electrical boundary rather than leaving a stale seed from an earlier accepted point. If seed restoration itself fails, a distinct failure stage/message is raised rather than implying that the accepted coupling context was restored. Existing event execution/discontinuity evidence is retained when restoration succeeds.
 - Source fetch-back/static inspection only. No tests, imports, compilation, CI/workflows, startup, runtime, GUI or numerical checks were run. Numerical and engineering acceptance remain pending.
+
+[2026-12-30] WB-05A — Application-owned Project Context in Properties Inspector
+- Extended the existing PropertiesPanelWidget with a read-only Active Project Context section.
+- Displays active project name/ID, active document name/ID and project activation generation from the existing Application project_lifecycle context/presentation.
+- Fails closed to an explicit no-active-project/unavailable state; does not infer identity from SLD selection labels or workspace display text.
+- Uses the existing Properties Inspector form layout and Application binding; no duplicate panel, persistence authority, command path or Core dependency introduced.
+- Context is refreshed whenever the existing Inspector projection is rendered; no changes to equipment editing or Apply/Commit behavior.
+- Verification boundary: source fetch-back and Git comparison only; no tests, imports, compilation, CI, startup, runtime or GUI checks.
