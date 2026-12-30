@@ -90,12 +90,27 @@ from .project import ProjectContext
 from core.measurement.project_instrumentation import ProjectInstrumentationCollection
 from .services.project_instrumentation_service import ProjectInstrumentationService
 from .project_lifecycle import ProjectLifecycleService
-from .protection_configuration_handlers import (\n    ProtectionConfigurationHandlers, MeasurementChannelCommandHandlers,\n    TransformerDifferentialCommissioningHandlers,\n    TransformerDifferentialAssociationLifecycleHandlers,\n)
+from .protection_configuration_handlers import (
+    ProtectionConfigurationHandlers, MeasurementChannelCommandHandlers,
+    TransformerDifferentialCommissioningHandlers,
+    TransformerDifferentialAssociationLifecycleHandlers,
+)
 from .read_service import NetworkReadService, ProtectionReadService
 from .relay_command_handlers import RelayCommandHandlers
 from .services.control_service import ControlApplicationService
 from .services.model_service import ModelService
-from .services.protection_configuration_service import ProtectionConfigurationService\nfrom .services.transformer_differential_live_snapshot_provider import (\n    TransformerDifferentialAssociationLifecycleService,\n    TransformerDifferentialCommissioningLiveSnapshotProvider,\n)\nfrom .services.transformer_differential_commissioning_service import (\n    TransformerDifferentialCommissioningService,\n    TransformerDifferentialCommissioningCommandService,\n)\nfrom .services.transformer_differential_association_commands import (\n    TransformerDifferentialAssociationCommandService,\n)
+from .services.protection_configuration_service import ProtectionConfigurationService
+from .services.transformer_differential_live_snapshot_provider import (
+    TransformerDifferentialAssociationLifecycleService,
+    TransformerDifferentialCommissioningLiveSnapshotProvider,
+)
+from .services.transformer_differential_commissioning_service import (
+    TransformerDifferentialCommissioningService,
+    TransformerDifferentialCommissioningCommandService,
+)
+from .services.transformer_differential_association_commands import (
+    TransformerDifferentialAssociationCommandService,
+)
 from .services.measurement_channel_service import (
     MeasurementChannelService,
     MeasurementSampleAttestation,
@@ -247,7 +262,8 @@ def create_application(
     protection_runtime_disposition_verifier: Callable[[Any], bool] | None = None,
     protection_operator_authorization_provider: Any | None = None,
     protection_operator_authorization_audit_sink: Any | None = None,
-    commissioning_identity_provider: OrganisationalCommissioningIdentityProvider | None = None,\n    transformer_revision_provider: Callable[[Any], int] | None = None,
+    commissioning_identity_provider: OrganisationalCommissioningIdentityProvider | None = None,
+    transformer_revision_provider: Callable[[Any], int] | None = None,
     protection_audit_checkpoint_signer: Any | None = None,
     protection_audit_checkpoint_repository: Any | None = None,
     measurement_clock: Callable[[], float] | None = None,
@@ -278,7 +294,9 @@ def create_application(
         getattr(commissioning_identity_provider, "authorize_commissioning", None)
     ):
         raise TypeError("commissioning_identity_provider must implement authorize_commissioning or be None.")
-    if transformer_revision_provider is not None and not callable(transformer_revision_provider):\n        raise TypeError("transformer_revision_provider must be callable when supplied.")\n    if (protection_audit_checkpoint_signer is None) != (protection_audit_checkpoint_repository is None):
+    if transformer_revision_provider is not None and not callable(transformer_revision_provider):
+        raise TypeError("transformer_revision_provider must be callable when supplied.")
+    if (protection_audit_checkpoint_signer is None) != (protection_audit_checkpoint_repository is None):
         raise ValueError("Protection audit checkpoint signer and repository must be configured together.")
 
     initial_context = ProjectContext(project_id=str(uuid4()), name="Untitled Project", path=None)
@@ -2849,7 +2867,8 @@ def recover_application(
     protection_runtime_disposition_verifier: Callable[[Any], bool] | None = None,
     protection_operator_authorization_provider: Any | None = None,
     protection_operator_authorization_audit_sink: Any | None = None,
-    commissioning_identity_provider: OrganisationalCommissioningIdentityProvider | None = None,\n    transformer_revision_provider: Callable[[Any], int] | None = None,
+    commissioning_identity_provider: OrganisationalCommissioningIdentityProvider | None = None,
+    transformer_revision_provider: Callable[[Any], int] | None = None,
     measurement_clock: Callable[[], float] | None = None,
     measurement_clock_domain: str | None = None,
     max_measurement_source_clock_skew_seconds: float = 2.0,
@@ -2900,7 +2919,8 @@ def recover_application(
         protection_runtime_disposition_verifier=protection_runtime_disposition_verifier,
         protection_operator_authorization_provider=protection_operator_authorization_provider,
         protection_operator_authorization_audit_sink=protection_operator_authorization_audit_sink,
-        commissioning_identity_provider=commissioning_identity_provider,\n        transformer_revision_provider=transformer_revision_provider,
+        commissioning_identity_provider=commissioning_identity_provider,
+        transformer_revision_provider=transformer_revision_provider,
         protection_audit_checkpoint_signer=protection_audit_checkpoint_signer,
         protection_audit_checkpoint_repository=protection_audit_checkpoint_repository,
         measurement_clock=measurement_clock,        measurement_clock_domain=measurement_clock_domain,
