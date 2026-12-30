@@ -25968,3 +25968,19 @@ A3.47 — Studies STD-08 transient network source-vector consumption: TransientN
 - Added EventSnapshotAcquisitionError as a dedicated EventError subtype, raised only when the transaction owner cannot capture the pre-dispatch snapshot. Existing EventExecution evidence remains not_attempted/not_applicable with the transaction batch identity and original snapshot exception details.
 - Propagated the distinct event_snapshot_acquisition failure stage through run(), step(), and current-time due-event processing; ordinary action failures retain their event_action/event_dispatch stage. The solver continues to preserve the accepted state/time boundary and coupling-seed restoration behavior.
 - Source-only correction. No tests, imports, compilation, CI, startup, runtime, GUI, or numerical checks were run.
+
+[2026-12-30] WB-05B — Selected Equipment Project/Document Scope Evidence
+- Added a read-only Selection Scope section to the existing Properties Inspector.
+- Displays selected projection project ID, SLD document ID and activation generation when complete provenance is available.
+- Compares selected projection provenance with the live Application project/document activation; explicitly marks mismatched or stale selection provenance.
+- Incomplete/legacy/draft provenance is reported as unavailable rather than inferred or silently treated as current.
+- Uses existing ProjectionState provenance fields and the existing Application lifecycle scope; no new authority, mutation path or Core dependency.
+
+[2026-12-30] WB-05C — Existing Equipment BTD/OTD/WTD Commissioning Evidence in Inspector
+- Added read-only equipment instrumentation evidence to the existing Properties Inspector using Application.read_temperature_instrument_details().
+- Displays only existing BTD/OTD/WTD instrument records associated by their declared asset_id or exact sensor_equipment_id; no independent process sensors or new instrument identities are created.
+- Fences the read against the exact active project/activation/document scope and only displays records carrying the same project ID and activation generation.
+- Exposes MeasurementChannel commissioning status and diagnostics separately from physical continuity, calibration revision/valid-until, channel/consumer reconciliation, acquisition readiness and overall evidence-join status.
+- Does not treat calibration, healthy wiring, acquisition readiness or a joined projection as commissioning approval; the existing fail-closed commissioning qualification remains authoritative.
+- Read failures are shown as unavailable evidence and do not mutate engineering state.
+- Verification boundary: source fetch-back and Git comparison only; no tests, imports, compilation, CI, startup, runtime, GUI, accessibility or numerical checks.
