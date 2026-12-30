@@ -22,6 +22,7 @@ from ui.core.qt import (
     QPushButton,
     QSplitter,
     QTabWidget,
+    QHBoxLayout,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
