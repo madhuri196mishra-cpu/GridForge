@@ -10836,6 +10836,36 @@ class Application:
         changes = compare_protection_dependency_registries(baseline, current)
         return current, changes
 
+    def read_transformer_differential_commissioning_schemes(self) -> tuple[Any, ...]:
+        """Project every transformer differential scheme's current commissioning evidence."""
+        service = getattr(self, "transformer_differential_commissioning_read_service", None)
+        configuration_service = getattr(self, "protection_configuration_service", None)
+        if service is None or configuration_service is None:
+            raise RuntimeError("Transformer 87T commissioning read service is unavailable.")
+        with self._execution_lock:
+            lifecycle = self.project_lifecycle
+            context = lifecycle.context
+            if not lifecycle.has_project or lifecycle.state != "ACTIVE" or context is None:
+                raise RuntimeError("Transformer 87T commissioning reads require an active project.")
+            generation = int(lifecycle.activation_generation)
+            configuration = configuration_service.configuration
+            if str(configuration.project_id) != str(context.project_id):
+                raise RuntimeError("Transformer 87T configuration belongs to another project.")
+            schemes = tuple(
+                scheme for scheme in configuration.differential_schemes
+                if scheme.protected_object_type == "transformer"
+            )
+            projected = tuple(service.read(scheme.scheme_id) for scheme in schemes)
+            current = self.project_lifecycle
+            if (
+                not current.has_project or current.state != "ACTIVE"
+                or current.context is None
+                or str(current.context.project_id) != str(context.project_id)
+                or int(current.activation_generation) != generation
+            ):
+                raise RuntimeError("Project activation changed during transformer 87T evidence projection.")
+            return projected
+
     def read_protection_configuration(self) -> tuple[Any, ...]:
         """Return the immutable project-scoped function configuration."""
         service = getattr(self, "protection_configuration_service", None)
