@@ -204,7 +204,11 @@ class ToolShelf(QWidget):
             button.setText("" if self._compact_mode else definition.display_name)
             button.setCheckable(True)
             button.setAutoRaise(True)
-            button.setIconSize(QSize(22, 22))
+            # Match the canonical 72:52 symbol artwork aspect ratio instead
+            # of squeezing electrical symbols into square interaction glyphs.
+            # The larger rail footprint improves recognition while retaining
+            # the compact, icon-first Tool Shelf presentation.
+            button.setIconSize(QSize(28, 20))
             button.setToolButtonStyle(
                 Qt.ToolButtonStyle.ToolButtonIconOnly
                 if self._compact_mode
