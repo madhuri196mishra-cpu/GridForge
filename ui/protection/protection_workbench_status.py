@@ -316,6 +316,32 @@ class ProtectionDiagnosticsPanel(QGroupBox):
                 f"Configured relays: {len(configured_relay_ids)}",
                 dependency_status,
             ]
+            transformer_87t_reader = getattr(
+                self._application,
+                "read_transformer_differential_commissioning_schemes",
+                None,
+            )
+            if callable(transformer_87t_reader):
+                try:
+                    transformer_87t_statuses = tuple(transformer_87t_reader())
+                except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+                    transformer_87t_statuses = None
+                    lines.append(
+                        f"Transformer 87T commissioning evidence: UNAVAILABLE — {type(exc).__name__}: {exc}"
+                    )
+                if transformer_87t_statuses is not None:
+                    if not transformer_87t_statuses:
+                        lines.append("Transformer 87T commissioning evidence: no transformer differential schemes configured.")
+                    for item in transformer_87t_statuses:
+                        lines.append(
+                            f"Transformer 87T {item.scheme_id}: association {item.association_status}; "
+                            f"live evidence {item.live_evidence_status}; commissioning approval {item.approval_status}; "
+                            "protection execution NOT AUTHORIZED."
+                        )
+                        for diagnostic in tuple(item.association_diagnostics) + tuple(item.live_evidence_diagnostics):
+                            lines.append(f"  87T evidence diagnostic: {diagnostic}")
+            else:
+                lines.append("Transformer 87T commissioning evidence: read contract not exposed.")
             if dependency_registry is not None:
                 for element_id, descriptor in sorted(dependency_registry.descriptors.items()):
                     descriptor_diagnostics = tuple(
