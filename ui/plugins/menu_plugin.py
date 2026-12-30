@@ -105,16 +105,17 @@ class MenuPlugin(QObject):
                 self._menus[spec.menu_id] = menu
                 self._owned_top_level_menus.append(menu)
                 self._populate_menu(menu, spec.actions, router)
-            # Keep the MainWindow-owned Modes menu before View.
+            # Keep the MainWindow-owned Modes menu inside Window so the
+            # requested native top-level menu sequence remains exact.
             modes_action = next((
                 action for action in menu_bar.actions()
                 if action.menu() is not None
                 and action.menu().objectName() == "GridForgeModesMenu"
             ), None)
-            view_menu = self._menus.get("view")
-            if modes_action is not None and view_menu is not None:
+            window_menu = self._menus.get("window")
+            if modes_action is not None and window_menu is not None:
                 menu_bar.removeAction(modes_action)
-                menu_bar.insertMenu(view_menu.menuAction(), modes_action)
+                window_menu.addAction(modes_action)
             self._initialized = True
             return menu_bar
         except Exception:
@@ -147,6 +148,13 @@ class MenuPlugin(QObject):
 
             if not isinstance(item, MenuActionSpec):
                 raise TypeError("Menu entries must be MenuActionSpec or MenuSubmenuSpec.")
+            if not item.action_id:
+                action = QAction(item.text, self)
+                action.setEnabled(False)
+                action.setToolTip(item.shortcut or "This command is unavailable until its domain provider is registered.")
+                action.setStatusTip(action.toolTip())
+                menu.addAction(action)
+                continue
             if item.action_id in self._actions:
                 raise ValueError(f"Duplicate menu action ID: {item.action_id!r}")
             router.require(item.action_id)
@@ -259,7 +267,7 @@ class MenuPlugin(QObject):
 
 
 def default_menus() -> tuple[MenuSpec, ...]:
-    """Return a compact engineering menu taxonomy using existing action IDs."""
+    """Return the native engineering menu sequence using canonical action IDs."""
     def a(
         action_id: str,
         text: str,
@@ -267,6 +275,10 @@ def default_menus() -> tuple[MenuSpec, ...]:
         separator_before: bool = False,
     ) -> MenuActionSpec:
         return MenuActionSpec(action_id, text, shortcut, separator_before)
+
+    def unavailable(text: str, reason: str) -> MenuActionSpec:
+        # Empty IDs are rendered as disabled explanatory entries by _populate_menu.
+        return MenuActionSpec("", text, reason)
 
     def sub(
         menu_id: str,
@@ -282,7 +294,6 @@ def default_menus() -> tuple[MenuSpec, ...]:
             a("project.open", "Open Project…", "Ctrl+O"),
             a("project.save", "Save Project", "Ctrl+S"),
             a("project.save_as", "Save Project As…", "Ctrl+Shift+S"),
-            a("project.merge_preview", "Compare / Merge Revisions…", separator_before=True),
             a("project.close", "Close Project", "Ctrl+W", True),
             a("application.exit", "Exit", "Alt+F4", True),
         )),
@@ -291,13 +302,15 @@ def default_menus() -> tuple[MenuSpec, ...]:
             a("edit.redo", "Redo", "Ctrl+Y"),
             a("edit.undo_project", "Undo Project Change", separator_before=True),
             a("edit.redo_project", "Redo Project Change"),
-            a("edit.delete_selection", "Delete Selection", "Delete", True),
-            a("edit.select_all", "Select All", "Ctrl+A"),
+            a("edit.cut", "Cut", "Ctrl+X", True),
             a("edit.copy", "Copy", "Ctrl+C"),
             a("edit.paste", "Paste", "Ctrl+V"),
-            a("edit.cut", "Cut", "Ctrl+X"),
-            a("edit.rotate", "Rotate 90° Clockwise", "R", separator_before=True),
+            a("edit.delete_selection", "Delete Selection", "Delete"),
+            a("edit.select_all", "Select All", "Ctrl+A", True),
+            a("edit.rotate", "Rotate 90° Clockwise", "R", True),
             a("edit.rotate_ccw", "Rotate 90° Counter-clockwise", "Shift+R"),
+            a("edit.mirror_horizontal", "Mirror Horizontally"),
+            a("edit.mirror_vertical", "Mirror Vertically"),
         )),
         MenuSpec("view", "View", (
             sub("view.panels", "Panels",
@@ -309,32 +322,96 @@ def default_menus() -> tuple[MenuSpec, ...]:
                 a("view.toggle_messages", "Messages & Diagnostics"),
             ),
             sub("view.navigation", "Canvas Navigation",
-                a("view.fit", "Fit SLD View"),
-                a("view.zoom_in", "Zoom In"),
-                a("view.zoom_out", "Zoom Out"),
-                a("view.pan", "Pan"),
+                a("fit_view", "Fit View", "F"),
+                a("zoom_in", "Zoom In", "Ctrl+="),
+                a("zoom_out", "Zoom Out", "Ctrl+-"),
+                a("pan", "Pan"),
             ),
             sub("view.network", "Network Views",
                 a("view.topology", "Network Topology"),
                 a("view.map", "Geographic / Layout Map"),
             ),
-            a("view.maximize_editor", "Maximize Editor", "Ctrl+Space"),
+            a("view.maximize_editor", "Maximize / Restore Editor", "Ctrl+Space", True),
         )),
-        MenuSpec("network", "Network", (
-            a("network.commit_draft", "Commit Network Draft", "Ctrl+Shift+Enter"),
+        MenuSpec("project", "Project", (
+            sub("project.lifecycle", "Project Lifecycle",
+                a("project.clone", "Clone Project…"),
+                a("project.fork", "Fork Project…"),
+            ),
+            sub("project.network", "Network",
+                a("network.commit_draft", "Commit Network Draft", "Ctrl+Shift+Enter"),
+            ),
+            sub("project.workspaces", "Engineering Workspaces",
+                a("view.sld_workspace", "Single Line Diagram"),
+                a("view.control_workspace", "Control"),
+                a("view.protection_workspace", "Protection"),
+                a("view.study_workspace", "Studies"),
+            ),
         )),
-        MenuSpec("study", "Studies", (
-            a("study.cases", "Study Cases"),
-            a("view.reports", "Reports", separator_before=True),
+        MenuSpec("default", "Default", (
+            sub("default.project", "Project Defaults",
+                unavailable("Project template defaults — provider unavailable", "Default settings provider is not registered."),
+                unavailable("Project naming and numbering — provider unavailable", "Default settings provider is not registered."),
+            ),
+            sub("default.drawing", "Drawing Defaults",
+                unavailable("Sheet and page defaults — provider unavailable", "Drawing defaults provider is not registered."),
+                unavailable("Symbol and annotation defaults — provider unavailable", "Drawing defaults provider is not registered."),
+            ),
+            sub("default.electrical", "Electrical Defaults",
+                unavailable("Engineering units and frequency — provider unavailable", "Electrical defaults provider is not registered."),
+                unavailable("Voltage and system conventions — provider unavailable", "Electrical defaults provider is not registered."),
+            ),
+        )),
+        MenuSpec("rev_control", "Rev Control", (
+            a("project.merge_preview", "Compare / Merge Revisions…"),
+            unavailable("Revision history and tagging — provider unavailable", "Revision history provider is not registered."),
+            unavailable("Release / approval workflow — provider unavailable", "Revision approval provider is not registered."),
+        )),
+        MenuSpec("library", "Library", (
+            a("view.libraries_workspace", "Engineering Libraries"),
+            unavailable("Library package import / management — provider unavailable", "Library package provider is not registered."),
+            unavailable("Equipment catalogue management — provider unavailable", "Library catalogue management provider is not registered."),
+        )),
+        MenuSpec("warehouse", "Warehouse", (
+            unavailable("Warehouse inventory — provider unavailable", "Warehouse domain provider is not registered."),
+            unavailable("Material requisitions — provider unavailable", "Warehouse domain provider is not registered."),
+            unavailable("Stock and issue transactions — provider unavailable", "Warehouse domain provider is not registered."),
+        )),
+        MenuSpec("rules", "Rules", (
+            unavailable("Rule catalogue — provider unavailable", "Rules provider is not registered."),
+            unavailable("Validation profiles — provider unavailable", "Rules provider is not registered."),
+            unavailable("Compliance checks — provider unavailable", "Rules provider is not registered."),
+        )),
+        MenuSpec("real_time", "Real-Time", (
+            unavailable("Live monitoring — provider unavailable", "Real-Time provider is not registered."),
+            unavailable("Live measurements — provider unavailable", "Real-Time provider is not registered."),
+            unavailable("Alarm and event console — provider unavailable", "Real-Time provider is not registered."),
+        )),
+        MenuSpec("data_x", "Data-X", (
+            unavailable("Import data — provider unavailable", "Data-X provider is not registered."),
+            unavailable("Export data — provider unavailable", "Data-X provider is not registered."),
+            unavailable("Data mapping and exchange profiles — provider unavailable", "Data-X provider is not registered."),
+        )),
+        MenuSpec("tools", "Tools", (
+            a("help.command_palette", "Command Palette", "Ctrl+K"),
+            unavailable("Engineering utilities — provider unavailable", "Engineering utility provider is not registered."),
+            unavailable("Preferences and diagnostics — provider unavailable", "Engineering utility provider is not registered."),
+        )),
+        MenuSpec("window", "Window", (
+            sub("window.panels", "Workspace Panels",
+                unavailable("Project Explorer visibility is managed from View → Panels", "Use the canonical View panel command."),
+                unavailable("Inspector visibility is managed from View → Panels", "Use the canonical View panel command."),
+                unavailable("Messages visibility is managed from View → Panels", "Use the canonical View panel command."),
+            ),
+            unavailable("Arrange Windows — provider unavailable", "Window arrangement provider is not registered."),
+            unavailable("Reset Workspace Layout — provider unavailable", "Workspace layout reset provider is not registered."),
         )),
         MenuSpec("help", "Help", (
-            a("help.command_palette", "Command Palette", "Ctrl+K"),
             a("help.getting_started", "Getting Started"),
             a("help.recovery_artifacts", "Recovery Artifact Evidence…", separator_before=True),
             a("help.about", "About GridForge"),
         )),
     )
-
 
 def create_menu_plugin(parent: Optional[QObject] = None) -> MenuPlugin:
     return MenuPlugin(parent=parent)
