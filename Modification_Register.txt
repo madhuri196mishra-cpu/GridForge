@@ -15848,3 +15848,19 @@ Verification boundary:
 - Source fetched back for content verification only.
 - No tests, imports, CI, Qt runtime, application startup or GUI interaction.
 ======================================================================
+
+
+======================================================================
+GridForge V2 — Reports workspace missing Qt layout import correction
+Date: 2026-12-30
+Branch: fix/reports-qhboxlayout-current-main-2026-12-30
+
+Correction:
+- Added the missing QHBoxLayout import to ui/workspace/engineering_workspace_tabs.py.
+- The Reports workspace already constructs QHBoxLayout for the Published Study Results filter row; the import omission caused a NameError during workspace construction.
+- No workspace behavior, Application ownership, study-result semantics or layout structure changed.
+
+Verification boundary:
+- Static source fetch-back only; no tests, imports, compilation, CI, startup, runtime or GUI checks were run.
+- The correction is source-implemented, not runtime-accepted.
+======================================================================
