@@ -139,30 +139,6 @@ class TransformerDifferentialAssociationLifecycleService:
             bindings, current_transformers, associations,
         )
 
-    @staticmethod
-    def _record_for(
-        association: TransformerDifferentialCTAssociation,
-        ct: CurrentTransformer,
-        previous: TransformerDifferentialAssociationLifecycle | None,
-    ) -> TransformerDifferentialAssociationLifecycle:
-        return TransformerDifferentialAssociationLifecycle(
-            binding_id=association.binding_id,
-            scheme_id=association_scheme_id(association, previous),
-            transformer_id=association.transformer_id,
-            transformer_incarnation_id=association.transformer_incarnation_id,
-            ct_id=association.ct_id,
-            ct_incarnation_id=association.ct_incarnation_id,
-            winding_side=association.winding_side,
-            winding_terminal_role=association.winding_terminal_role,
-            ct_primary_side=association.ct_primary_side,
-            ct_polarity=association.ct_polarity,
-            ct_primary_component_fingerprint=ct_primary_component_fingerprint(association),
-            phase_or_sequence=association.phase_or_sequence,
-            ct_primary_rated_current_a=ct.primary_rated_current_a,
-            ct_secondary_rated_current_a=ct.secondary_rated_current_a,
-            revision=(previous.revision + 1) if previous is not None else 1,
-        )
-
     def record_current_associations(
         self, *, scheme_id: str, transaction: Transaction
     ) -> tuple[TransformerDifferentialAssociationLifecycle, ...]:
@@ -282,21 +258,6 @@ class TransformerDifferentialAssociationLifecycleService:
             return True
         except KeyError:
             return False
-
-
-def association_scheme_id(
-    association: TransformerDifferentialCTAssociation,
-    previous: TransformerDifferentialAssociationLifecycle | None,
-) -> str:
-    """Resolve the owning scheme from an existing lifecycle record."""
-    if previous is None:
-        raise ValueError("Scheme identity must be supplied when creating a first lifecycle record.")
-    return previous.scheme_id
-
-
-def ct_primary_component_fingerprint(association: TransformerDifferentialCTAssociation) -> str:
-    """The resolver has already validated the binding fingerprint; this helper is unused."""
-    raise NotImplementedError
 
 
 class TransformerDifferentialCommissioningLiveSnapshotProvider:
