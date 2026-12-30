@@ -53,7 +53,7 @@ class InstrumentationWorkspace(QWidget):
         self._scope_label.setObjectName("InstrumentationProjectScope")
         self._refresh_button = QPushButton("Refresh inventory and acquisition status", self)
         self._refresh_button.clicked.connect(self.refresh)
-        self._table = QTableWidget(0, 31, self)
+        self._table = QTableWidget(0, 32, self)
         self._table.setObjectName("InstrumentationEquipmentTerminalTable")
         self._table.setHorizontalHeaderLabels((
             "Equipment", "Equipment ID", "Equipment incarnation", "Type",
@@ -66,6 +66,7 @@ class InstrumentationWorkspace(QWidget):
             "Installation", "Monitored equipment", "Monitored point",
             "Physical source status", "Acquisition status", "Route health",
             "Live sample", "Control / Protection consumers", "Reconciliation",
+            "Commissioning history",
         ))
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -176,8 +177,20 @@ class InstrumentationWorkspace(QWidget):
                 f"TC type={item.thermocouple_type or '—'} | "
                 f"range={item.range_min if item.range_min is not None else '—'}..{item.range_max if item.range_max is not None else '—'} {item.unit or ''} | "
                 f"sample={item.channel_reconciliation.get('sample_validity') if item.channel_reconciliation else '—'} | "
-                f"commissioning={item.channel_commissioning_status} | "
+                f"commissioning qualification={item.channel_commissioning_status} | "
                 f"physical={item.physical_continuity_status} | join={item.join_status} | "
+                f"commissioning history: "
+                + ("; ".join(
+                    f"r{record['revision']} {record['action']} at {record['recorded_at']} "
+                    f"(evidence r{record['evidence_revision']}, sha256={record['evidence_fingerprint']}, "
+                    f"policy={record['policy_id']}, actor={record['actor_id']}, "
+                    f"prepared={record.get('prepared_by') or '—'}, "
+                    f"verified={record.get('verified_by') or '—'}, "
+                    f"approved={record.get('approved_by') or '—'}, "
+                    f"reason={record.get('reason') or '—'}, "
+                    f"snapshot={record['evidence_snapshot']})"
+                    for record in item.commissioning_history
+                ) or "No persisted approval/revocation record") + " | "
                 f"projection diagnostics={'; '.join(item.projection_diagnostics) or '—'}"
                 for item in instrument_rows
             )
@@ -230,10 +243,19 @@ class InstrumentationWorkspace(QWidget):
                     ", ".join(instrument_status),
                     "Unavailable" if instrument_details_error else "",
                 ) if part) or ("No instrument mapping" if not linked and not instrument_rows else "Partial"),
+                "; ".join(
+                    f"{item.tag}: " + (
+                        f"latest r{item.commissioning_history[-1]['revision']} "
+                        f"{item.commissioning_history[-1]['action']} "
+                        f"({len(item.commissioning_history)} records)"
+                        if item.commissioning_history else "No persisted approval/revocation record"
+                    )
+                    for item in instrument_rows
+                ) or "No temperature instrument commissioning history",
             )
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(str(value))
-                if column == 30:
+                if column in {30, 31}:
                     tooltip_parts = [part for part in (
                         reconciliation_error, instrument_details_error, instrument_tooltip
                     ) if part]
