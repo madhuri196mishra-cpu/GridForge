@@ -3872,6 +3872,136 @@ class PropertiesPanelWidget(QWidget):
         layout.addRow(QLabel("Document ID", self), QLabel(str(document_id or "Unavailable"), self))
         layout.addRow(QLabel("Activation generation", self), QLabel(str(generation if generation is not None else "Unavailable"), self))
 
+    def _append_selection_scope(self, target: ProjectionState) -> None:
+        """Expose selected projection provenance and its live Application scope match."""
+        project_id = getattr(target, "project_id", None)
+        generation = getattr(target, "activation_generation", None)
+        document_id = getattr(target, "document_id", None)
+        complete = (
+            isinstance(project_id, str) and bool(project_id.strip())
+            and isinstance(generation, int) and not isinstance(generation, bool) and generation >= 1
+            and isinstance(document_id, str) and bool(document_id.strip())
+        )
+        self._form_layout.addRow(self._inspector_section_heading("Selection Scope", self))
+        if not complete:
+            self._form_layout.addRow(
+                QLabel("Scope status", self),
+                QLabel("Project/document provenance is not available for this selection.", self),
+            )
+            return
+        selected_scope = (project_id.strip(), generation, document_id.strip())
+        is_current = selected_scope == self._active_inspector_scope()
+        status = "Current active project/document" if is_current else "Stale or mismatched project/document scope"
+        status_label = QLabel(status, self)
+        status_label.setWordWrap(True)
+        if not is_current:
+            status_label.setProperty("role", "validationError")
+        self._form_layout.addRow(QLabel("Scope status", self), status_label)
+        self._form_layout.addRow(QLabel("Selected project ID", self), QLabel(selected_scope[0], self))
+        self._form_layout.addRow(QLabel("Selected document ID", self), QLabel(selected_scope[2], self))
+        self._form_layout.addRow(QLabel("Selected activation generation", self), QLabel(str(selected_scope[1]), self))
+
+    def _append_temperature_instrument_evidence(self, target: ProjectionState) -> None:
+        """Render existing BTD/OTD/WTD evidence without creating instrumentation."""
+        if target.identity_kind != "element":
+            return
+        selected_scope = (
+            getattr(target, "project_id", None),
+            getattr(target, "activation_generation", None),
+            getattr(target, "document_id", None),
+        )
+        active_scope = self._active_inspector_scope()
+        if active_scope is None or selected_scope != active_scope:
+            return
+        reader = getattr(self._application, "read_temperature_instrument_details", None)
+        if not callable(reader):
+            return
+        try:
+            records = tuple(reader())
+        except (RuntimeError, ValueError, TypeError, KeyError) as exc:
+            self._form_layout.addRow(
+                self._inspector_section_heading("Equipment Instrumentation Evidence", self)
+            )
+            self._form_layout.addRow(
+                QLabel("Evidence status", self),
+                QLabel(f"Unavailable: {exc}", self),
+            )
+            return
+        equipment_id = str(target.object_id)
+        matched = tuple(
+            item for item in records
+            if getattr(item, "project_id", None) == active_scope[0]
+            and getattr(item, "activation_generation", None) == active_scope[1]
+            and (
+                getattr(item, "asset_id", None) == equipment_id
+                or getattr(item, "sensor_equipment_id", None) == equipment_id
+            )
+        )
+        if not matched:
+            return
+        self._form_layout.addRow(
+            self._inspector_section_heading("Equipment Instrumentation Evidence", self)
+        )
+        for item in matched:
+            self._form_layout.addRow(
+                QLabel("Instrument", self),
+                QLabel(f"{item.service} · {item.tag}", self),
+            )
+            self._form_layout.addRow(
+                QLabel("Sensor equipment", self),
+                QLabel(str(item.sensor_equipment_id), self),
+            )
+            self._form_layout.addRow(
+                QLabel("MeasurementChannel", self),
+                QLabel(str(item.measurement_channel_id or "Not assigned"), self),
+            )
+            self._form_layout.addRow(
+                QLabel("Channel commissioning", self),
+                QLabel(str(item.channel_commissioning_status), self),
+            )
+            self._form_layout.addRow(
+                QLabel("Physical continuity", self),
+                QLabel(str(item.physical_continuity_status), self),
+            )
+            self._form_layout.addRow(
+                QLabel("Evidence join", self),
+                QLabel(str(item.join_status), self),
+            )
+            calibration = item.calibration
+            if isinstance(calibration, Mapping):
+                calibration_text = (
+                    f"Revision {calibration.get('revision', 'Unavailable')} · "
+                    f"valid until {calibration.get('valid_until', 'Unavailable')}"
+                )
+            else:
+                calibration_text = "No calibration record projected"
+            self._form_layout.addRow(
+                QLabel("Calibration", self),
+                QLabel(calibration_text, self),
+            )
+            reconciliation = item.channel_reconciliation
+            if isinstance(reconciliation, Mapping):
+                self._form_layout.addRow(
+                    QLabel("Channel / consumer", self),
+                    QLabel(str(reconciliation.get("overall_status", "Unavailable")), self),
+                )
+            acquisition = item.acquisition
+            if isinstance(acquisition, Mapping):
+                self._form_layout.addRow(
+                    QLabel("Acquisition", self),
+                    QLabel(str(acquisition.get("status", "Unavailable")), self),
+                )
+            diagnostics = (
+                tuple(item.channel_commissioning_diagnostics)
+                + tuple(item.physical_continuity_diagnostics)
+                + tuple(item.projection_diagnostics)
+            )
+            for diagnostic in diagnostics:
+                self._form_layout.addRow(
+                    QLabel("Instrumentation diagnostic", self),
+                    QLabel(str(diagnostic), self),
+                )
+
     def _render_projection(self, target: ProjectionState | None) -> None:
         self._transformer_configuration_editor.set_target(target)
         self._ct_secondary_channel_editor.set_target(target)
@@ -3905,6 +4035,8 @@ class PropertiesPanelWidget(QWidget):
         assert self._form_layout is not None
         self._form_layout.addRow(QLabel("Identity", self), QLabel(str(target.object_id), self))
         self._form_layout.addRow(QLabel("Type", self), QLabel(str(target.display_type), self))
+        self._append_selection_scope(target)
+        self._append_temperature_instrument_evidence(target)
         self._refresh_sld_recommission_action(target)
         selected_sld_node = self._selected_sld_node()
         if selected_sld_node is not None and str(getattr(target, "object_id", "")) == str(selected_sld_node.equipment_id):
