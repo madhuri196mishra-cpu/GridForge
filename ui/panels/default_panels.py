@@ -3834,6 +3834,44 @@ class PropertiesPanelWidget(QWidget):
             self._render_projection(None)
 
 
+    def _append_project_context(self) -> None:
+        """Show read-only Application project/document identity in the Inspector."""
+        layout = self._form_layout
+        application = self._application
+        if layout is None:
+            return
+        layout.addRow(self._inspector_section_heading("Active Project Context", self))
+        lifecycle = getattr(application, "project_lifecycle", None)
+        if lifecycle is None:
+            layout.addRow(QLabel("Project", self), QLabel("Application context unavailable", self))
+            return
+        try:
+            context = lifecycle.context
+            presentation = lifecycle.presentation
+            generation = lifecycle.activation_generation
+            active = (
+                getattr(lifecycle, "state", None) == "ACTIVE"
+                and bool(getattr(lifecycle, "has_project", False))
+                and context is not None
+            )
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            active = False
+            context = None
+            presentation = None
+            generation = None
+        if not active:
+            layout.addRow(QLabel("Project", self), QLabel("No active project", self))
+            return
+        project_id = getattr(context, "project_id", None)
+        project_name = getattr(context, "name", None)
+        document_id = getattr(presentation, "document_id", None)
+        document_name = getattr(presentation, "name", None)
+        layout.addRow(QLabel("Project name", self), QLabel(str(project_name or "Unnamed project"), self))
+        layout.addRow(QLabel("Project ID", self), QLabel(str(project_id or "Unavailable"), self))
+        layout.addRow(QLabel("Active document", self), QLabel(str(document_name or document_id or "Unavailable"), self))
+        layout.addRow(QLabel("Document ID", self), QLabel(str(document_id or "Unavailable"), self))
+        layout.addRow(QLabel("Activation generation", self), QLabel(str(generation if generation is not None else "Unavailable"), self))
+
     def _render_projection(self, target: ProjectionState | None) -> None:
         self._transformer_configuration_editor.set_target(target)
         self._ct_secondary_channel_editor.set_target(target)
@@ -3843,6 +3881,7 @@ class PropertiesPanelWidget(QWidget):
         self._branch_conductor_configuration_editor.set_target(target)
         self._branch_endpoint_replacement_panel.set_target(target)
         self._clear_parameter_controls()
+        self._append_project_context()
         if target is None:
             self._refresh_sld_recommission_action(None)
             if self._validation_label is not None:
