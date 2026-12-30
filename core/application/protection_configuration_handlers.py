@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from typing import Mapping
-
+\nfrom .results import ApplicationResult\n
 from .commands.measurement_commands import CREATE_MEASUREMENT_CHANNEL, CREATE_TEMPERATURE_MEASUREMENT_CHANNEL, UPDATE_MEASUREMENT_CHANNEL, DELETE_MEASUREMENT_CHANNEL
 
 from .commands.protection_configuration_commands import (
