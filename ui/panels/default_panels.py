@@ -3913,9 +3913,7 @@ class PropertiesPanelWidget(QWidget):
         active_scope = self._active_inspector_scope()
         if (
             active_scope is None
-            or selected_scope[:2] != active_scope[:2]
-            or not isinstance(selected_scope[2], str)
-            or not selected_scope[2].strip()
+            or selected_scope != active_scope
         ):
             return
         reader = getattr(self._application, "read_temperature_instrument_details", None)
