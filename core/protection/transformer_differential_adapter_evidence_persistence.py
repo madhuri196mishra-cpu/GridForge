@@ -147,6 +147,7 @@ def scheme_configuration_fingerprint(
     payload = scheme.to_dict()
     metadata = dict(payload.get("metadata") or {})
     metadata.pop(METADATA_KEY, None)
+    metadata.pop("transformer_differential_commissioning_approval", None)
     payload["metadata"] = metadata
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     return sha256(canonical.encode("utf-8")).hexdigest()
