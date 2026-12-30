@@ -312,14 +312,17 @@ def transformer_differential_commissioning_status(
     )
     if not matching:
         return "MISSING"
+    # The caller supplies the append-only event sequence; the final matching
+    # event is authoritative. A decision for an older snapshot is stale even
+    # when that historical decision was a revocation.
     latest = matching[-1]
-    if latest.action is TransformerDifferentialCommissioningAction.REVOKED:
-        return "REVOKED"
     if (
         latest.evidence_revision != snapshot.evidence_revision
         or latest.evidence_fingerprint != snapshot.evidence_fingerprint
     ):
         return "STALE"
+    if latest.action is TransformerDifferentialCommissioningAction.REVOKED:
+        return "REVOKED"
     return "APPROVED"
 
 
