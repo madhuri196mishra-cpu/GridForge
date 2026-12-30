@@ -25700,3 +25700,13 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - Configuration is restricted to deterministic JSON-compatible values; non-finite floats, unsupported objects, unordered sets and invalid keys are rejected.
 - Exported through core.analysis. This does not yet add project package persistence, activation snapshots, factory dispatch, Study preparation, component initialization or bootstrap registration. No model physics or version is assumed.
 - Source fetch-back only; no executable or numerical verification.
+
+
+[A3.38 — Transformer 87T evidence persistence and transactional lifecycle integration — 2026-12-30]
+- Reconciled against refreshed canonical #2022 base adcd4dbc5e1512d24a54552eda7df594eb4b2a6b; selectively carried forward the A3.36 typed compensation/supervision contract and A3.37 lifecycle primitive without merging stale PR histories.
+- Added canonical JSON-compatible serializers/deserializers for the full typed contract and lifecycle envelope. SHA-256 fingerprint uses explicit enum values, stable field mappings, sorted-key compact JSON and rejects non-finite values; no repr/object-identity hashing.
+- Persisted contract and lifecycle together under the existing DifferentialProtectionSchemeConfiguration.metadata key transformer_differential_adapter_evidence, which is already part of project configuration to_dict/from_dict and snapshots. No parallel persistence store or package-format owner introduced.
+- Added transactional Application service operations to record and explicitly invalidate evidence. Both retain exact previous scheme as undo; if transaction journal registration fails, the previous scheme is restored immediately.
+- Generic differential scheme updates preserve the prior evidence envelope but invalidate its ACTIVE lifecycle, preventing an edited scheme from retaining current evidence qualification.
+- Contract scheme_revision is required to equal the next aggregate revision at evidence recording. This lifecycle persistence does not prove live transformer incarnation, commissioning acceptance, numerical compensation validity, ANSI 87T execution readiness or trip authority; existing fail-closed evaluation remains unchanged.
+- Source fetch-back and Git compare only; no tests/imports/compilation/CI/runtime/GUI/persistence round-trip/numerical/protection execution checks.
