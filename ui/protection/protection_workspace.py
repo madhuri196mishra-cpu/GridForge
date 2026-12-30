@@ -1037,6 +1037,16 @@ class ProtectionInspector(QGroupBox):
         self._label = QLabel("Select a protection object.", self)
         self._label.setWordWrap(True)
         self._label.setAccessibleName("Selected Protection object details")
+        self._transformer_87t_status = QLabel(
+            "Transformer 87T commissioning evidence has not been refreshed.", self
+        )
+        self._transformer_87t_status.setObjectName("ProtectionInspectorTransformer87TStatus")
+        self._transformer_87t_status.setAccessibleName("Transformer 87T commissioning evidence status")
+        self._transformer_87t_status.setAccessibleDescription(
+            "Read-only project-wide transformer differential association, live evidence and commissioning approval status. "
+            "This status never authorizes protection execution."
+        )
+        self._transformer_87t_status.setWordWrap(True)
         self._element_navigator = QComboBox(self)
         self._element_navigator.setAccessibleName("Navigate Protection relay element")
         self._element_navigator.setAccessibleDescription(
@@ -1128,6 +1138,7 @@ class ProtectionInspector(QGroupBox):
         layout.addWidget(self._element_navigation_context)
         layout.addWidget(self._add_function_button)
         layout.addWidget(self._label)
+        layout.addWidget(self._transformer_87t_status)
         layout.addWidget(self._dependency_baseline_button)
         layout.addWidget(self._dependency_baseline_status)
         layout.addWidget(self._locate_wiring_button)
@@ -1785,8 +1796,41 @@ class ProtectionInspector(QGroupBox):
         )
         return lines
 
+    def _refresh_transformer_87t_status(self) -> None:
+        reader = getattr(
+            self._application, "read_transformer_differential_commissioning_schemes", None
+        )
+        if not callable(reader):
+            self._transformer_87t_status.setText(
+                "Transformer 87T commissioning evidence: Application read contract unavailable."
+            )
+            return
+        try:
+            records = tuple(reader())
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            self._transformer_87t_status.setText(
+                f"Transformer 87T commissioning evidence unavailable: {type(exc).__name__}: {exc}"
+            )
+            return
+        if not records:
+            self._transformer_87t_status.setText(
+                "Transformer 87T commissioning: no transformer differential schemes configured."
+            )
+            return
+        lines = ["Transformer 87T commissioning evidence (read-only):"]
+        for item in records:
+            lines.append(
+                f"{item.scheme_id} · Association {item.association_status} · "
+                f"Live evidence {item.live_evidence_status} · Approval {item.approval_status} · "
+                "Execution NOT AUTHORIZED"
+            )
+            for diagnostic in tuple(item.association_diagnostics) + tuple(item.live_evidence_diagnostics):
+                lines.append(f"  {diagnostic}")
+        self._transformer_87t_status.setText("\n".join(lines))
+
     def refresh(self) -> None:
         self._clear_editor()
+        self._refresh_transformer_87t_status()
         self._locate_wiring_status.setText("")
         self._wiring_provenance.clear()
         self._visible_element_ids = ()
