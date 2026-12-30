@@ -16,6 +16,7 @@ from core.application.transaction import Transaction
 from core.model.ct import CurrentTransformer
 from core.model.transformer import Transformer
 from core.network.network import Network
+from core.network.ct_measurement_association import CTMeasurementAssociationResolver
 from core.protection.project_configuration import (
     DifferentialProtectionSchemeConfiguration,
     ProtectionProjectConfiguration,
@@ -63,6 +64,49 @@ def _canonical_fingerprint(value: Any) -> str:
     )
     return sha256(encoded.encode("utf-8")).hexdigest()
 
+
+
+def _ct_primary_component_fingerprint(component: tuple[Any, ...]) -> str:
+    """Use the canonical CT primary-component identity algorithm from Protection."""
+    identities = []
+    for reference in component:
+        if reference.is_terminal:
+            endpoint = reference.terminal_reference
+            identities.append(("terminal", endpoint.equipment_type.value, endpoint.object_id, endpoint.terminal_role))
+        elif reference.is_bus:
+            endpoint = reference.bus_reference
+            identities.append(("bus", endpoint.object_id, endpoint.attachment_id))
+        elif reference.is_junction:
+            identities.append(("junction", reference.junction_id))
+        else:
+            raise ValueError("CT primary component contains an unsupported topology endpoint.")
+    canonical = sorted(identities)
+    payload = json.dumps(canonical, ensure_ascii=True, separators=(",", ":"))
+    return "ct-primary-component:v1:" + sha256(payload.encode("ascii")).hexdigest()
+
+
+def _validate_live_ct_primary_topology(
+    network: Network,
+    bindings: Mapping[str, ProtectionMeasurementBinding],
+    current_transformers: Mapping[str, CurrentTransformer],
+) -> None:
+    """Re-resolve every binding's CT P1/P2 component against current Core topology."""
+    resolver = CTMeasurementAssociationResolver(network)
+    for binding_id, binding in bindings.items():
+        ct = current_transformers.get(binding.instrument_id)
+        if not isinstance(ct, CurrentTransformer) or ct.id != binding.instrument_id:
+            raise ValueError(f"Binding {binding_id} does not resolve to its exact registered Core CT.")
+        association = resolver.resolve(ct)
+        if association.topology_revision != network.topology_revision:
+            raise ValueError(f"Binding {binding_id} CT topology evidence was resolved at a stale topology revision.")
+        selected = association.locate_measurement_endpoint(binding.source_endpoint_reference)
+        side = "P1" if selected == "P1_SIDE" else "P2"
+        component = association.p1_component if side == "P1" else association.p2_component
+        fingerprint = _ct_primary_component_fingerprint(component)
+        if binding.instrument_primary_side != side:
+            raise ValueError(f"Binding {binding_id} persisted CT primary side differs from live P1/P2 topology.")
+        if binding.instrument_primary_component_fingerprint != fingerprint:
+            raise ValueError(f"Binding {binding_id} persisted CT primary component fingerprint is stale.")
 
 def _association_payload(item: TransformerDifferentialCTAssociation) -> dict[str, Any]:
     return {
@@ -128,6 +172,9 @@ class TransformerDifferentialAssociationLifecycleService:
             ct.id: ct for ct in network.registry.current_transformers
             if isinstance(ct, CurrentTransformer)
         }
+        if not network.topology_valid or network.topology_snapshot is None:
+            raise RuntimeError("87T association lifecycle requires current valid Core Network topology.")
+        _validate_live_ct_primary_topology(network, bindings, current_transformers)
         associations = resolve_transformer_differential_ct_associations(
             transformer=transformer,
             scheme=scheme,
@@ -325,6 +372,7 @@ class TransformerDifferentialCommissioningLiveSnapshotProvider:
             ct.id: ct for ct in network.registry.current_transformers
             if isinstance(ct, CurrentTransformer)
         }
+        _validate_live_ct_primary_topology(network, bindings, current_transformers)
         associations = resolve_transformer_differential_ct_associations(
             transformer=transformer,
             scheme=scheme,
