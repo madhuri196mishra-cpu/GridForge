@@ -198,6 +198,8 @@ class TransformerDifferentialAssociationLifecycleService:
             binding = bindings[association.binding_id]
             previous_binding = binding
             previous = binding.transformer_differential_association_lifecycle
+            if previous is not None and previous.scheme_id != scheme.scheme_id:
+                raise ValueError("Existing association lifecycle belongs to a different differential scheme.")
             ct = current_transformers[association.ct_id]
             record = TransformerDifferentialAssociationLifecycle(
                 binding_id=association.binding_id,
@@ -276,6 +278,9 @@ class TransformerDifferentialAssociationLifecycleService:
                 ct.id: ct for ct in network.registry.current_transformers
                 if isinstance(ct, CurrentTransformer)
             }
+            if not network.topology_valid or network.topology_snapshot is None:
+                raise RuntimeError("87T association readiness requires current valid Core Network topology.")
+            _validate_live_ct_primary_topology(network, bindings, current_transformers)
             associations = resolve_transformer_differential_ct_associations(
                 transformer=transformer,
                 scheme=scheme,
