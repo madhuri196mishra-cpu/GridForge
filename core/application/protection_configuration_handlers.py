@@ -23,6 +23,8 @@ from .commands.protection_configuration_commands import (
     CREATE_PROTECTION_ZONE,
     UPDATE_PROTECTION_ZONE,
     DELETE_PROTECTION_ZONE,
+    APPROVE_TRANSFORMER_87T_COMMISSIONING,
+    REVOKE_TRANSFORMER_87T_COMMISSIONING,
 )
 
 
@@ -136,6 +138,34 @@ class ProtectionConfigurationHandlers:
             transaction=transaction, **command.payload
         )
 
+class TransformerDifferentialCommissioningHandlers:
+    """Bind provider-authorized 87T commissioning commands to its Application service."""
+
+    def __init__(self, service) -> None:
+        if service is None:
+            raise ValueError("transformer differential commissioning service is required.")
+        self._service = service
+
+    def handlers(self) -> Mapping[str, object]:
+        return {
+            APPROVE_TRANSFORMER_87T_COMMISSIONING: self.approve,
+            REVOKE_TRANSFORMER_87T_COMMISSIONING: self.revoke,
+        }
+
+    def approve(self, command, context, transaction):
+        snapshot = command.payload.get("snapshot")
+        if snapshot is None:
+            raise ValueError("87T commissioning approval command requires an exact live evidence snapshot.")
+        return self._service.approve(snapshot=snapshot, record_id=command.payload.get("record_id"), transaction=transaction)
+
+    def revoke(self, command, context, transaction):
+        snapshot = command.payload.get("snapshot")
+        reason = command.payload.get("reason")
+        if snapshot is None or not isinstance(reason, str) or not reason.strip():
+            raise ValueError("87T commissioning revocation requires an exact snapshot and explicit reason.")
+        return self._service.revoke(snapshot=snapshot, reason=reason, record_id=command.payload.get("record_id"), transaction=transaction)
+
+
 class MeasurementChannelCommandHandlers:
     """Route explicit measurement authoring through the canonical Application services."""
 
@@ -196,4 +226,4 @@ class MeasurementChannelCommandHandlers:
         )
 
 
-__all__ = ["ProtectionConfigurationHandlers", "MeasurementChannelCommandHandlers"]
+__all__ = ["ProtectionConfigurationHandlers", "MeasurementChannelCommandHandlers", "TransformerDifferentialCommissioningHandlers"]
