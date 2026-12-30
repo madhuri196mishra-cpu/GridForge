@@ -25665,3 +25665,17 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - Added validate_component_conductor_bindings() for duplicate, mixed-terminal and stale-scope rejection; exported both symbols from core/solver/dynamics/__init__.py.
 - This is the first contract slice only. Core graph capture, electrical base conversion, current injection aggregation and DAE algebraic coupling remain incomplete and fail-closed. No plugin or dynamic component has been activated by this change.
 - Source fetch-back only; no tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical checks.
+
+[A3.34 — Transformer 87T association integration on current #2022 baseline — 2026-12-30]
+- Rebased the contribution by selective source reconstruction on current canonical #2022 head 75c3ff937be906fe1c06be161581cf17244e64da; did not carry forward the stale PR branch histories.
+- Integrated the explicit A3.30 winding-to-CT resolver, immutable A3.31 lifecycle evidence, ProtectionMeasurementBinding lifecycle persistence/history/invalidation helpers, and A3.33 read-only readiness projection into the current continuation source.
+- ProtectionConfigurationService now exposes resolve_transformer_differential_ct_associations() and project_transformer_differential_association_readiness(); the latter supplies the active scheme's declared binding IDs and current-direction map and performs no mutation.
+- Retained the existing fail-closed transformer ANSI 87 evaluator boundary. Association readiness does not implement vector-group/ratio/phase compensation, zero-sequence treatment, inrush/overexcitation/CT-saturation supervision, trip logic or breaker operation; READY is not permission to evaluate transformer differential protection.
+- This is selective source integration, not proof of end-to-end behavior. No tests, imports, compilation, lint, CI/workflows, startup, runtime, GUI, persistence round-trip or numerical checks were run.
+
+[A3.35 — Preserve partial 87T association readiness for missing bindings — 2026-12-30]
+- Corrected the A3.34 readiness integration so a missing configured ProtectionMeasurementBinding does not abort the read-only projection before it can report MISSING.
+- Added an explicit opt-in allow_incomplete path to the transformer winding-to-CT resolver; strict resolution remains the default and still enforces complete HV/LV phase membership for callers that request an authoritative complete association set.
+- The readiness service alone opts into partial resolution, skips only absent binding records, and passes the actual available bindings and associations to the projector. No binding, CT, topology or lifecycle evidence is fabricated or repaired.
+- Missing configured binding members can now be represented as MISSING while present members continue through the existing resolver and lifecycle checks. Invalid present evidence remains fail-closed.
+- Source-only fetch-back; no tests, imports, compilation, lint, CI/workflows, startup, runtime, GUI, persistence round-trip or numerical checks.
