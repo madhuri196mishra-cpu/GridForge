@@ -25,6 +25,8 @@ from .commands.protection_configuration_commands import (
     DELETE_PROTECTION_ZONE,
     APPROVE_TRANSFORMER_87T_COMMISSIONING,
     REVOKE_TRANSFORMER_87T_COMMISSIONING,
+    RECORD_TRANSFORMER_87T_ASSOCIATIONS,
+    INVALIDATE_TRANSFORMER_87T_ASSOCIATIONS,
 )
 
 
@@ -166,6 +168,51 @@ class TransformerDifferentialCommissioningHandlers:
         return self._service.revoke(snapshot=snapshot, reason=reason, record_id=command.payload.get("record_id"), transaction=transaction)
 
 
+
+class TransformerDifferentialAssociationLifecycleHandlers:
+    """Route explicit 87T association lifecycle changes through Application transactions."""
+
+    def __init__(self, service) -> None:
+        if service is None:
+            raise ValueError("transformer differential association lifecycle service is required.")
+        self._service = service
+
+    def handlers(self) -> Mapping[str, object]:
+        return {
+            RECORD_TRANSFORMER_87T_ASSOCIATIONS: self.record,
+            INVALIDATE_TRANSFORMER_87T_ASSOCIATIONS: self.invalidate,
+        }
+
+    def record(self, command, context, transaction):
+        scheme_id = command.payload.get("scheme_id")
+        if not isinstance(scheme_id, str) or not scheme_id.strip():
+            raise ValueError("87T association record command requires scheme_id.")
+        records = self._service.record_current_associations(
+            scheme_id=scheme_id, transaction=transaction
+        )
+        return ApplicationResult.success_result(
+            value=records,
+            message=f"Transformer 87T association lifecycle recorded: {scheme_id}",
+            metadata={"scheme_id": scheme_id, "record_count": len(records), "readiness_only": True},
+        )
+
+    def invalidate(self, command, context, transaction):
+        scheme_id = command.payload.get("scheme_id")
+        reason = command.payload.get("reason")
+        if not isinstance(scheme_id, str) or not scheme_id.strip():
+            raise ValueError("87T association invalidation command requires scheme_id.")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("87T association invalidation command requires an explicit reason.")
+        records = self._service.invalidate_associations(
+            scheme_id=scheme_id, reason=reason, transaction=transaction
+        )
+        return ApplicationResult.success_result(
+            value=records,
+            message=f"Transformer 87T association lifecycle invalidated: {scheme_id}",
+            metadata={"scheme_id": scheme_id, "record_count": len(records), "readiness_only": True},
+        )
+
+
 class MeasurementChannelCommandHandlers:
     """Route explicit measurement authoring through the canonical Application services."""
 
@@ -226,4 +273,4 @@ class MeasurementChannelCommandHandlers:
         )
 
 
-__all__ = ["ProtectionConfigurationHandlers", "MeasurementChannelCommandHandlers", "TransformerDifferentialCommissioningHandlers"]
+__all__ = ["ProtectionConfigurationHandlers", "MeasurementChannelCommandHandlers", "TransformerDifferentialCommissioningHandlers", "TransformerDifferentialAssociationLifecycleHandlers"]
