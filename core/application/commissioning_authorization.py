@@ -172,10 +172,27 @@ def require_commissioning_authorization(
     return authorization
 
 
+def verify_persisted_commissioning_authorization(
+    provider: OrganisationalCommissioningIdentityProvider | None,
+    authorization: CommissioningAuthorization,
+) -> bool:
+    """Verify a persisted provider attestation before projecting approval status."""
+    if provider is None or not isinstance(authorization, CommissioningAuthorization):
+        return False
+    verifier = getattr(provider, "verify_commissioning_authorization", None)
+    if not callable(verifier):
+        return False
+    try:
+        return verifier(authorization) is True
+    except Exception:
+        return False
+
+
 __all__ = [
     "CommissioningAuthorizationRequest",
     "CommissioningAuthorization",
     "OrganisationalCommissioningIdentityProvider",
     "CommissioningAuthorizationDenied",
     "require_commissioning_authorization",
+    "verify_persisted_commissioning_authorization",
 ]
