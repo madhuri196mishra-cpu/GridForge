@@ -10745,6 +10745,18 @@ class Application:
             "element_ids": tuple(dict.fromkeys(element_ids)),
         }
 
+    def read_transformer_differential_commissioning(self, scheme_id: str):
+        """Return read-only 87T association, live-evidence and approval states.
+
+        This projection is separate from relay operating state and never grants
+        protection execution authority.
+        """
+        service = getattr(self, "transformer_differential_commissioning_read_service", None)
+        if service is None:
+            raise RuntimeError("Transformer 87T commissioning read service is unavailable.")
+        with self._execution_lock:
+            return service.read(scheme_id)
+
     def read_protection(self) -> ProtectionReadModel:
         self._require_protection_read_service(); return self._protection_read_service.protection()  # type: ignore[union-attr]
     def read_protection_dependency_registry(self):
