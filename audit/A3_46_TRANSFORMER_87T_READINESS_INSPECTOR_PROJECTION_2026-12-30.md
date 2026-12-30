@@ -1,7 +1,7 @@
 # A3.46 — Transformer 87T readiness and Inspector projection
 
 Date: 2026-12-30
-Canonical baseline: PR #2022 latest head `20c2f6e4420d0cd2ff4ff9b6b1d0dd1235f5568d`.
+Canonical baseline: PR #2022 latest head `d3437f838475f826b14e6a365927f58d11275beb`.
 Prerequisites: A3.43–A3.45 transformer 87T commissioning evidence, approval persistence and live evidence provider, selectively reconstructed onto this baseline.
 
 ## Read-only projection
@@ -31,7 +31,7 @@ Prerequisites: A3.43–A3.45 transformer 87T commissioning evidence, approval pe
 
 ## Reconciliation and verification
 
-- Refetched canonical PR #2022. Its head advanced from the previous A3.45 baseline `6cdafafee392d83a33446561250a45143b964a8d` to `20c2f6e4420d0cd2ff4ff9b6b1d0dd1235f5568d` (six commits ahead of the earlier branch).
+- Refetched canonical PR #2022. Its head advanced from the previous A3.45 baseline `6cdafafee392d83a33446561250a45143b964a8d` to `20c2f6e4420d0cd2ff4ff9b6b1d0dd1235f5568d` (refreshed twice during the work batch; the final contribution branch is based on the latest fetched head).
 - A3.43–A3.45 unique modules were selectively reconstructed on the new head; shared Application/bootstrap files were patched against current source rather than wholesale copied.
 - Source fetch-back and Git compare only. No tests, imports, compilation, lint, CI, workflows, startup, runtime, GUI, persistence round-trip, numerical checks or protection execution were run.
 - Draft contribution; engineering review and acceptance remain pending.
