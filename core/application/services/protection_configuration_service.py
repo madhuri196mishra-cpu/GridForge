@@ -35,6 +35,10 @@ from core.protection.function_catalog import ProtectionFunctionStatus, get_prote
 from core.protection.input_contracts import validate_protection_input_contracts
 from core.protection.protection_measurement_binding import ProtectionMeasurementBinding
 from core.application.synchronism_check import SynchronismCheckProjectConfiguration
+from core.protection.transformer_differential_commissioning_approval_persistence import (
+    preserve_approval_history,
+    read_scheme_approval_history,
+)
 from core.protection.project_configuration import (
     ProtectionFunctionConfiguration,
     DifferentialProtectionSchemeConfiguration,
@@ -1508,8 +1512,13 @@ class ProtectionConfigurationService:
                     message="Differential scheme protected-object type does not match the authoritative Core object.",
                     details={"expected_type": scheme.protected_object_type, "actual_type": actual_type, "object_id": scheme.protected_object_id},
                 )
+        scheme = preserve_approval_history(previous, scheme)
         active.replace_differential_scheme(scheme)
-        transaction.record_undo(lambda previous=previous: active.replace_differential_scheme(previous))
+        try:
+            transaction.record_undo(lambda previous=previous: active.replace_differential_scheme(previous))
+        except BaseException:
+            active.replace_differential_scheme(previous)
+            raise
         return ApplicationResult.success_result(
             value=scheme,
             message=f"Differential protection scheme updated: {scheme.scheme_id}",
@@ -1690,6 +1699,13 @@ class ProtectionConfigurationService:
             raise ValueError("scheme_id must be a non-empty string.")
         active = self._require_configuration()
         try:
+            scheme = active.get_differential_scheme(scheme_id.strip())
+            if read_scheme_approval_history(scheme):
+                raise DomainError(
+                    code="PROTECTION_87T_APPROVAL_HISTORY_REQUIRES_ARCHIVE",
+                    message="A differential scheme with commissioning approval history cannot be deleted until its evidence is explicitly archived.",
+                    details={"scheme_id": scheme.scheme_id},
+                )
             scheme = active.remove_differential_scheme(scheme_id.strip())
         except KeyError as exc:
             raise ResourceError(
