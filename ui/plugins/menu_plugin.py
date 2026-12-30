@@ -315,6 +315,8 @@ def default_menus() -> tuple[MenuSpec, ...]:
         MenuSpec("view", "View", (
             sub("view.panels", "Panels",
                 a("view.toggle_explorer", "Project Explorer"),
+                a("view.toggle_tool_shelf", "Tool Shelf"),
+                a("view.toggle_elements", "Elements"),
                 a("view.layers", "SLD Layers"),
                 a("view.equipment_browser", "Equipment Browser"),
                 a("view.toggle_inspector", "Inspector"),
