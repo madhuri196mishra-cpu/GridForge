@@ -347,9 +347,18 @@ class MainWindow(QMainWindow):
         if toolbar_layout is not None:
             toolbar_layout.setSpacing(1)
 
-        labels = {"project.save": "Save", "undo_project": "Undo", "redo_project": "Redo"}
+        labels = {
+            "project.new": "New",
+            "project.open": "Open",
+            "project.save": "Save",
+            "project.save_as": "Save As",
+            "undo_project": "Undo",
+            "redo_project": "Redo",
+        }
         actions: dict[str, QAction] = {}
         for action_id in action_ids:
+            if action_id == "undo_project":
+                toolbar.addSeparator()
             definition = action_router.definition(action_id)
             label = labels.get(action_id, definition.title)
             action = QAction(label, self)
