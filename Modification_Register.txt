@@ -25957,3 +25957,11 @@ A3.47 — Studies STD-08 transient network source-vector consumption: TransientN
 - Uses the existing Properties Inspector form layout and Application binding; no duplicate panel, persistence authority, command path or Core dependency introduced.
 - Context is refreshed whenever the existing Inspector projection is rendered; no changes to equipment editing or Apply/Commit behavior.
 - Verification boundary: source fetch-back and Git comparison only; no tests, imports, compilation, CI, startup, runtime or GUI checks.
+
+[2026-12-30] WB-05B — Selected Equipment Project/Document Scope Evidence
+- Added a read-only Selection Scope section to the existing Properties Inspector.
+- Displays selected projection project ID, SLD document ID and activation generation when complete provenance is available.
+- Compares the selected projection scope with the live Application project/document activation; explicitly marks mismatched or stale selection provenance.
+- Incomplete/legacy/draft provenance is reported as unavailable rather than inferred or silently treated as current.
+- Uses existing ProjectionState provenance fields and the existing Application lifecycle scope; no new authority, mutation path or Core dependency.
+- Verification boundary: source fetch-back and Git comparison only; no tests, imports, compilation, CI, startup, runtime or GUI checks.
