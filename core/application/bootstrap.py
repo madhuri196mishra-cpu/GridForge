@@ -90,12 +90,12 @@ from .project import ProjectContext
 from core.measurement.project_instrumentation import ProjectInstrumentationCollection
 from .services.project_instrumentation_service import ProjectInstrumentationService
 from .project_lifecycle import ProjectLifecycleService
-from .protection_configuration_handlers import ProtectionConfigurationHandlers, MeasurementChannelCommandHandlers
+from .protection_configuration_handlers import (\n    ProtectionConfigurationHandlers, MeasurementChannelCommandHandlers,\n    TransformerDifferentialCommissioningHandlers,\n    TransformerDifferentialAssociationLifecycleHandlers,\n)
 from .read_service import NetworkReadService, ProtectionReadService
 from .relay_command_handlers import RelayCommandHandlers
 from .services.control_service import ControlApplicationService
 from .services.model_service import ModelService
-from .services.protection_configuration_service import ProtectionConfigurationService
+from .services.protection_configuration_service import ProtectionConfigurationService\nfrom .services.transformer_differential_live_snapshot_provider import (\n    TransformerDifferentialAssociationLifecycleService,\n    TransformerDifferentialCommissioningLiveSnapshotProvider,\n)\nfrom .services.transformer_differential_commissioning_service import (\n    TransformerDifferentialCommissioningService,\n    TransformerDifferentialCommissioningCommandService,\n)\nfrom .services.transformer_differential_association_commands import (\n    TransformerDifferentialAssociationCommandService,\n)
 from .services.measurement_channel_service import (
     MeasurementChannelService,
     MeasurementSampleAttestation,
@@ -247,7 +247,7 @@ def create_application(
     protection_runtime_disposition_verifier: Callable[[Any], bool] | None = None,
     protection_operator_authorization_provider: Any | None = None,
     protection_operator_authorization_audit_sink: Any | None = None,
-    commissioning_identity_provider: OrganisationalCommissioningIdentityProvider | None = None,
+    commissioning_identity_provider: OrganisationalCommissioningIdentityProvider | None = None,\n    transformer_revision_provider: Callable[[Any], int] | None = None,
     protection_audit_checkpoint_signer: Any | None = None,
     protection_audit_checkpoint_repository: Any | None = None,
     measurement_clock: Callable[[], float] | None = None,
@@ -278,7 +278,7 @@ def create_application(
         getattr(commissioning_identity_provider, "authorize_commissioning", None)
     ):
         raise TypeError("commissioning_identity_provider must implement authorize_commissioning or be None.")
-    if (protection_audit_checkpoint_signer is None) != (protection_audit_checkpoint_repository is None):
+    if transformer_revision_provider is not None and not callable(transformer_revision_provider):\n        raise TypeError("transformer_revision_provider must be callable when supplied.")\n    if (protection_audit_checkpoint_signer is None) != (protection_audit_checkpoint_repository is None):
         raise ValueError("Protection audit checkpoint signer and repository must be configured together.")
 
     initial_context = ProjectContext(project_id=str(uuid4()), name="Untitled Project", path=None)
@@ -299,6 +299,34 @@ def create_application(
         network_provider=lambda: lifecycle.network if lifecycle is not None else network,
         measurement_channel_provider=lambda: measurement_channel_service.channels,
     )
+
+    def active_project_scope() -> tuple[str, int] | None:
+        if lifecycle is None or lifecycle.context is None:
+            return None
+        return (lifecycle.context.project_id, lifecycle.activation_generation)
+
+    def active_network_provider() -> Network:
+        return lifecycle.network if lifecycle is not None else network
+
+    transformer_association_lifecycle_service = TransformerDifferentialAssociationLifecycleService(
+        configuration_provider=lambda: protection_configuration_service.configuration,
+        network_provider=active_network_provider,
+    )
+    transformer_87t_live_snapshot_provider = None
+    transformer_87t_commissioning_service = None
+    if transformer_revision_provider is not None and commissioning_identity_provider is not None:
+        transformer_87t_live_snapshot_provider = TransformerDifferentialCommissioningLiveSnapshotProvider(
+            configuration_provider=lambda: protection_configuration_service.configuration,
+            network_provider=active_network_provider,
+            scope_provider=active_project_scope,
+            transformer_revision_provider=transformer_revision_provider,
+        )
+        transformer_87t_commissioning_service = TransformerDifferentialCommissioningService(
+            configuration_provider=lambda: protection_configuration_service.configuration,
+            scope_provider=active_project_scope,
+            live_snapshot_provider=transformer_87t_live_snapshot_provider,
+            authorization_provider=commissioning_identity_provider,
+        )
 
     def register_handlers(target: dict[str, Any], source: Any, family: str) -> None:
         """Merge one handler family into the single Application registry.
@@ -473,6 +501,21 @@ def create_application(
             ProtectionConfigurationHandlers(protection_configuration_service).handlers(),
             "protection configuration",
         )
+        register_handlers(
+            handlers,
+            TransformerDifferentialAssociationLifecycleHandlers(
+                transformer_association_lifecycle_service
+            ).handlers(),
+            "transformer 87T association lifecycle",
+        )
+        if transformer_87t_commissioning_service is not None:
+            register_handlers(
+                handlers,
+                TransformerDifferentialCommissioningHandlers(
+                    transformer_87t_commissioning_service
+                ).handlers(),
+                "transformer 87T commissioning",
+            )
         register_handlers(
             handlers,
             MeasurementChannelCommandHandlers(
@@ -1014,6 +1057,17 @@ def create_application(
         project_instrumentation_service=project_instrumentation_service,
         commissioning_identity_provider=commissioning_identity_provider,
     )
+    application.transformer_differential_association_lifecycle = transformer_association_lifecycle_service
+    application.transformer_differential_association = TransformerDifferentialAssociationCommandService(
+        execute=application.execute,
+    )
+    if transformer_87t_commissioning_service is not None:
+        application.transformer_differential_commissioning = TransformerDifferentialCommissioningCommandService(
+            execute=application.execute,
+            scope_provider=active_project_scope,
+            live_snapshot_provider=transformer_87t_live_snapshot_provider,
+        )
+
     application._control_fbd_layout = ControlFBDLayout.from_legacy_control_data(
         control_service.configuration.to_dict()
     )
