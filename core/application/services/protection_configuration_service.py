@@ -41,6 +41,19 @@ from core.protection.project_configuration import (
     ProtectionZoneConfiguration,
     ProtectionProjectConfiguration,
 )
+from core.protection.transformer_differential_adapter_contract import (
+    TransformerDifferentialAdapterEvidenceContract,
+)
+from core.protection.transformer_differential_adapter_evidence_lifecycle import (
+    TransformerDifferentialAdapterEvidenceLifecycleRecord,
+    TransformerDifferentialAdapterEvidenceLifecycleStatus,
+)
+from core.protection.transformer_differential_adapter_evidence_persistence import (
+    contract_fingerprint,
+    invalidate_scheme_evidence,
+    read_scheme_evidence,
+    with_scheme_evidence,
+)
 
 
 class ProtectionConfigurationService:
@@ -1508,8 +1521,26 @@ class ProtectionConfigurationService:
                     message="Differential scheme protected-object type does not match the authoritative Core object.",
                     details={"expected_type": scheme.protected_object_type, "actual_type": actual_type, "object_id": scheme.protected_object_id},
                 )
+        # Any generic scheme edit invalidates previously recorded 87T adapter
+        # evidence. Preserve the exact old contract as historical evidence, but
+        # never leave its lifecycle ACTIVE after the scheme configuration changes.
+        previous_evidence = read_scheme_evidence(previous)
+        if previous_evidence is not None:
+            metadata = dict(scheme.metadata)
+            metadata["transformer_differential_adapter_evidence"] = previous.metadata[
+                "transformer_differential_adapter_evidence"
+            ]
+            scheme = replace(scheme, metadata=metadata)
+            scheme = invalidate_scheme_evidence(
+                scheme,
+                "Differential scheme configuration changed; transformer 87T adapter evidence requires explicit re-approval.",
+            )
         active.replace_differential_scheme(scheme)
-        transaction.record_undo(lambda previous=previous: active.replace_differential_scheme(previous))
+        try:
+            transaction.record_undo(lambda previous=previous: active.replace_differential_scheme(previous))
+        except BaseException:
+            active.replace_differential_scheme(previous)
+            raise
         return ApplicationResult.success_result(
             value=scheme,
             message=f"Differential protection scheme updated: {scheme.scheme_id}",
@@ -1517,6 +1548,143 @@ class ProtectionConfigurationService:
                 "object_type": "differential_protection_scheme",
                 "object_id": scheme.scheme_id,
                 "protection_element_id": scheme.protection_element_id,
+            },
+        )
+
+    def record_transformer_differential_adapter_evidence(
+        self,
+        *,
+        contract: TransformerDifferentialAdapterEvidenceContract,
+        transaction: Transaction,
+    ) -> ApplicationResult[DifferentialProtectionSchemeConfiguration]:
+        """Persist one exact transformer 87T evidence contract transactionally.
+
+        The scheme metadata remains the persistence authority. The aggregate
+        revision captured by the contract is the revision created by this
+        replacement; generic later scheme edits invalidate the lifecycle.
+        """
+        self._require_transaction(transaction)
+        if not isinstance(contract, TransformerDifferentialAdapterEvidenceContract):
+            raise TypeError("contract must be TransformerDifferentialAdapterEvidenceContract.")
+        active = self._require_configuration()
+        try:
+            previous = active.get_differential_scheme(contract.scheme_id)
+        except KeyError as exc:
+            raise ResourceError(
+                code="PROTECTION_DIFFERENTIAL_SCHEME_NOT_FOUND",
+                message=f"Differential protection scheme not found: {contract.scheme_id}",
+                details={"scheme_id": contract.scheme_id},
+            ) from exc
+        if previous.protected_object_type != "transformer" or previous.protected_object_id != contract.transformer_id:
+            raise DomainError(
+                code="PROTECTION_87T_EVIDENCE_TRANSFORMER_MISMATCH",
+                message="Transformer 87T evidence must identify the exact transformer protected by its differential scheme.",
+                details={
+                    "scheme_id": previous.scheme_id,
+                    "protected_object_type": previous.protected_object_type,
+                    "protected_object_id": previous.protected_object_id,
+                    "contract_transformer_id": contract.transformer_id,
+                },
+            )
+        next_revision = active.revision + 1
+        if contract.scheme_revision != next_revision:
+            raise DomainError(
+                code="PROTECTION_87T_EVIDENCE_SCHEME_REVISION_MISMATCH",
+                message="Transformer 87T evidence must be authored against the exact next Protection project configuration revision.",
+                details={
+                    "scheme_id": previous.scheme_id,
+                    "expected_scheme_revision": next_revision,
+                    "contract_scheme_revision": contract.scheme_revision,
+                },
+            )
+        previous_evidence = read_scheme_evidence(previous)
+        lifecycle_revision = (
+            previous_evidence[1].lifecycle_revision + 1
+            if previous_evidence is not None else 1
+        )
+        lifecycle = TransformerDifferentialAdapterEvidenceLifecycleRecord(
+            contract_id=contract.contract_id,
+            scheme_id=contract.scheme_id,
+            transformer_id=contract.transformer_id,
+            transformer_incarnation_id=contract.transformer_incarnation_id,
+            scheme_revision=contract.scheme_revision,
+            lifecycle_revision=lifecycle_revision,
+            status=TransformerDifferentialAdapterEvidenceLifecycleStatus.ACTIVE,
+            contract_fingerprint=contract_fingerprint(contract),
+        )
+        updated = with_scheme_evidence(previous, contract, lifecycle)
+        active.replace_differential_scheme(updated)
+        try:
+            transaction.record_undo(
+                lambda previous=previous: active.replace_differential_scheme(previous)
+            )
+        except BaseException:
+            active.replace_differential_scheme(previous)
+            raise
+        return ApplicationResult.success_result(
+            value=updated,
+            message=f"Transformer 87T adapter evidence recorded: {contract.scheme_id}",
+            metadata={
+                "object_type": "transformer_differential_adapter_evidence",
+                "scheme_id": contract.scheme_id,
+                "transformer_id": contract.transformer_id,
+                "lifecycle_revision": lifecycle.lifecycle_revision,
+                "scheme_revision": lifecycle.scheme_revision,
+                "execution_authorized": False,
+            },
+        )
+
+    def invalidate_transformer_differential_adapter_evidence(
+        self,
+        *,
+        scheme_id: str,
+        reason: str,
+        transaction: Transaction,
+    ) -> ApplicationResult[DifferentialProtectionSchemeConfiguration]:
+        """Invalidate persisted 87T evidence through the owning transaction."""
+        self._require_transaction(transaction)
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("reason must be a non-empty explicit invalidation reason.")
+        active = self._require_configuration()
+        try:
+            previous = active.get_differential_scheme(str(scheme_id).strip())
+        except KeyError as exc:
+            raise ResourceError(
+                code="PROTECTION_DIFFERENTIAL_SCHEME_NOT_FOUND",
+                message=f"Differential protection scheme not found: {scheme_id}",
+                details={"scheme_id": scheme_id},
+            ) from exc
+        evidence = read_scheme_evidence(previous)
+        if evidence is None:
+            raise ResourceError(
+                code="PROTECTION_87T_EVIDENCE_NOT_FOUND",
+                message="No transformer 87T adapter evidence is persisted for this differential scheme.",
+                details={"scheme_id": previous.scheme_id},
+            )
+        updated = invalidate_scheme_evidence(previous, reason.strip())
+        if updated is previous:
+            return ApplicationResult.success_result(
+                value=previous,
+                message=f"Transformer 87T adapter evidence already invalidated: {previous.scheme_id}",
+                metadata={"object_type": "transformer_differential_adapter_evidence",
+                          "scheme_id": previous.scheme_id, "execution_authorized": False},
+            )
+        active.replace_differential_scheme(updated)
+        try:
+            transaction.record_undo(
+                lambda previous=previous: active.replace_differential_scheme(previous)
+            )
+        except BaseException:
+            active.replace_differential_scheme(previous)
+            raise
+        return ApplicationResult.success_result(
+            value=updated,
+            message=f"Transformer 87T adapter evidence invalidated: {previous.scheme_id}",
+            metadata={
+                "object_type": "transformer_differential_adapter_evidence",
+                "scheme_id": previous.scheme_id,
+                "lifecycle_revision": read_scheme_evidence(updated)[1].lifecycle_revision,
+                "execution_authorized": False,
             },
         )
 
