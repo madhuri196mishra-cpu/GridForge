@@ -34,7 +34,6 @@ from core.protection.transformer_differential_association_readiness import (
     project_transformer_differential_association_readiness,
 )
 from core.protection.transformer_differential_adapter_evidence_persistence import (
-    contract_fingerprint,
     contract_to_dict,
     project_scheme_evidence_readiness,
     read_scheme_evidence,
