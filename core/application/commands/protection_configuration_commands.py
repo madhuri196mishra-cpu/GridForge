@@ -295,3 +295,8 @@ __all__ = [
     "DeleteProtectionConfigurationCommand", "BindProtectionMeasurementCommand", "UnbindProtectionMeasurementCommand",
     "SetSynchronismCheckConfigurationCommand",
 ]
+
+
+# Transformer ANSI 87T commissioning approval lifecycle.
+APPROVE_TRANSFORMER_87T_COMMISSIONING = "protection.approve_transformer_87t_commissioning"
+REVOKE_TRANSFORMER_87T_COMMISSIONING = "protection.revoke_transformer_87t_commissioning"
