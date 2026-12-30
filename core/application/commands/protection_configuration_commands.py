@@ -300,3 +300,6 @@ __all__ = [
 # Transformer ANSI 87T commissioning approval lifecycle.
 APPROVE_TRANSFORMER_87T_COMMISSIONING = "protection.approve_transformer_87t_commissioning"
 REVOKE_TRANSFORMER_87T_COMMISSIONING = "protection.revoke_transformer_87t_commissioning"
+
+RECORD_TRANSFORMER_87T_ASSOCIATIONS = "protection.record_transformer_87t_associations"
+INVALIDATE_TRANSFORMER_87T_ASSOCIATIONS = "protection.invalidate_transformer_87t_associations"
