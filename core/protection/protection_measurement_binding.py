@@ -324,6 +324,57 @@ class ProtectionMeasurementBinding:
             raise ValueError("Persisted commissioning history must be a sequence of mappings.")
         return tuple(MappingProxyType(dict(item)) for item in history)
 
+
+    def with_transformer_differential_association_lifecycle(self, record: Any) -> "ProtectionMeasurementBinding":
+        """Return a replacement binding with a revisioned 87T association record."""
+        from core.protection.transformer_differential_association_lifecycle import (
+            TransformerDifferentialAssociationLifecycle,
+        )
+        if not isinstance(record, TransformerDifferentialAssociationLifecycle):
+            raise TypeError("record must be TransformerDifferentialAssociationLifecycle.")
+        if (
+            record.binding_id != self.binding_id
+            or record.ct_id != self.instrument_id
+            or record.transformer_id != self.source_equipment_id
+        ):
+            raise ValueError("Transformer differential association lifecycle identity does not match this binding.")
+        metadata = _thaw_metadata_value(self.metadata)
+        previous = metadata.get("transformer_differential_association_lifecycle")
+        if previous is not None:
+            history = metadata.get("transformer_differential_association_lifecycle_history", ())
+            if not isinstance(history, (list, tuple)) or any(not isinstance(item, Mapping) for item in history):
+                raise TypeError("Transformer differential association lifecycle history is invalid.")
+            retained = [_thaw_metadata_value(item) for item in history]
+            retained.append(_thaw_metadata_value(previous))
+            metadata["transformer_differential_association_lifecycle_history"] = retained
+        metadata["transformer_differential_association_lifecycle"] = record.to_dict()
+        return replace(self, metadata=metadata)
+
+    @property
+    def transformer_differential_association_lifecycle(self):
+        """Restore the current optional revisioned transformer association record."""
+        raw = self.metadata.get("transformer_differential_association_lifecycle")
+        if raw is None:
+            return None
+        from core.protection.transformer_differential_association_lifecycle import (
+            TransformerDifferentialAssociationLifecycle,
+        )
+        return TransformerDifferentialAssociationLifecycle.from_dict(raw)
+
+    @property
+    def transformer_differential_association_lifecycle_history(self) -> tuple[Mapping[str, Any], ...]:
+        history = self.metadata.get("transformer_differential_association_lifecycle_history", ())
+        if not isinstance(history, (tuple, list)) or any(not isinstance(item, Mapping) for item in history):
+            raise ValueError("Transformer differential association lifecycle history is invalid.")
+        return tuple(MappingProxyType(dict(item)) for item in history)
+
+    def invalidate_transformer_differential_association(self, reason: str) -> "ProtectionMeasurementBinding":
+        """Return a binding with the current association explicitly invalidated."""
+        record = self.transformer_differential_association_lifecycle
+        if record is None:
+            raise ValueError("No transformer differential association lifecycle is persisted.")
+        return self.with_transformer_differential_association_lifecycle(record.invalidate(reason))
+
     def correlation_key(self) -> tuple[str, str, str, str, str]:
         """Return the stable correlation identity for result mapping."""
         return (
