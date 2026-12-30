@@ -3834,6 +3834,36 @@ class PropertiesPanelWidget(QWidget):
             self._render_projection(None)
 
 
+    def _append_selection_scope(self, target: ProjectionState) -> None:
+        """Expose the selected projection's project/document provenance and live-scope match."""
+        project_id = getattr(target, "project_id", None)
+        generation = getattr(target, "activation_generation", None)
+        document_id = getattr(target, "document_id", None)
+        complete = (
+            isinstance(project_id, str) and bool(project_id.strip())
+            and isinstance(generation, int) and not isinstance(generation, bool) and generation >= 1
+            and isinstance(document_id, str) and bool(document_id.strip())
+        )
+        self._form_layout.addRow(self._inspector_section_heading("Selection Scope", self))
+        if not complete:
+            self._form_layout.addRow(
+                QLabel("Scope status", self),
+                QLabel("Project/document provenance is not available for this selection.", self),
+            )
+            return
+        active_scope = self._active_inspector_scope()
+        selected_scope = (project_id.strip(), generation, document_id.strip())
+        is_current = selected_scope == active_scope
+        status = "Current active project/document" if is_current else "Stale or mismatched project/document scope"
+        status_label = QLabel(status, self)
+        status_label.setWordWrap(True)
+        if not is_current:
+            status_label.setProperty("role", "validationError")
+        self._form_layout.addRow(QLabel("Scope status", self), status_label)
+        self._form_layout.addRow(QLabel("Selected project ID", self), QLabel(selected_scope[0], self))
+        self._form_layout.addRow(QLabel("Selected document ID", self), QLabel(selected_scope[2], self))
+        self._form_layout.addRow(QLabel("Selected activation generation", self), QLabel(str(selected_scope[1]), self))
+
     def _render_projection(self, target: ProjectionState | None) -> None:
         self._transformer_configuration_editor.set_target(target)
         self._ct_secondary_channel_editor.set_target(target)
@@ -3866,6 +3896,7 @@ class PropertiesPanelWidget(QWidget):
         assert self._form_layout is not None
         self._form_layout.addRow(QLabel("Identity", self), QLabel(str(target.object_id), self))
         self._form_layout.addRow(QLabel("Type", self), QLabel(str(target.display_type), self))
+        self._append_selection_scope(target)
         self._refresh_sld_recommission_action(target)
         selected_sld_node = self._selected_sld_node()
         if selected_sld_node is not None and str(getattr(target, "object_id", "")) == str(selected_sld_node.equipment_id):
