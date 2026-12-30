@@ -5,6 +5,7 @@ TemperatureInstrumentInventory, InstrumentationWiringService or MeasurementChann
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Iterable, Mapping
 
 from .read_models import TemperatureInstrumentReadModel
@@ -237,6 +238,23 @@ def build_temperature_instrument_read_models(
             "latching": item.latching,
             "reset_policy": item.reset_policy,
         } for item in inventory.alarm_trip_bindings if item.instrument_id == instrument.id)
+        commissioning_history = tuple({
+            "record_id": item.id,
+            "instrument_id": item.instrument_id,
+            "measurement_channel_id": item.measurement_channel_id,
+            "action": item.action,
+            "revision": item.revision,
+            "evidence_revision": item.evidence_revision,
+            "evidence_fingerprint": item.evidence_fingerprint,
+            "evidence_snapshot": json.loads(item.evidence_snapshot_json),
+            "policy_id": item.policy_id,
+            "actor_id": item.actor_id,
+            "recorded_at": item.recorded_at,
+            "prepared_by": item.prepared_by,
+            "verified_by": item.verified_by,
+            "approved_by": item.approved_by,
+            "reason": item.reason,
+        } for item in inventory.commissioning_records if item.instrument_id == instrument.id)
         acquisition_view = _acquisition(acquisition_item, acquisition_diagnostics)
         channel_view = _reconciliation(reconciliation)
         joined = (
@@ -301,6 +319,7 @@ def build_temperature_instrument_read_models(
                 measurement_channel.commissioning_diagnostics if measurement_channel is not None
                 else ("No matching MeasurementChannel read model is available.",)
             ),
+            commissioning_history=commissioning_history,
             acquisition=acquisition_view,
             join_status="JOINED" if joined else "PARTIAL",
         ))
