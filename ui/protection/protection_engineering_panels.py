@@ -198,16 +198,33 @@ class ProtectionTCCPanel(QGroupBox):
         if project_scope is None:
             self._summary.setText("No active project; Protection TCC results are unavailable.")
             return
-        selected = self._selection_manager.selected_ids
+        selected = tuple(self._selection_manager.selected_ids)
         if not selected:
             if _active_project_scope(self._application) == project_scope:
-                self._summary.setText("Select a relay to inspect its configured inverse-time function TCCs.")
+                self._summary.setText("Select one or more relays to compare their configured inverse-time function TCCs.")
             return
-        relay_id = str(selected[0]).split(":", 1)[0]
+        selected_relay_ids = tuple(dict.fromkeys(
+            str(item).split(":", 1)[0].strip()
+            for item in selected
+            if str(item).split(":", 1)[0].strip()
+        ))
         try:
             protection = self._application.read_protection()
-            curve_read_models = self._application.read_protection_tcc_curves(
-                relay_id=relay_id
+            relay_by_id = {
+                str(item.object_id): item for item in protection.relays
+            }
+            selected_relays = tuple(
+                relay_by_id[relay_id]
+                for relay_id in selected_relay_ids
+                if relay_id in relay_by_id
+            )
+            curve_read_models = tuple(
+                (relay_id, curve_model)
+                for relay_id in selected_relay_ids
+                if relay_id in relay_by_id
+                for curve_model in self._application.read_protection_tcc_curves(
+                    relay_id=relay_id
+                )
             )
         except RuntimeError:
             if _active_project_scope(self._application) == project_scope:
@@ -215,16 +232,12 @@ class ProtectionTCCPanel(QGroupBox):
             return
         if _active_project_scope(self._application) != project_scope:
             return
-        relay = next(
-            (item for item in protection.relays if str(item.object_id) == relay_id),
-            None,
-        )
-        if relay is None:
-            self._summary.setText("The selected presentation object is not a relay.")
+        if not selected_relays:
+            self._summary.setText("The selected presentation objects do not resolve to Protection relays.")
             return
         if not curve_read_models:
             self._summary.setText(
-                f"Relay {relay_id} has no configured protection-function elements."
+                "Selected relays have no configured protection-function elements."
             )
             return
 
@@ -232,7 +245,7 @@ class ProtectionTCCPanel(QGroupBox):
         chart_points: dict[str, list[tuple[float, float]]] = {}
         curve_labels: dict[str, str] = {}
         notices: list[str] = []
-        for curve_read_model in curve_read_models:
+        for relay_id, curve_read_model in curve_read_models:
             code = curve_read_model.function_code
             if curve_read_model.curve is None:
                 if curve_read_model.diagnostic:
@@ -242,10 +255,10 @@ class ProtectionTCCPanel(QGroupBox):
                 continue
             model = curve_read_model.curve
             curve_label = f"{model.curve_standard} {model.curve}"
-            element_id = curve_read_model.element_id
+            element_id = f"{relay_id}/{curve_read_model.element_id}"
             chart_points[element_id] = []
             curve_labels[element_id] = (
-                f"{code} · {model.curve_standard} {model.curve}"
+                f"{relay_id} · {code} · {model.curve_standard} {model.curve}"
             )
             for point in model.points:
                 rows.append((
@@ -296,12 +309,13 @@ class ProtectionTCCPanel(QGroupBox):
         self._table.resizeColumnsToContents()
         if rows:
             summary = (
-                f"Relay {relay_id}: generated {len(rows)} immutable TCC samples "
-                "for configured ANSI 51/51N elements. Current values use each "
-                "element's configured pickup basis; CT scaling is not inferred."
+                f"{len(selected_relays)} selected relay(s): generated {len(rows)} "
+                "immutable TCC samples for configured ANSI 51/51N elements. "
+                "Current values use each element's configured pickup basis; "
+                "CT scaling is not inferred."
             )
         else:
-            summary = f"Relay {relay_id}: no eligible ANSI 51/51N TCC was generated."
+            summary = "No eligible ANSI 51/51N TCC was generated for the selected relays."
         if notices:
             summary += "\n\n" + "\n".join(notices)
         if _active_project_scope(self._application) != project_scope:
