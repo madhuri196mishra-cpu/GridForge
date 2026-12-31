@@ -408,6 +408,7 @@ class SLDEditor(QWidget):
         self._workspace_splitter_disposal_complete = False
         self._zoom_listener_disposed = False
         self._canvas_disposed = False
+        self._region_disposal_steps: list[tuple[str, object, object]] | None = None
         for splitter_id, splitter in self._region_splitters.items():
             splitter.installEventFilter(self)
         self._bind_workspace_splitter_move_slots()
@@ -499,6 +500,7 @@ class SLDEditor(QWidget):
         # widget. Release the retained manager and command callbacks before
         # disposing the canvas presentation.
         self._document_tabs.dispose()
+        self._dispose_owned_region_widgets()
 
         if not self._canvas_disposed:
             canvas_region = self._region_widgets.get("canvas")
@@ -509,6 +511,53 @@ class SLDEditor(QWidget):
             self._canvas_disposed = True
 
         self._workspace_splitter_disposal_complete = True
+
+    def _dispose_owned_region_widgets(self) -> None:
+        """Release exact lifecycle hooks of widgets adopted by SLD Regions."""
+        if self._region_disposal_steps is None:
+            steps: list[tuple[str, object, object]] = []
+            seen: set[int] = set()
+            for region_id in ("explorer", "sidebar", "elements", "diagnostics", "overlay"):
+                region = self._region_widgets.get(region_id)
+                widget = getattr(region, "contained_widget", None) if region is not None else None
+                candidates = [widget] if isinstance(widget, QWidget) else []
+                # The Explorer is a tab host; its page widgets are also adopted
+                # by this editor and may expose their own exact release contract.
+                if widget is not None:
+                    count = getattr(widget, "count", None)
+                    page_at = getattr(widget, "widget", None)
+                    if callable(count) and callable(page_at):
+                        candidates.extend(
+                            page_at(index) for index in range(count())
+                            if isinstance(page_at(index), QWidget)
+                        )
+                for candidate in candidates:
+                    if id(candidate) in seen:
+                        continue
+                    seen.add(id(candidate))
+                    cleanup = next((
+                        getattr(candidate, name, None)
+                        for name in ("dispose_editor", "dispose", "unbind_configuration_runtime")
+                        if callable(getattr(candidate, name, None))
+                    ), None)
+                    if callable(cleanup):
+                        steps.append((region_id, candidate, cleanup))
+            self._region_disposal_steps = steps
+
+        remaining: list[tuple[str, object, object]] = []
+        failures: list[BaseException] = []
+        for region_id, _widget, cleanup in self._region_disposal_steps:
+            try:
+                cleanup()
+            except BaseException as exc:
+                failures.append(exc)
+                remaining.append((region_id, _widget, cleanup))
+        self._region_disposal_steps = remaining
+        if failures:
+            raise BaseExceptionGroup(
+                "SLD Region widget disposal incomplete; failed owners remain retryable.",
+                failures,
+            )
 
     def _on_canvas_zoom_changed(self, _zoom_level: float) -> None:
         """Refresh the existing SLD status strip from authoritative zoom state."""
