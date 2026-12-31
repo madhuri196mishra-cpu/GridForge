@@ -637,6 +637,13 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                 TCCDeviceFamily,
             )
             read_models = tuple(curve_reader())
+            configuration_reader = getattr(
+                self._application, "read_protection_function_configurations", None
+            )
+            configurations = tuple(configuration_reader()) if callable(configuration_reader) else ()
+            configuration_by_id = {
+                str(item.element_id): item for item in configurations
+            }
             curves = []
             refused = []
             for item in read_models:
@@ -660,11 +667,23 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                     characteristic_id=str(model.curve),
                     points=points,
                 )
+                configuration = configuration_by_id.get(str(item.element_id))
+                target_type = str(
+                    getattr(configuration, "action_target_type", "") or ""
+                ).strip().lower()
+                target_id = getattr(configuration, "action_target_id", None)
+                breaker_id = (
+                    str(target_id).strip()
+                    if target_type in {"breaker", "circuit_breaker", "circuit-breaker"}
+                    and isinstance(target_id, str) and target_id.strip()
+                    else None
+                )
                 curves.append(TCCDeviceCurve(
                     device_id=f"{item.relay_id}:{item.element_id}",
                     device_family=TCCDeviceFamily.OVERCURRENT_RELAY,
                     characteristic=characteristic,
                     function_id=str(item.element_id),
+                    breaker_id=breaker_id,
                 ))
         except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
             if _active_project_scope(self._application) == project_scope:
