@@ -21,6 +21,7 @@ class StudyEditor(QWidget):
         super().__init__(parent)
         self._surface = surface
         self._disposed = False
+        self._dispose_pending_region_widgets: tuple[QWidget, ...] | None = None
         header = EditorRegionFrame("Study Header", parent=self); header.set_widget(QLabel("Study Editor", header))
         canvas = EditorRegionFrame("Study Canvas", parent=self); canvas.set_widget(surface or QLabel("Study / Simulation results", self))
         shelf = EditorRegionFrame("Tool Shelf", parent=self)
@@ -128,10 +129,40 @@ class StudyEditor(QWidget):
             )
 
     def dispose_editor(self) -> None:
-        """Release exact editor callbacks before disposing the owned Study surface."""
+        """Release region-owned widgets and the Study surface with retryable teardown."""
         if self._disposed:
             return
         self._disconnect_workspace_preference_callbacks()
+        if self._dispose_pending_region_widgets is None:
+            seen: set[int] = set()
+            owned: list[QWidget] = []
+            for region in self._region_widgets.values():
+                widget = getattr(region, "contained_widget", None) if region is not None else None
+                if not isinstance(widget, QWidget) or widget is self._surface or id(widget) in seen:
+                    continue
+                seen.add(id(widget))
+                if callable(getattr(widget, "dispose", None)):
+                    owned.append(widget)
+            self._dispose_pending_region_widgets = tuple(owned)
+
+        remaining: list[QWidget] = []
+        failures: list[BaseException] = []
+        for widget in self._dispose_pending_region_widgets:
+            dispose_widget = getattr(widget, "dispose", None)
+            if not callable(dispose_widget):
+                continue
+            try:
+                dispose_widget()
+            except BaseException as exc:
+                failures.append(exc)
+                remaining.append(widget)
+        self._dispose_pending_region_widgets = tuple(remaining)
+        if failures:
+            raise BaseExceptionGroup(
+                "Study editor region widget disposal incomplete; failed owners remain retryable.",
+                failures,
+            )
+
         dispose = getattr(self._surface, "dispose", None)
         if callable(dispose):
             dispose()
