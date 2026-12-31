@@ -196,6 +196,10 @@ class SLDCanvasRenderSystem:
         self._annotation_min_zoom = annotation_min_zoom
         self._annotation_density = "standard"
         self._annotation_density_max_priority = 30
+        self._annotation_profile = "engineering"
+        self._annotation_category_visibility = {"authored": True, "study": True, "live_measurement": True, "nameplate": True, "terminal": True}
+        self._annotation_legend_visible = True
+        self._annotation_legend_item: QGraphicsTextItem | None = None
         self._zoom_level = 1.0
         self._annotations_zoom_visible = self._zoom_level >= self._annotation_min_zoom
         self._navigation_controller: Any = None
@@ -313,6 +317,78 @@ class SLDCanvasRenderSystem:
         """Current transient label-density preset."""
         return self._annotation_density
 
+    @property
+    def annotation_profile(self) -> str:
+        return self._annotation_profile
+
+    @property
+    def annotation_category_visibility(self) -> dict[str, bool]:
+        return dict(self._annotation_category_visibility)
+
+    @staticmethod
+    def _annotation_category(render_id: str) -> str:
+        identity = render_id.removeprefix("annotation:")
+        if identity.startswith("__study_result__:"): return "study"
+        if identity.startswith("__live_measurement__:"): return "live_measurement"
+        if identity.startswith("__nameplate__:"): return "nameplate"
+        if identity.startswith(("__gf_terminal_point__:", "__gf_terminal_block__:")): return "terminal"
+        return "authored"
+
+    def set_annotation_category_visibility(self, category: str, visible: bool) -> None:
+        if category not in self._annotation_category_visibility: raise ValueError("Unknown SLD annotation category.")
+        if not isinstance(visible, bool): raise TypeError("annotation category visibility must be boolean.")
+        self._annotation_category_visibility[category] = visible
+        self._reflow_annotation_layout()
+
+    def set_annotation_profile(self, profile: str) -> None:
+        profiles = {
+            "engineering": {"authored": True, "study": True, "live_measurement": True, "nameplate": True, "terminal": True},
+            "operational": {"authored": True, "study": False, "live_measurement": True, "nameplate": False, "terminal": True},
+            "study": {"authored": True, "study": True, "live_measurement": False, "nameplate": True, "terminal": True},
+            "nameplate": {"authored": True, "study": False, "live_measurement": False, "nameplate": True, "terminal": True},
+        }
+        if not isinstance(profile, str) or profile not in profiles: raise ValueError("Unknown SLD annotation profile.")
+        self._annotation_profile = profile
+        self._annotation_category_visibility = dict(profiles[profile])
+        self._reflow_annotation_layout()
+    @property
+    def annotation_legend_visible(self) -> bool:
+        return self._annotation_legend_visible
+
+    def set_annotation_legend_visible(self, visible: bool) -> None:
+        if not isinstance(visible, bool):
+            raise TypeError("annotation legend visibility must be boolean.")
+        self._annotation_legend_visible = visible
+        self._sync_annotation_legend()
+
+    def _sync_annotation_legend(self) -> None:
+        """Keep a compact, non-interactive annotation key anchored to the viewport."""
+        if self._annotation_legend_item is None:
+            item = QGraphicsTextItem()
+            item.setAcceptedMouseButtons(Qt.NoButton)
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            item.setZValue(1000000.0)
+            self._scene.addItem(item)
+            self._annotation_legend_item = item
+        item = self._annotation_legend_item
+        item.setHtml(
+            '<div style="background-color:#F7F8FA;border:1px solid #AAB2BD;'
+            'padding:4px 7px;font-size:9pt;color:#26313B;">'
+            '<b>ANNOTATION KEY</b><br>'
+            '<span style="color:#21845B">● Live</span> &nbsp;'
+            '<span style="color:#3977B8">● Study</span> &nbsp;'
+            '<span style="color:#A66A16">● Nameplate</span> &nbsp;'
+            '<span style="color:#26313B">● Authored</span> &nbsp;'
+            '<span style="color:#65717E">● Terminal</span></div>'
+        )
+        bounds = self._viewport_scene_bounds()
+        if bounds is not None:
+            item.setPos(bounds.left() + 12.0, bounds.top() + 12.0)
+        else:
+            item.setPos(12.0, 12.0)
+        item.setVisible(self._annotation_legend_visible)
     def set_annotation_density(self, density: str) -> None:
         """Apply a presentation-only annotation density without changing document data."""
         limits = {"minimal": 25, "standard": 30, "all": 100}
@@ -1759,6 +1835,10 @@ class SLDCanvasRenderSystem:
                 )
             else:
                 item = QGraphicsTextItem(annotation.text)
+                category = self._annotation_category(render_id)
+                category_colors = {"study": "#3977B8", "live_measurement": "#21845B", "nameplate": "#A66A16", "terminal": "#65717E"}
+                if category in category_colors:
+                    item.setDefaultTextColor(QColor(category_colors[category]))
             if annotation.selection_kind is not None:
                 # Terminal block/point labels represent stable Application
                 # identities and participate in the canonical SelectTool hit path.
@@ -1848,6 +1928,7 @@ class SLDCanvasRenderSystem:
         """
         context = self._annotation_layout_context
         if context is None:
+            self._sync_annotation_legend()
             return
         realized_nodes, node_render_ids, annotation_owners, wire_render_ids = context
         node_bounds = {}
@@ -1882,8 +1963,10 @@ class SLDCanvasRenderSystem:
             if item is None:
                 continue
             base_visible = self._annotation_base_visibility.get(render_id, False)
+            category_visible = self._annotation_category_visibility.get(self._annotation_category(render_id), True)
             if (
                 not base_visible
+                or not category_visible
                 or self._zoom_level < self._annotation_min_zoom
                 or self._annotation_priorities[render_id] > self._annotation_density_max_priority
             ):
@@ -1901,39 +1984,62 @@ class SLDCanvasRenderSystem:
                 base_position = (float(current.x()), float(current.y()))
                 self._annotation_base_positions[render_id] = base_position
             placed = False
+            # Keep authored coordinates as the first choice, then try a small,
+            # deterministic set of renderer-only positions around the label.
+            # This is especially important when several independent data
+            # channels and nameplate/study overlays belong to one SLD node.
+            can_translate = getattr(item, "terminal_selection_kind", None) is None
             for scale in (1.0, 0.9, 0.8, 0.7, 0.6):
                 item.setScale(scale)
                 item.setPos(*base_position)
-                bounds = item.sceneBoundingRect().adjusted(-4.0, -3.0, 4.0, 3.0)
-                # Selectable terminal-block labels have a drag-to-commit
-                # contract. Keep their visible position anchored to the
-                # authored layout so a click/release cannot persist a
-                # renderer-only viewport correction.
-                can_translate = getattr(item, "terminal_selection_kind", None) is None
-                if viewport_bounds is not None and can_translate:
-                    dx = 0.0
-                    dy = 0.0
-                    if bounds.left() < viewport_bounds.left():
-                        dx = viewport_bounds.left() - bounds.left()
-                    elif bounds.right() > viewport_bounds.right():
-                        dx = viewport_bounds.right() - bounds.right()
-                    if bounds.top() < viewport_bounds.top():
-                        dy = viewport_bounds.top() - bounds.top()
-                    elif bounds.bottom() > viewport_bounds.bottom():
-                        dy = viewport_bounds.bottom() - bounds.bottom()
-                    if dx or dy:
-                        item.moveBy(dx, dy)
-                        bounds = item.sceneBoundingRect().adjusted(-4.0, -3.0, 4.0, 3.0)
-                inside_viewport = (
-                    viewport_bounds is None or viewport_bounds.contains(bounds)
-                )
-                if inside_viewport and not any(bounds.intersects(other) for other in occupied):
-                    placed_annotation_bounds.append(bounds)
-                    placed = True
+                base_bounds = item.sceneBoundingRect().adjusted(-4.0, -3.0, 4.0, 3.0)
+                width = max(1.0, base_bounds.width())
+                height = max(1.0, base_bounds.height())
+                if can_translate:
+                    offsets = (
+                        (0.0, 0.0),
+                        (0.0, height + 8.0),
+                        (0.0, -(height + 8.0)),
+                        (width + 10.0, 0.0),
+                        (-(width + 10.0), 0.0),
+                        (width + 10.0, height + 8.0),
+                        (-(width + 10.0), height + 8.0),
+                        (width + 10.0, -(height + 8.0)),
+                        (-(width + 10.0), -(height + 8.0)),
+                    )
+                else:
+                    # Selectable terminal-block labels have a drag-to-commit
+                    # contract. They must remain at the authored position.
+                    offsets = ((0.0, 0.0),)
+                for offset_x, offset_y in offsets:
+                    item.setPos(base_position[0] + offset_x, base_position[1] + offset_y)
+                    bounds = item.sceneBoundingRect().adjusted(-4.0, -3.0, 4.0, 3.0)
+                    if viewport_bounds is not None and can_translate:
+                        dx = 0.0
+                        dy = 0.0
+                        if bounds.left() < viewport_bounds.left():
+                            dx = viewport_bounds.left() - bounds.left()
+                        elif bounds.right() > viewport_bounds.right():
+                            dx = viewport_bounds.right() - bounds.right()
+                        if bounds.top() < viewport_bounds.top():
+                            dy = viewport_bounds.top() - bounds.top()
+                        elif bounds.bottom() > viewport_bounds.bottom():
+                            dy = viewport_bounds.bottom() - bounds.bottom()
+                        if dx or dy:
+                            item.moveBy(dx, dy)
+                            bounds = item.sceneBoundingRect().adjusted(-4.0, -3.0, 4.0, 3.0)
+                    inside_viewport = viewport_bounds is None or viewport_bounds.contains(bounds)
+                    if inside_viewport and not any(bounds.intersects(other) for other in occupied):
+                        placed_annotation_bounds.append(bounds)
+                        placed = True
+                        break
+                if placed:
                     break
             if not placed:
                 item.setScale(1.0)
+                item.setPos(*base_position)
                 item.setVisible(False)
+        self._sync_annotation_legend()
 
     @staticmethod
     def _annotation_render_id(block_id: str) -> str:
@@ -2458,6 +2564,10 @@ class SLDCanvasRenderSystem:
         self._refresh_transient_playback_items()
         self._instrumentation_connection_metadata.clear()
         self._connection_label_signal_ids.clear()
+        if self._annotation_legend_item is not None:
+            if self._annotation_legend_item.scene() is self._scene:
+                self._scene.removeItem(self._annotation_legend_item)
+            self._annotation_legend_item = None
         for item_id in tuple(self._items):
             self._remove_realized(item_id)
         if self._snap_system is not None and callable(getattr(self._snap_system, "clear_candidates", None)):
