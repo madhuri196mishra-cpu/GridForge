@@ -198,6 +198,8 @@ class SLDCanvasRenderSystem:
         self._annotation_density_max_priority = 30
         self._annotation_profile = "engineering"
         self._annotation_category_visibility = {"authored": True, "study": True, "live_measurement": True, "nameplate": True, "terminal": True}
+        self._annotation_legend_visible = True
+        self._annotation_legend_item: QGraphicsTextItem | None = None
         self._zoom_level = 1.0
         self._annotations_zoom_visible = self._zoom_level >= self._annotation_min_zoom
         self._navigation_controller: Any = None
@@ -349,6 +351,44 @@ class SLDCanvasRenderSystem:
         self._annotation_profile = profile
         self._annotation_category_visibility = dict(profiles[profile])
         self._reflow_annotation_layout()
+    @property
+    def annotation_legend_visible(self) -> bool:
+        return self._annotation_legend_visible
+
+    def set_annotation_legend_visible(self, visible: bool) -> None:
+        if not isinstance(visible, bool):
+            raise TypeError("annotation legend visibility must be boolean.")
+        self._annotation_legend_visible = visible
+        self._sync_annotation_legend()
+
+    def _sync_annotation_legend(self) -> None:
+        """Keep a compact, non-interactive annotation key anchored to the viewport."""
+        if self._annotation_legend_item is None:
+            item = QGraphicsTextItem()
+            item.setAcceptedMouseButtons(Qt.NoButton)
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, False)
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, False)
+            item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            item.setZValue(1000000.0)
+            self._scene.addItem(item)
+            self._annotation_legend_item = item
+        item = self._annotation_legend_item
+        item.setHtml(
+            '<div style="background-color:#F7F8FA;border:1px solid #AAB2BD;'
+            'padding:4px 7px;font-size:9pt;color:#26313B;">'
+            '<b>ANNOTATION KEY</b><br>'
+            '<span style="color:#21845B">● Live</span> &nbsp;'
+            '<span style="color:#3977B8">● Study</span> &nbsp;'
+            '<span style="color:#A66A16">● Nameplate</span> &nbsp;'
+            '<span style="color:#26313B">● Authored</span> &nbsp;'
+            '<span style="color:#65717E">● Terminal</span></div>'
+        )
+        bounds = self._viewport_scene_bounds()
+        if bounds is not None:
+            item.setPos(bounds.left() + 12.0, bounds.top() + 12.0)
+        else:
+            item.setPos(12.0, 12.0)
+        item.setVisible(self._annotation_legend_visible)
     def set_annotation_density(self, density: str) -> None:
         """Apply a presentation-only annotation density without changing document data."""
         limits = {"minimal": 25, "standard": 30, "all": 100}
@@ -1888,6 +1928,7 @@ class SLDCanvasRenderSystem:
         """
         context = self._annotation_layout_context
         if context is None:
+            self._sync_annotation_legend()
             return
         realized_nodes, node_render_ids, annotation_owners, wire_render_ids = context
         node_bounds = {}
@@ -1998,6 +2039,7 @@ class SLDCanvasRenderSystem:
                 item.setScale(1.0)
                 item.setPos(*base_position)
                 item.setVisible(False)
+        self._sync_annotation_legend()
 
     @staticmethod
     def _annotation_render_id(block_id: str) -> str:
@@ -2522,6 +2564,10 @@ class SLDCanvasRenderSystem:
         self._refresh_transient_playback_items()
         self._instrumentation_connection_metadata.clear()
         self._connection_label_signal_ids.clear()
+        if self._annotation_legend_item is not None:
+            if self._annotation_legend_item.scene() is self._scene:
+                self._scene.removeItem(self._annotation_legend_item)
+            self._annotation_legend_item = None
         for item_id in tuple(self._items):
             self._remove_realized(item_id)
         if self._snap_system is not None and callable(getattr(self._snap_system, "clear_candidates", None)):
