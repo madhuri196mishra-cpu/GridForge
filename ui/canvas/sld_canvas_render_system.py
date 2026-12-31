@@ -1920,7 +1920,7 @@ class SLDCanvasRenderSystem:
                     (-step_x, step_y), (-step_x, -step_y),
                     (0.0, -2.0 * step_y), (step_x, -2.0 * step_y),
                     (2.0 * step_x, 0.0), (0.0, 2.0 * step_y),
-                    (-2.0 * step_x, 0.0), (0.0, 2.0 * step_y),
+                    (-2.0 * step_x, 0.0), (-2.0 * step_x, 2.0 * step_y),
                 )
             placed = False
             for scale in (1.0, 0.9, 0.8, 0.7, 0.6):
