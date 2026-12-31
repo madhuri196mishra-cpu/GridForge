@@ -129,6 +129,7 @@ class PanelsPlugin(QObject):
                 if dock is not None:
                     try:
                         self._remove_dock(dock)
+                        self._dock_widgets.pop(panel_id, None)
                     except BaseException as cleanup_exc:
                         failures.append(cleanup_exc)
             if failures:
@@ -179,6 +180,7 @@ class PanelsPlugin(QObject):
                 continue
             try:
                 self._remove_dock(dock)
+                self._dock_widgets.pop(panel_id, None)
             except BaseException as exc:
                 failures.append(exc)
         if failures:
