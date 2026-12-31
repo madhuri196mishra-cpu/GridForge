@@ -1836,7 +1836,7 @@ class SLDCanvasRenderSystem:
             else:
                 item = QGraphicsTextItem(annotation.text)
                 category = self._annotation_category(render_id)
-                category_colors = {"study": "#3977B8", "live_measurement": "#21845B", "nameplate": "#A66A16"}
+                category_colors = {"study": "#3977B8", "live_measurement": "#21845B", "nameplate": "#A66A16", "terminal": "#65717E"}
                 if category in category_colors:
                     item.setDefaultTextColor(QColor(category_colors[category]))
             if annotation.selection_kind is not None:
