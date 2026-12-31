@@ -52,6 +52,7 @@ class MessagesPanelWidget(QWidget):
         self._diagnostic_router: Any | None = None
         self._routed_diagnostic_handlers: dict[str, Callable[[dict[str, Any]], Any]] = {}
         self._routed_diagnostics: dict[str, tuple[dict[str, Any], ...]] = {}
+        self._disposed = False
 
         self._search = QLineEdit(self)
         self._search.setObjectName("MessagesSearch")
@@ -238,6 +239,14 @@ class MessagesPanelWidget(QWidget):
         self._events = tuple(str(message) for message in messages)[-self._MAX_EVENT_ROWS:]
         self._render()
 
+    @property
+    def is_disposed(self) -> bool:
+        return self._disposed
+
+    def _require_active(self) -> None:
+        if self._disposed:
+            raise RuntimeError("MessagesPanelWidget has been disposed.")
+
     def bind_diagnostic_navigation(
         self,
         selection_manager: Any,
@@ -245,6 +254,7 @@ class MessagesPanelWidget(QWidget):
         *,
         document_activator: Callable[[str, str, int], bool] | None = None,
     ) -> None:
+        self._require_active()
         if selection_manager is None or not callable(getattr(selection_manager, "select_single", None)):
             raise TypeError("selection_manager must provide select_single().")
         if not callable(locator):
@@ -257,18 +267,87 @@ class MessagesPanelWidget(QWidget):
         self._update_navigation_action_state()
 
     def bind_diagnostic_navigation_router(self, router: Any) -> None:
+        self._require_active()
         if router is None or not callable(getattr(router, "navigate", None)):
             raise TypeError("diagnostic router must provide navigate().")
         self._diagnostic_router = router
         self._update_navigation_action_state()
 
     def bind_routed_diagnostic_handler(self, workspace_id: str, handler: Callable[[dict[str, Any]], Any]) -> None:
+        self._require_active()
         if workspace_id not in {"control", "protection"} or not callable(handler):
             raise ValueError("routed diagnostic handler must target Control or Protection.")
         self._routed_diagnostic_handlers[workspace_id] = handler
         self._update_navigation_action_state()
 
+    def unbind_diagnostic_navigation(
+        self,
+        *,
+        selection_manager: Any | None = None,
+        locator: Callable[[Any, str], bool] | None = None,
+        document_activator: Callable[[str, str, int], bool] | None = None,
+    ) -> bool:
+        """Release navigation callbacks only while all supplied owner identities match."""
+        if self._disposed:
+            return False
+        expected = (selection_manager, locator, document_activator)
+        current = (
+            self._selection_manager,
+            self._diagnostic_locator,
+            self._diagnostic_document_activator,
+        )
+        if any(value is not None and value is not actual for value, actual in zip(expected, current)):
+            return False
+        self._selection_manager = None
+        self._diagnostic_locator = None
+        self._diagnostic_document_activator = None
+        self._update_navigation_action_state()
+        return True
+
+    def unbind_diagnostic_navigation_router(self, router: Any | None = None) -> bool:
+        if self._disposed or self._diagnostic_router is None:
+            return False
+        if router is not None and self._diagnostic_router is not router:
+            return False
+        self._diagnostic_router = None
+        self._update_navigation_action_state()
+        return True
+
+    def unbind_routed_diagnostic_handler(
+        self,
+        workspace_id: str,
+        handler: Callable[[dict[str, Any]], Any] | None = None,
+    ) -> bool:
+        if self._disposed:
+            return False
+        current = self._routed_diagnostic_handlers.get(workspace_id)
+        if current is None or (handler is not None and current is not handler):
+            return False
+        del self._routed_diagnostic_handlers[workspace_id]
+        self._update_navigation_action_state()
+        return True
+
+    def dispose(self) -> None:
+        """Idempotently release external navigation bindings; never mutate engineering state."""
+        if self._disposed:
+            return
+        self._disposed = True
+        self._selection_manager = None
+        self._diagnostic_locator = None
+        self._diagnostic_document_activator = None
+        self._diagnostic_router = None
+        self._routed_diagnostic_handlers.clear()
+        self._routed_diagnostics.clear()
+        self._validation_targets.clear()
+        self._targeted_diagnostics = ()
+        self._navigate_button.setEnabled(False)
+        self._navigate_button.setToolTip("This Messages panel has been disposed.")
+        self._navigation_feedback.setText(
+            "Messages panel disposed; diagnostic navigation is unavailable."
+        )
+
     def set_routed_diagnostics(self, source: str, entries: Iterable[dict[str, Any]]) -> None:
+        self._require_active()
         if not isinstance(source, str) or not source.strip():
             raise ValueError("diagnostic source must be non-empty.")
         normalized = []
@@ -311,7 +390,7 @@ class MessagesPanelWidget(QWidget):
         self._render()
 
     def _has_actionable_navigation_target(self, item: QListWidgetItem | None) -> bool:
-        if item is None:
+        if self._disposed or item is None:
             return False
         target = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(target, dict):
@@ -380,6 +459,8 @@ class MessagesPanelWidget(QWidget):
         self._navigate_diagnostic(item)
 
     def _navigate_diagnostic(self, item: QListWidgetItem) -> None:
+        if self._disposed:
+            return
         target = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(target, dict):
             workspace_id = target.get("workspace_id")
