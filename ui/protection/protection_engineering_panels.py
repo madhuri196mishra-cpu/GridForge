@@ -36,6 +36,7 @@ from ui.core.qt import (
     QChart,
     QChartView,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -80,6 +81,7 @@ class ProtectionFunctionCatalogPanel(QGroupBox):
         )
         self._table.setWordWrap(True)
         self._table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._table.cellClicked.connect(self._on_curve_table_cell_clicked)
         _accessible(self._table, "ANSI protection function catalogue", "Read-only catalogue of ANSI function codes, implementation status, input contracts and creation policy.")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(
@@ -186,9 +188,16 @@ class ProtectionTCCPanel(QGroupBox):
         self._grid_checkbox.setChecked(True)
         self._grid_checkbox.setAccessibleName("Show TCC logarithmic grid")
         self._grid_checkbox.setAccessibleDescription("Show or hide major and minor logarithmic grid lines on both TCC axes.")
+        self._scenario_combo = QComboBox(self)
+        self._scenario_combo.setAccessibleName("Protection fault scenario")
+        self._scenario_combo.setAccessibleDescription("Choose an explicitly calculated Protection Study fault scenario to overlay its recorded relay operating points; no fault current is inferred.")
+        self._scenario_combo.addItem("No Protection fault scenario selected", None)
         layout.addWidget(self._phase_checkbox)
         layout.addWidget(self._ground_checkbox)
         layout.addWidget(self._grid_checkbox)
+        layout.addWidget(self._scenario_combo)
+        self._scenario_combo.currentIndexChanged.connect(self._scenario_changed)
+        self._scenario_items: dict[str, Any] = {}
         self._phase_checkbox.toggled.connect(self.refresh)
         self._ground_checkbox.toggled.connect(self.refresh)
         self._grid_checkbox.toggled.connect(self._set_grid_visible)
@@ -258,6 +267,77 @@ class ProtectionTCCPanel(QGroupBox):
         self._chart_y_axis.setGridLineVisible(bool(visible))
         self._chart_x_axis.setMinorGridLineVisible(bool(visible))
         self._chart_y_axis.setMinorGridLineVisible(bool(visible))
+
+    def _scenario_changed(self, _index: int) -> None:
+        if self._disposed:
+            return
+        self.refresh()
+
+    def _refresh_scenario_choices(self, project_scope: tuple[str, int]) -> None:
+        reader = getattr(self._application, "read_study_results", None)
+        candidates: list[tuple[str, Any]] = []
+        if callable(reader):
+            try:
+                results = tuple(reader())
+            except Exception:
+                results = ()
+            for result in results:
+                value = getattr(result, "value", None)
+                if (
+                    getattr(result, "project_id", None) != project_scope[0]
+                    or getattr(result, "activation_generation", None) != project_scope[1]
+                    or getattr(value, "project_id", None) != project_scope[0]
+                    or getattr(value, "activation_generation", None) != project_scope[1]
+                ):
+                    continue
+                for scenario in tuple(getattr(value, "fault_scenarios", ()) or ()):
+                    scenario_id = str(getattr(scenario, "scenario_id", "")).strip()
+                    if scenario_id:
+                        candidates.append((scenario_id, scenario))
+        previous = self._scenario_combo.currentData()
+        self._scenario_combo.blockSignals(True)
+        self._scenario_combo.clear()
+        self._scenario_combo.addItem("No Protection fault scenario selected", None)
+        self._scenario_items = {}
+        for scenario_id, scenario in candidates:
+            if scenario_id in self._scenario_items:
+                continue
+            self._scenario_items[scenario_id] = scenario
+            self._scenario_combo.addItem(scenario_id, scenario_id)
+        if isinstance(previous, str):
+            index = self._scenario_combo.findData(previous)
+            if index >= 0:
+                self._scenario_combo.setCurrentIndex(index)
+        self._scenario_combo.blockSignals(False)
+
+    def _selected_scenario(self) -> Any | None:
+        scenario_id = self._scenario_combo.currentData()
+        return self._scenario_items.get(scenario_id) if isinstance(scenario_id, str) else None
+
+    def _scenario_operating_points(self) -> list[tuple[str, float, float]]:
+        scenario = self._selected_scenario()
+        if scenario is None:
+            return []
+        report = getattr(scenario, "coordination_report", None)
+        grades = tuple(getattr(report, "grades", ()) or ())
+        points: list[tuple[str, float, float]] = []
+        for grade in grades:
+            for role, current, operating_time in (
+                ("downstream", getattr(grade, "downstream_current_a", None), getattr(grade, "downstream_operating_time_s", None)),
+                ("upstream", getattr(grade, "upstream_current_a", None), getattr(grade, "upstream_operating_time_s", None)),
+            ):
+                if current is None or operating_time is None:
+                    continue
+                try:
+                    current_value = float(current)
+                    time_value = float(operating_time)
+                except (TypeError, ValueError):
+                    continue
+                if not isfinite(current_value) or not isfinite(time_value) or current_value <= 0.0 or time_value <= 0.0:
+                    continue
+                identity = str(getattr(grade, f"{role}_function_id", role))
+                points.append((f"{identity} · {role}", current_value, time_value))
+        return points
 
     def _zoom_axes(self, factor: float) -> None:
         if self._disposed or not isfinite(float(factor)) or factor <= 0.0:
@@ -343,6 +423,7 @@ class ProtectionTCCPanel(QGroupBox):
         if project_scope is None:
             self._summary.setText("No active project; Protection TCC results are unavailable.")
             return
+        self._refresh_scenario_choices(project_scope)
         selected = tuple(self._selection_manager.get_selected_ids(domain=self._selection_manager.PROTECTION))
         if not selected:
             if _active_project_scope(self._application) == project_scope:
@@ -470,6 +551,10 @@ class ProtectionTCCPanel(QGroupBox):
                 series.append(current_a, operating_time_s)
                 chart_x.append(current_a)
                 chart_y.append(operating_time_s)
+        scenario_points = self._scenario_operating_points()
+        for _label, current_a, operating_time_s in scenario_points:
+            chart_x.append(current_a)
+            chart_y.append(operating_time_s)
         if chart_x and chart_y:
             x_min, x_max = min(chart_x), max(chart_x)
             y_min, y_max = min(chart_y), max(chart_y)
@@ -489,6 +574,17 @@ class ProtectionTCCPanel(QGroupBox):
                 self._chart.addSeries(annotation)
                 annotation.attachAxis(self._chart_x_axis)
                 annotation.attachAxis(self._chart_y_axis)
+            for label, current_a, operating_time_s in scenario_points:
+                marker = QLineSeries()
+                marker.setName(f"Study operating point · {label}")
+                marker.append(current_a * 0.97, operating_time_s)
+                marker.append(current_a, operating_time_s * 1.03)
+                marker.append(current_a * 1.03, operating_time_s)
+                marker.append(current_a, operating_time_s * 0.97)
+                marker.append(current_a * 0.97, operating_time_s)
+                self._chart.addSeries(marker)
+                marker.attachAxis(self._chart_x_axis)
+                marker.attachAxis(self._chart_y_axis)
         self._table.resizeColumnsToContents()
         if rows:
             summary = (
@@ -499,6 +595,16 @@ class ProtectionTCCPanel(QGroupBox):
             )
         else:
             summary = "No eligible ANSI 51/51N TCC was generated for the selected relays."
+        selected_scenario = self._selected_scenario()
+        if selected_scenario is not None:
+            scenario_id = str(getattr(selected_scenario, "scenario_id", ""))
+            scenario_report = getattr(selected_scenario, "coordination_report", None)
+            grades = tuple(getattr(scenario_report, "grades", ()) or ())
+            summary += (
+                f"\nSelected fault scenario: {scenario_id}. "
+                f"Study-provided coordination grades: {len(grades)}. "
+                "Operating-point markers are shown only where the completed study supplied finite positive current and time values."
+            )
         if notices:
             summary += "\n\n" + "\n".join(notices)
         if _active_project_scope(self._application) != project_scope:
