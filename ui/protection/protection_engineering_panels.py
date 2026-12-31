@@ -198,6 +198,12 @@ class ProtectionTCCPanel(QGroupBox):
         layout.addWidget(self._scenario_combo)
         self._scenario_combo.currentIndexChanged.connect(self._scenario_changed)
         self._scenario_items: dict[str, Any] = {}
+        self._annotations_checkbox = QCheckBox("Pickup and study annotations", self)
+        self._annotations_checkbox.setChecked(True)
+        self._annotations_checkbox.setAccessibleName("Show TCC pickup and study operating-point annotations")
+        self._annotations_checkbox.setAccessibleDescription("Show or hide pickup reference lines and finite operating points supplied by the selected Protection Study scenario.")
+        layout.addWidget(self._annotations_checkbox)
+        self._annotations_checkbox.toggled.connect(self._set_annotations_visible)
         self._phase_checkbox.toggled.connect(self.refresh)
         self._ground_checkbox.toggled.connect(self.refresh)
         self._grid_checkbox.toggled.connect(self._set_grid_visible)
@@ -290,20 +296,24 @@ class ProtectionTCCPanel(QGroupBox):
                     or getattr(value, "activation_generation", None) != project_scope[1]
                 ):
                     continue
+                study_id = str(getattr(result, "study_id", "study"))
+                revision = str(getattr(getattr(result, "source_revision", None), "value", getattr(result, "source_revision", "")))
                 for scenario in tuple(getattr(value, "fault_scenarios", ()) or ()):
                     scenario_id = str(getattr(scenario, "scenario_id", "")).strip()
                     if scenario_id:
-                        candidates.append((scenario_id, scenario))
+                        key = f"{study_id}:{revision}:{scenario_id}"
+                        label = f"{study_id[:8]} · {scenario_id}"
+                        candidates.append((key, label, scenario))
         previous = self._scenario_combo.currentData()
         self._scenario_combo.blockSignals(True)
         self._scenario_combo.clear()
         self._scenario_combo.addItem("No Protection fault scenario selected", None)
         self._scenario_items = {}
-        for scenario_id, scenario in candidates:
-            if scenario_id in self._scenario_items:
+        for key, label, scenario in candidates:
+            if key in self._scenario_items:
                 continue
-            self._scenario_items[scenario_id] = scenario
-            self._scenario_combo.addItem(scenario_id, scenario_id)
+            self._scenario_items[key] = scenario
+            self._scenario_combo.addItem(label, key)
         if isinstance(previous, str):
             index = self._scenario_combo.findData(previous)
             if index >= 0:
@@ -338,6 +348,12 @@ class ProtectionTCCPanel(QGroupBox):
                 identity = str(getattr(grade, f"{role}_function_id", role))
                 points.append((f"{identity} · {role}", current_value, time_value))
         return points
+
+    def _set_annotations_visible(self, visible: bool) -> None:
+        if self._disposed:
+            return
+        for series in tuple(getattr(self, "_annotation_series", ())):
+            series.setVisible(bool(visible))
 
     def _zoom_axes(self, factor: float) -> None:
         if self._disposed or not isfinite(float(factor)) or factor <= 0.0:
@@ -419,6 +435,7 @@ class ProtectionTCCPanel(QGroupBox):
             return
         self._table.setRowCount(0)
         self._chart.removeAllSeries()
+        self._annotation_series: list[QLineSeries] = []
         project_scope = _active_project_scope(self._application)
         if project_scope is None:
             self._summary.setText("No active project; Protection TCC results are unavailable.")
@@ -574,6 +591,7 @@ class ProtectionTCCPanel(QGroupBox):
                 self._chart.addSeries(annotation)
                 annotation.attachAxis(self._chart_x_axis)
                 annotation.attachAxis(self._chart_y_axis)
+                self._annotation_series.append(annotation)
             for label, current_a, operating_time_s in scenario_points:
                 marker = QLineSeries()
                 marker.setName(f"Study operating point · {label}")
@@ -585,6 +603,8 @@ class ProtectionTCCPanel(QGroupBox):
                 self._chart.addSeries(marker)
                 marker.attachAxis(self._chart_x_axis)
                 marker.attachAxis(self._chart_y_axis)
+                self._annotation_series.append(marker)
+            self._set_annotations_visible(self._annotations_checkbox.isChecked())
         self._table.resizeColumnsToContents()
         if rows:
             summary = (
@@ -605,6 +625,10 @@ class ProtectionTCCPanel(QGroupBox):
                 f"Study-provided coordination grades: {len(grades)}. "
                 "Operating-point markers are shown only where the completed study supplied finite positive current and time values."
             )
+        summary += (
+            "\nDevice-family provider coverage: IEC/IEEE inverse-time relay functions are sourced from the canonical Protection Application projection. "
+            "Fuse, breaker/trip-unit, recloser, motor and transformer device curves are not synthesized here; they require validated provider data and remain unavailable unless an authoritative provider supplies them."
+        )
         if notices:
             summary += "\n\n" + "\n".join(notices)
         if _active_project_scope(self._application) != project_scope:
