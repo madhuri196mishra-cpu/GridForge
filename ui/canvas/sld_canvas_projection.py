@@ -709,7 +709,7 @@ class SLDCanvasProjection:
                     continue
                 numeric = float(raw)
                 if isfinite(numeric) and numeric > 0.0:
-                    fields.append(f"{label}: {numeric:.3f} {unit}")
+                    fields.append(f"{label}: {format_engineering_display_value(raw)} {unit}")
             present_profile_fields = {key for key, _, _ in profile if key in read_model.attributes}
             for parameter in read_model.engineering_parameters:
                 parameter_id = str(parameter.parameter_id).strip()
@@ -724,7 +724,7 @@ class SLDCanvasProjection:
                 if not isfinite(numeric) or numeric <= 0.0 or parameter_id in present_profile_fields:
                     continue
                 label = parameter_id.replace("_", " ").replace("-", " ").title()
-                fields.append(f"{label}: {numeric:.3f} {parameter.unit}")
+                fields.append(f"{label}: {format_engineering_display_value(parameter.value)} {parameter.unit.strip()}")
             if not fields:
                 continue
             overlays.append(
