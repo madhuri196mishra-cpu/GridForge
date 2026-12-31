@@ -134,7 +134,8 @@ class ProtectionTCCPanel(QGroupBox):
         tokens = resolve_style_tokens()
         self._application = application
         self._selection_manager = selection_manager
-        self._summary = QLabel("Select an ANSI 51 or 51N relay with complete settings.", self)
+        self._disposed = False
+        self._summary =("Select an ANSI 51 or 51N relay with complete settings.", self)
         self._summary.setWordWrap(True)
         _accessible(self._summary, "Protection TCC status", "Explains the selected relay and the availability or limitations of its time-current characteristic data.", focusable=False)
         self._chart = QChart()
@@ -179,19 +180,31 @@ class ProtectionTCCPanel(QGroupBox):
         self._analysis_splitter.setStretchFactor(0, 2)
         self._analysis_splitter.setStretchFactor(1, 1)
         layout.addWidget(self._analysis_splitter, 1)
-        selection_manager.selection_changed.connect(self._on_selection_changed)
+        self._selection_changed_callback = self._on_selection_changed
+        selection_manager.selection_changed.connect(self._selection_changed_callback)
         self.refresh()
 
     def _on_selection_changed(self, _ids: Any) -> None:
         self.refresh()
 
     def dispose(self) -> None:
-        try:
-            self._selection_manager.selection_changed.disconnect(self._on_selection_changed)
-        except (RuntimeError, TypeError):
-            pass
+        if self._disposed:
+            return
+        self._disposed = True
+        manager = self._selection_manager
+        signal = getattr(manager, "selection_changed", None) if manager is not None else None
+        disconnect = getattr(signal, "disconnect", None)
+        if callable(disconnect):
+            try:
+                disconnect(self._selection_changed_callback)
+            except (RuntimeError, TypeError):
+                pass
+        self._selection_manager = None
+        self._application = None
 
     def refresh(self) -> None:
+        if self._disposed:
+            return
         self._table.setRowCount(0)
         self._chart.removeAllSeries()
         project_scope = _active_project_scope(self._application)
