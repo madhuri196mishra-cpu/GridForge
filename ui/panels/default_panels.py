@@ -949,13 +949,6 @@ class PropertiesPanelWidget(QWidget):
     ) -> None:
         if self._disposed:
             raise RuntimeError("Cannot bind a disposed Properties panel.")
-        self,
-        *,
-        controller: Any,
-        selection_manager: Any,
-        tool_manager: Any | None = None,
-        render_diagnostics_provider: Callable[[], Any] | None = None,
-    ) -> None:
         """Bind annotation editing to the canonical SLD controller and selection authority."""
         if controller is None or not callable(getattr(controller, "set_annotation_blocks", None)):
             raise TypeError("controller must provide set_annotation_blocks().")
