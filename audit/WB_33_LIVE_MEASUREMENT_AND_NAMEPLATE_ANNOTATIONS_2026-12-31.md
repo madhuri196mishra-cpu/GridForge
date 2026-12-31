@@ -22,7 +22,7 @@
 
 ## Presentation and remaining integration
 - Study, live and nameplate overlays use distinct transient block ID namespaces and separate vertical offsets. Existing authored annotation blocks and document authority are unchanged.
-- Application composition still needs to wire the paired providers into the SLDCanvasProjection constructor. No host composition call site is modified in this patch because the exact lifecycle-owned provider wiring site was not established in the inspected projection boundary.
+- The Application now exposes its already-owned detached MeasurementChannelReadService, and main composition wires its configurations/channel methods into both the primary SLD projection and the read-only comparison projection. No duplicate measurement service or Core access was introduced.
 - Equipment types/ratings not represented by the current canonical attributes or explicit rated engineering parameters remain absent rather than guessed.
 - Visual collision handling and screenshot-based placement acceptance remain pending.
 
