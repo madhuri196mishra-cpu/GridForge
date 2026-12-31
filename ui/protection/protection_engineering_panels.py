@@ -6,7 +6,8 @@ or issue equipment commands.
 """
 from __future__ import annotations
 
-from math import isfinite
+import csv
+from math import isfinite, sqrt
 from typing import Any
 
 from core.protection import (
@@ -35,10 +36,13 @@ from ui.core.qt import (
     QChart,
     QChartView,
     QCheckBox,
+    QFileDialog,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QLineSeries,
     QLogValueAxis,
+    QPushButton,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -188,6 +192,37 @@ class ProtectionTCCPanel(QGroupBox):
         self._phase_checkbox.toggled.connect(self.refresh)
         self._ground_checkbox.toggled.connect(self.refresh)
         self._grid_checkbox.toggled.connect(self._set_grid_visible)
+
+        navigation = QHBoxLayout()
+        self._fit_button = QPushButton("Fit", self)
+        self._zoom_in_button = QPushButton("Zoom +", self)
+        self._zoom_out_button = QPushButton("Zoom −", self)
+        self._export_button = QPushButton("Export samples CSV…", self)
+        for button, name, description in (
+            (self._fit_button, "Fit TCC curves", "Fit both logarithmic axes to all currently visible characteristic curves."),
+            (self._zoom_in_button, "Zoom in TCC plot", "Zoom in around the geometric centre of the current logarithmic axis ranges."),
+            (self._zoom_out_button, "Zoom out TCC plot", "Zoom out around the geometric centre of the current logarithmic axis ranges."),
+            (self._export_button, "Export TCC samples", "Export the current immutable Application-projected curve samples and their relay/function identities to CSV."),
+        ):
+            button.setAccessibleName(name)
+            button.setAccessibleDescription(description)
+            navigation.addWidget(button)
+        navigation.addStretch(1)
+        layout.addLayout(navigation)
+        self._fit_button.clicked.connect(self.refresh)
+        self._zoom_in_button.clicked.connect(lambda: self._zoom_axes(0.8))
+        self._zoom_out_button.clicked.connect(lambda: self._zoom_axes(1.25))
+        self._export_button.clicked.connect(self._export_samples_csv)
+
+        self._curve_controls = QWidget(self)
+        self._curve_controls_layout = QHBoxLayout(self._curve_controls)
+        self._curve_controls_layout.setContentsMargins(0, 0, 0, 0)
+        self._curve_controls_layout.setSpacing(tokens.space_sm_px)
+        layout.addWidget(self._curve_controls)
+        self._curve_series: dict[str, QLineSeries] = {}
+        self._curve_export_rows: list[tuple[str, str, str, str, str]] = []
+        self._curve_export_scope: tuple[str, int] | None = None
+
         self._analysis_splitter = QSplitter(Qt.Orientation.Vertical, self)
         self._analysis_splitter.setObjectName("ProtectionTCCAnalysisSplitter")
         self._analysis_splitter.setChildrenCollapsible(False)
@@ -206,6 +241,16 @@ class ProtectionTCCPanel(QGroupBox):
     def _on_selection_changed(self, _ids: Any) -> None:
         self.refresh()
 
+    def _on_curve_table_cell_clicked(self, row: int, _column: int) -> None:
+        if self._disposed or row < 0 or row >= self._table.rowCount():
+            return
+        item = self._table.item(row, 0)
+        if item is None:
+            return
+        identity = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(identity, str) and identity:
+            self._select_curve_identity(identity)
+
     def _set_grid_visible(self, visible: bool) -> None:
         if self._disposed:
             return
@@ -213,6 +258,66 @@ class ProtectionTCCPanel(QGroupBox):
         self._chart_y_axis.setGridLineVisible(bool(visible))
         self._chart_x_axis.setMinorGridLineVisible(bool(visible))
         self._chart_y_axis.setMinorGridLineVisible(bool(visible))
+
+    def _zoom_axes(self, factor: float) -> None:
+        if self._disposed or not isfinite(float(factor)) or factor <= 0.0:
+            return
+        for axis in (self._chart_x_axis, self._chart_y_axis):
+            minimum = float(axis.min())
+            maximum = float(axis.max())
+            if minimum <= 0.0 or maximum <= minimum:
+                continue
+            centre = sqrt(minimum * maximum)
+            half_log_span = 0.5 * (maximum / minimum) ** 0.5
+            span = half_log_span * float(factor)
+            axis.setRange(centre / span, centre * span)
+
+    def _select_curve_identity(self, relay_id: str) -> None:
+        if self._disposed or self._selection_manager is None:
+            return
+        if not isinstance(relay_id, str) or not relay_id.strip():
+            return
+        self._selection_manager.select_single(
+            relay_id.strip(),
+            domain=self._selection_manager.PROTECTION,
+        )
+
+    def _clear_curve_controls(self) -> None:
+        while self._curve_controls_layout.count():
+            item = self._curve_controls_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._curve_series.clear()
+
+    def _export_samples_csv(self) -> None:
+        if self._disposed or not self._curve_export_rows or self._curve_export_scope is None:
+            self._summary.setText("No current TCC samples are available to export.")
+            return
+        if _active_project_scope(self._application) != self._curve_export_scope:
+            self._summary.setText("TCC export refused: the active project or activation changed.")
+            return
+        filename, _selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Export TCC sample schedule",
+            "protection_tcc_samples.csv",
+            "CSV files (*.csv)",
+        )
+        if not filename:
+            return
+        try:
+            with open(filename, "w", encoding="utf-8", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(("project_id", self._curve_export_scope[0]))
+                writer.writerow(("activation_generation", self._curve_export_scope[1]))
+                writer.writerow(("function_element", "curve", "current_multiple", "current_a", "operating_time_s"))
+                writer.writerows(self._curve_export_rows)
+        except (OSError, csv.Error) as exc:
+            self._summary.setText(f"TCC CSV export failed: {type(exc).__name__}: {exc}")
+            return
+        self._summary.setText(
+            f"Exported {len(self._curve_export_rows)} immutable TCC samples with project and activation provenance."
+        )
 
     def dispose(self) -> None:
         if self._disposed:
@@ -238,7 +343,7 @@ class ProtectionTCCPanel(QGroupBox):
         if project_scope is None:
             self._summary.setText("No active project; Protection TCC results are unavailable.")
             return
-        selected = tuple(self._selection_manager.selected_ids)
+        selected = tuple(self._selection_manager.get_selected_ids(domain=self._selection_manager.PROTECTION))
         if not selected:
             if _active_project_scope(self._application) == project_scope:
                 self._summary.setText("Select one or more relays to compare their configured inverse-time function TCCs.")
@@ -284,6 +389,7 @@ class ProtectionTCCPanel(QGroupBox):
         rows: list[tuple[str, str, str, str, str]] = []
         chart_points: dict[str, list[tuple[float, float]]] = {}
         curve_labels: dict[str, str] = {}
+        pickup_annotations: list[tuple[str, str, float]] = []
         notices: list[str] = []
         for relay_id, curve_read_model in curve_read_models:
             code = str(curve_read_model.function_code).strip().upper()
@@ -304,6 +410,8 @@ class ProtectionTCCPanel(QGroupBox):
             curve_labels[element_id] = (
                 f"{relay_id} · {code} · {model.curve_standard} {model.curve}"
             )
+            if isfinite(float(model.pickup)) and float(model.pickup) > 0.0:
+                pickup_annotations.append((element_id, code, float(model.pickup)))
             for point in model.points:
                 rows.append((
                     element_id,
@@ -320,21 +428,42 @@ class ProtectionTCCPanel(QGroupBox):
                 ):
                     chart_points[element_id].append((point.current, point.time))
         self._table.setRowCount(len(rows))
+        self._clear_curve_controls()
+        self._curve_export_rows = list(rows)
+        self._curve_export_scope = project_scope
         series_by_element: dict[str, QLineSeries] = {}
         chart_x: list[float] = []
         chart_y: list[float] = []
         for row, values in enumerate(rows):
             for column, value in enumerate(values):
-                self._table.setItem(row, column, QTableWidgetItem(value))
+                item = QTableWidgetItem(value)
+                if column == 0:
+                    relay_identity = value.split("/", 1)[0]
+                    item.setData(Qt.ItemDataRole.UserRole, relay_identity)
+                self._table.setItem(row, column, item)
+        self._table.cellClicked.connect(self._on_curve_table_cell_clicked)
         for element_id, points in chart_points.items():
             if not points:
                 continue
             series = QLineSeries()
             series.setName(f"{element_id} · {curve_labels.get(element_id, 'TCC')}")
             series_by_element[element_id] = series
+            self._curve_series[element_id] = series
             self._chart.addSeries(series)
             series.attachAxis(self._chart_x_axis)
             series.attachAxis(self._chart_y_axis)
+            relay_identity = element_id.split("/", 1)[0]
+            series.clicked.connect(
+                lambda _point, identity=relay_identity: self._select_curve_identity(identity)
+            )
+            visibility = QCheckBox(curve_labels.get(element_id, element_id), self._curve_controls)
+            visibility.setChecked(True)
+            visibility.setAccessibleName(f"Show TCC curve {element_id}")
+            visibility.setAccessibleDescription(
+                f"Show or hide the curve for Protection relay {relay_identity}, function {element_id.split('/', 1)[-1]}."
+            )
+            visibility.toggled.connect(series.setVisible)
+            self._curve_controls_layout.addWidget(visibility)
             for current_a, operating_time_s in points:
                 # Preserve physical units in the series; QLogValueAxis performs
                 # logarithmic scaling and formats ticks as amperes/seconds.
@@ -350,6 +479,16 @@ class ProtectionTCCPanel(QGroupBox):
             self._chart_y_axis.setRange(
                 y_min / 1.15, y_max * 1.15 if y_max > y_min else y_max * 1.5
             )
+            # Pickup annotations are vertical reference lines, not calculated
+            # operating points. Their source is the configured relay pickup.
+            for element_id, code, pickup_a in pickup_annotations:
+                annotation = QLineSeries()
+                annotation.setName(f"{element_id} · {code} pickup {pickup_a:.6g} A")
+                annotation.append(pickup_a, y_min / 1.15)
+                annotation.append(pickup_a, y_max * 1.15 if y_max > y_min else y_max * 1.5)
+                self._chart.addSeries(annotation)
+                annotation.attachAxis(self._chart_x_axis)
+                annotation.attachAxis(self._chart_y_axis)
         self._table.resizeColumnsToContents()
         if rows:
             summary = (
