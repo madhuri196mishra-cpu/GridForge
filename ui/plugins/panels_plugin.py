@@ -124,6 +124,8 @@ class PanelsPlugin(QObject):
                         self._dispose_panel(panel_id, widget)
                     except BaseException as cleanup_exc:
                         failures.append(cleanup_exc)
+                        # Retain the dock with its widget for an explicit retry.
+                        continue
                 if dock is not None:
                     try:
                         self._remove_dock(dock)
@@ -137,6 +139,7 @@ class PanelsPlugin(QObject):
             self._dock_widgets.clear()
             self._panels.clear()
             self._panel_specs.clear()
+            self._disposed_panel_ids.clear()
             self._context = previous_context
             self._initialized = previous_initialized
             raise
