@@ -827,3 +827,8 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - PR #2123 and PR #2124 have been integrated into the #2022 continuation branch; latest head is `dc7b3868d89c875a716dd1649ecf8c438054c5dc`.
 - Twenty overlapping or superseded contribution drafts were closed with reconciliation notes; their branches/commit histories remain preserved. #2022 is the only remaining open PR and is still Draft against `main`.
 - This is source integration, not acceptance. Runtime, persistence round-trip, undo/redo, GUI, keyboard/accessibility and engineer acceptance remain pending. No tests or runtime checks were run.
+
+### WB-37 — Dense SLD annotation layout (2026-12-31)
+- Renderer-only annotation reflow now searches a deterministic nearby placement neighbourhood before suppressing a colliding label. Candidate offsets scale with the rendered label footprint and are checked against non-owner equipment, visible wires, already placed annotations and viewport bounds.
+- Existing priority/density and zoom gates remain authoritative. Selectable terminal-block labels retain their exact drag-to-commit position and are excluded from renderer translation. Authored positions remain the reset point; transient reflow never persists geometry.
+- Source-only contribution. Dense multi-channel/long-label collision, narrow viewport, zoom, high-DPI and terminal drag GUI acceptance remain pending.
