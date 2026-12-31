@@ -827,3 +827,9 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 - PR #2123 and PR #2124 have been integrated into the #2022 continuation branch; latest head is `dc7b3868d89c875a716dd1649ecf8c438054c5dc`.
 - Twenty overlapping or superseded contribution drafts were closed with reconciliation notes; their branches/commit histories remain preserved. #2022 is the only remaining open PR and is still Draft against `main`.
 - This is source integration, not acceptance. Runtime, persistence round-trip, undo/redo, GUI, keyboard/accessibility and engineer acceptance remain pending. No tests or runtime checks were run.
+
+## 2026-12-31 — Integrated SLD annotation suite
+- Consolidated live measurement and explicit equipment nameplate overlays with deterministic collision/reflow, precision-preserving value formatting, distinct category styling, Engineering/Operational/Study/Nameplate profiles, independent category visibility, and a compact viewport-anchored annotation legend.
+- Exposed profile, density, legend and category controls in the SLD canvas header. The Application-owned measurement read service supplies primary and comparison SLD projections; UI consumes detached read models only.
+- Live values require explicit configured endpoint/channel mapping and qualified, valid, good-quality, available samples. Nameplate values are sourced only from explicit rated attributes or non-derived rating/nameplate engineering parameters; no inferred ratings or unit conversions.
+- Presentation-only visibility/reflow does not mutate Core engineering state or persist transient label positions. Source reconciliation and fetch-back only; tests, runtime, GUI, screenshot, accessibility and engineering acceptance remain pending.
