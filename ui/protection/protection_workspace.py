@@ -2422,7 +2422,12 @@ class ProtectionWorkspace(QWidget):
         self._tcc_panel = ProtectionTCCPanel(
             application=application, selection_manager=selection_manager, parent=self
         )
-        self._inspector_tabs.addTab(self._tcc_panel, "TCC")
+        self._tcc_panel.setMinimumWidth(360)
+        self._tcc_panel.setAccessibleName("Linked Protection TCC workspace")
+        self._tcc_panel.setAccessibleDescription(
+            "Time-current characteristic workspace linked to canonical Protection selection, "
+            "project activation and selected Protection Study fault scenarios."
+        )
         self._analysis_coverage = ProtectionAnalysisCoveragePanel(self)
         self._inspector_tabs.addTab(self._analysis_coverage, "Analysis Coverage")
         self._coordination_study = ProtectionCoordinationStudyPanel(
@@ -2441,7 +2446,21 @@ class ProtectionWorkspace(QWidget):
         self._toolbar.setVisible(False)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._canvas, 1)
+        self._sld_tcc_splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._sld_tcc_splitter.setObjectName("ProtectionSLDTCCSplitWorkspace")
+        self._sld_tcc_splitter.setChildrenCollapsible(False)
+        self._sld_tcc_splitter.setAccessibleName("Linked SLD and TCC workspace")
+        self._sld_tcc_splitter.setAccessibleDescription(
+            "Resizable split workspace. Selecting a Protection device or relay in the SLD "
+            "updates its TCC curves; selecting a TCC curve or sample selects its canonical "
+            "Protection identity in the shared workbench."
+        )
+        self._sld_tcc_splitter.addWidget(self._canvas)
+        self._sld_tcc_splitter.addWidget(self._tcc_panel)
+        self._sld_tcc_splitter.setStretchFactor(0, 3)
+        self._sld_tcc_splitter.setStretchFactor(1, 2)
+        self._sld_tcc_splitter.setSizes([720, 480])
+        layout.addWidget(self._sld_tcc_splitter, 1)
         self._canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._explorer.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._inspector.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -2518,7 +2537,8 @@ class ProtectionWorkspace(QWidget):
 
     @property
     def editor_canvas(self) -> QWidget:
-        return self._canvas
+        """Return the coordinated SLD/TCC split as the Protection canvas Region."""
+        return self._sld_tcc_splitter
 
     @property
     def editor_explorer(self) -> QWidget:
