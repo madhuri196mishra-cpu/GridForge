@@ -495,6 +495,11 @@ class SLDEditor(QWidget):
             self._zoom_listener_disposed = True
             self._zoom_navigation_controller = None
 
+        # The editor is the concrete composition owner of its document-tab
+        # widget. Release the retained manager and command callbacks before
+        # disposing the canvas presentation.
+        self._document_tabs.dispose()
+
         if not self._canvas_disposed:
             canvas_region = self._region_widgets.get("canvas")
             canvas_surface = canvas_region.contained_widget if canvas_region is not None else None
