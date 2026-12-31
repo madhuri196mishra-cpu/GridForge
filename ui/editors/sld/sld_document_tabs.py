@@ -52,7 +52,8 @@ class SLDDocumentTabs(QWidget):
         self._new_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._new_button.setToolTip("New SLD Document")
         self._new_button.setAutoRaise(True)
-        self._new_button.clicked.connect(self._on_new_clicked)
+        self._new_clicked_callback = self._on_new_clicked
+        self._new_button.clicked.connect(self._new_clicked_callback)
 
         tokens = resolve_style_tokens()
         layout = QHBoxLayout(self)
@@ -135,7 +136,7 @@ class SLDDocumentTabs(QWidget):
             (self._tabs.currentChanged, self._current_changed_callback),
             (self._tabs.tabCloseRequested, self._tab_close_callback),
             (self._tabs.tabMoved, self._tab_moved_callback),
-            (self._new_button.clicked, self._on_new_clicked),
+            (self._new_button.clicked, self._new_clicked_callback),
         ):
             try:
                 signal.disconnect(callback)
