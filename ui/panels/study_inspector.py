@@ -55,6 +55,9 @@ class StudyInspectorWidget(QWidget):
         self._diagnostics.setAccessibleName("Study execution and solver diagnostics")
         self._diagnostics.setWordWrap(True)
         self._dashboard = dashboard
+        self._disposed = False
+        self._owned_children = tuple(widget for widget in (dashboard, authoring_widget, command_widget) if widget is not None)
+        self._dispose_pending_children: tuple[QWidget, ...] | None = None
 
         details_page = QWidget(self)
         details_layout = QVBoxLayout(details_page)
@@ -83,7 +86,8 @@ class StudyInspectorWidget(QWidget):
             authoring_scroll.setWidget(authoring_widget)
             self._new_case_tab_index = self._tabs.addTab(authoring_scroll, "New Case")
         self._case_details_tab_index = self._tabs.addTab(details_page, "Case Details")
-        self._tabs.currentChanged.connect(self._on_tab_changed)
+        self._tab_changed_callback = self._on_tab_changed
+        self._tabs.currentChanged.connect(self._tab_changed_callback)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -92,8 +96,12 @@ class StudyInspectorWidget(QWidget):
             layout.addWidget(command_widget)
         layout.addWidget(self._tabs, 1)
 
+    @property
+    def is_disposed(self) -> bool:
+        return self._disposed
+
     def _on_tab_changed(self, _index: int) -> None:
-        if not self._programmatic_tab_change:
+        if not self._disposed and not self._programmatic_tab_change:
             self._user_changed_tab = True
 
     def _select_context_tab(self, index: int | None) -> None:
@@ -134,8 +142,38 @@ class StudyInspectorWidget(QWidget):
         remaining = tuple(line for line in lines if line not in ordered)
         return ordered + remaining
 
+    def dispose(self) -> None:
+        """Release adopted child lifecycle contracts and the exact tab callback."""
+        self._disposed = True
+        try:
+            self._tabs.currentChanged.disconnect(self._tab_changed_callback)
+        except (RuntimeError, TypeError):
+            pass
+        if self._dispose_pending_children is None:
+            self._dispose_pending_children = self._owned_children
+        remaining: list[QWidget] = []
+        failures: list[BaseException] = []
+        for widget in self._dispose_pending_children:
+            dispose = getattr(widget, "dispose", None)
+            if callable(dispose):
+                try:
+                    dispose()
+                except BaseException as exc:
+                    failures.append(exc)
+                    remaining.append(widget)
+        self._dispose_pending_children = tuple(remaining)
+        if failures:
+            raise BaseExceptionGroup(
+                "StudyInspector child disposal incomplete; failed children remain retryable.",
+                failures,
+            )
+        self._dashboard = None
+        self._owned_children = ()
+
     def set_study_case(self, row: object | None) -> None:
         """Refresh from an Application read-model row; never mutate the selected case."""
+        if self._disposed:
+            return
         if row is None:
             if not self._user_changed_tab:
                 self._select_context_tab(self._new_case_tab_index)
