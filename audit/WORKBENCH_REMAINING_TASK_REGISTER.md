@@ -4617,3 +4617,28 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Wire the widget's dispose operation into its actual composition/panel-host destruction owner after confirming the concrete host contract.
 - [ ] Perform Qt signal replacement, deleted-sender, repeated-disposal and document-activation event-loop acceptance.
 - **Disposition:** WB-112 source correction implemented in `ui/panels/element_list_panel.py`. The widget-level release contract exists, but its composition-owned invocation path and runtime acceptance remain open; no generic host teardown was invented.
+
+
+### 2026-12-31 — WB-112 complete panel/editor ownership consolidation
+
+- [x] Establish PanelsPlugin as owner of undetached QWidget panels; invoke exact widget dispose() during shutdown/remove and retain failed cleanup/dock steps for retry.
+- [x] Preserve detach_panel() as an ownership transfer; detached panels are not disposed by PanelsPlugin.
+- [x] Wire SLDEditor.dispose_editor() to SLDDocumentTabs.dispose() and explicit disposal/unbind hooks of adopted Explorer, Properties, Element List, Messages and overlay Region widgets.
+- [x] Add ProjectPanelWidget and EquipmentPanelWidget disposal; release selection/document navigation, registry, ToolManager, Properties and symbol references.
+- [x] Add PropertiesPanelWidget terminal dispose() with exact configuration and SLD annotation unbind, and post-disposal binding fences.
+- [x] Complete MessagesPanelWidget identity-checked unbind/dispose and SLDDocumentTabs identity-checked binding teardown.
+- [x] Wire StudyEditor.dispose_editor() to unique adopted Region widgets; add StudyInspectorWidget nested child disposal and retain StudyCasesPanelWidget's existing retryable timer disposal.
+- [x] Keep PanelManager/PanelInstance logical lifecycle separate from Qt widget ownership; no blanket signal disconnect or duplicate owner.
+- [ ] Run authorized Qt event-loop, teardown retry/fault-injection, repeated disposal, editor replacement/reopen and memory-retention acceptance.
+- **Disposition:** WB-112 source implementation consolidated across PanelsPlugin, SLDEditor, StudyEditor and adopted panel widgets. Runtime acceptance remains pending; see audit/WB_112_COMPLETE_PANEL_EDITOR_LIFECYCLE_2026-12-31.md.
+
+### 2026-12-31 — TCC Protection Coordination Workbench foundation
+
+- [x] Reconcile existing canonical IEC/IEEE TCC read models, Application curve projection and Protection coordination study result panel; do not add a duplicate calculation engine.
+- [x] Expose QLogValueAxis through ui.core.qt and render current (A) and operating time (s) using true base-10 logarithmic axes with physical values retained in plotted series.
+- [x] Aggregate curves from multiple selected relays and preserve relay/function-element identity in curve legends.
+- [x] Make TCC panel disposal idempotent and release exact selection callback/Application references.
+- [ ] Implement complete device characteristic provider coverage, operating bands, phase/ground controls, curve annotations and device settings overlays.
+- [ ] Implement SLD↔TCC bidirectional synchronization and integrated split workspace.
+- [ ] Complete fault-bus/scenario binding, coordination assessment, revision/provenance, report/export and numerical engineering acceptance.
+- **Disposition:** TCC first UI implementation slice committed in ui/protection/protection_engineering_panels.py. Full product requirements and remaining backlog recorded in audit/TCC_PROTECTION_COORDINATION_WORKBENCH_REQUIREMENTS_2026-12-31.md.
