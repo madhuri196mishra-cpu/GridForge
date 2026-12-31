@@ -738,6 +738,9 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                     "TCC snapshot identity does not match the published Study result."
                 )
                 continue
+            self._overlay_tcc_provider_curves(
+                snapshot, study_label=str(binding.study_id)[:8]
+            )
             state = (
                 f"{len(snapshot.curves)} provider curve(s), {len(snapshot.grades)} "
                 f"authoritative grade(s), model revision {binding.model_revision}, "
@@ -754,6 +757,50 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                 if refused else ""
             )
             self._tcc_summary.setText("TCC provider coordination — " + " ".join(summaries) + suffix)
+
+    def _overlay_tcc_provider_curves(self, snapshot: Any, *, study_label: str) -> None:
+        """Overlay exact provider samples on the shared log-current/log-time plot."""
+        from math import log10
+
+        x_values: list[float] = []
+        y_values: list[float] = []
+        for curve in tuple(getattr(snapshot, "curves", ())):
+            samples = tuple(getattr(getattr(curve, "characteristic", None), "points", ()) or ())
+            valid = [
+                (float(point.current_a), float(point.operating_time_s))
+                for point in samples
+                if isfinite(float(point.current_a))
+                and isfinite(float(point.operating_time_s))
+                and float(point.current_a) > 0.0
+                and float(point.operating_time_s) > 0.0
+            ]
+            if len(valid) < 2:
+                continue
+            series = QLineSeries()
+            series.setName(
+                f"{study_label} · TCC {curve.device_id} · "
+                f"{curve.characteristic.standard} {curve.characteristic.characteristic_id}"
+            )
+            self._plot.addSeries(series)
+            series.attachAxis(self._plot_x_axis)
+            series.attachAxis(self._plot_y_axis)
+            for current_a, operating_time_s in valid:
+                x_value, y_value = log10(current_a), log10(operating_time_s)
+                series.append(x_value, y_value)
+                x_values.append(x_value)
+                y_values.append(y_value)
+        if not x_values or not y_values:
+            return
+        x_min = min(float(self._plot_x_axis.min()), min(x_values))
+        x_max = max(float(self._plot_x_axis.max()), max(x_values))
+        y_min = min(float(self._plot_y_axis.min()), min(y_values))
+        y_max = max(float(self._plot_y_axis.max()), max(y_values))
+        self._plot_x_axis.setRange(
+            x_min - 0.15, x_max + 0.15 if x_max > x_min else x_max + 0.5
+        )
+        self._plot_y_axis.setRange(
+            y_min - 0.15, y_max + 0.15 if y_max > y_min else y_max + 0.5
+        )
 
     def _refresh_coordination_plot(self, records: list[dict[str, Any]]) -> None:
         """Plot exact-scenario grade data; never extrapolate a TCC from one point."""
