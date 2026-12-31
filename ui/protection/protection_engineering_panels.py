@@ -6,7 +6,7 @@ or issue equipment commands.
 """
 from __future__ import annotations
 
-from math import isfinite, log10
+from math import isfinite
 from typing import Any
 
 from core.protection import (
@@ -37,6 +37,7 @@ from ui.core.qt import (
     QGroupBox,
     QLabel,
     QLineSeries,
+    QLogValueAxis,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -139,12 +140,16 @@ class ProtectionTCCPanel(QGroupBox):
         self._chart = QChart()
         self._chart.setTitle("IEC 60255 / IEEE C37.112 inverse-time characteristics")
         self._chart.legend().setVisible(True)
-        self._chart_x_axis = QValueAxis()
-        self._chart_y_axis = QValueAxis()
-        self._chart_x_axis.setTitleText("log10(Current / A)")
-        self._chart_y_axis.setTitleText("log10(Operating time / s)")
-        self._chart_x_axis.setLabelFormat("%.2f")
-        self._chart_y_axis.setLabelFormat("%.2f")
+        self._chart_x_axis = QLogValueAxis()
+        self._chart_y_axis = QLogValueAxis()
+        self._chart_x_axis.setBase(10.0)
+        self._chart_y_axis.setBase(10.0)
+        self._chart_x_axis.setTitleText("Current (A) — logarithmic")
+        self._chart_y_axis.setTitleText("Operating time (s) — logarithmic")
+        self._chart_x_axis.setLabelFormat("%.3g")
+        self._chart_y_axis.setLabelFormat("%.3g")
+        self._chart_x_axis.setMinorTickCount(8)
+        self._chart_y_axis.setMinorTickCount(8)
         self._chart.addAxis(self._chart_x_axis, Qt.AlignmentFlag.AlignBottom)
         self._chart.addAxis(self._chart_y_axis, Qt.AlignmentFlag.AlignLeft)
         self._chart_view = QChartView(self._chart, self)
@@ -274,20 +279,19 @@ class ProtectionTCCPanel(QGroupBox):
             series.attachAxis(self._chart_x_axis)
             series.attachAxis(self._chart_y_axis)
             for current_a, operating_time_s in points:
-                # Plot full-precision Core read-model values, not rounded table text.
-                x_value = log10(current_a)
-                y_value = log10(operating_time_s)
-                series.append(x_value, y_value)
-                chart_x.append(x_value)
-                chart_y.append(y_value)
+                # Preserve physical units in the series; QLogValueAxis performs
+                # logarithmic scaling and formats ticks as amperes/seconds.
+                series.append(current_a, operating_time_s)
+                chart_x.append(current_a)
+                chart_y.append(operating_time_s)
         if chart_x and chart_y:
             x_min, x_max = min(chart_x), max(chart_x)
             y_min, y_max = min(chart_y), max(chart_y)
             self._chart_x_axis.setRange(
-                x_min - 0.1, x_max + 0.1 if x_max > x_min else x_max + 0.5
+                x_min / 1.15, x_max * 1.15 if x_max > x_min else x_max * 1.5
             )
             self._chart_y_axis.setRange(
-                y_min - 0.1, y_max + 0.1 if y_max > y_min else y_max + 0.5
+                y_min / 1.15, y_max * 1.15 if y_max > y_min else y_max * 1.5
             )
         self._table.resizeColumnsToContents()
         if rows:
