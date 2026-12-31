@@ -684,8 +684,11 @@ def _build_application_impl(
     )
     resources["sld_controller"] = sld_controller
     sld_controller.subscribe()
+    measurement_read_service = gridforge_application.measurement_channel_read_service
     sld_canvas_projection = SLDCanvasProjection(
         read_model_provider=sld_projection_manager.read_model,
+        measurement_configuration_provider=measurement_read_service.configurations,
+        measurement_read_model_provider=measurement_read_service.channel,
     )
     sld_canvas_render_system = SLDCanvasRenderSystem(
         scene=canvas_preparation.scene,
@@ -698,6 +701,8 @@ def _build_application_impl(
     comparison_scene = GridScene()
     comparison_projection = SLDCanvasProjection(
         read_model_provider=sld_projection_manager.read_model,
+        measurement_configuration_provider=measurement_read_service.configurations,
+        measurement_read_model_provider=measurement_read_service.channel,
     )
     comparison_render_system = SLDCanvasRenderSystem(
         scene=comparison_scene,
