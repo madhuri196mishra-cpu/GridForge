@@ -80,6 +80,7 @@ class ProjectPanelWidget(QWidget):
         super().__init__(parent)
         self.setObjectName("GridForgePanel_project")
         self._hierarchy: Any | None = None
+        self._disposed = False
         self._selection_manager: Any | None = None
         self._document_navigator: Callable[[str, str, int], bool] | None = None
         self._updating_selection = False
@@ -104,6 +105,8 @@ class ProjectPanelWidget(QWidget):
         self._tree.itemSelectionChanged.connect(self._on_tree_selection)
 
     def bind_selection_manager(self, selection_manager: Any) -> None:
+        if self._disposed:
+            raise RuntimeError("Cannot bind a disposed Project Explorer.")
         if (
             selection_manager is None
             or not callable(getattr(selection_manager, "select_single", None))
@@ -126,6 +129,8 @@ class ProjectPanelWidget(QWidget):
         navigator: Callable[[str, str, int], bool],
     ) -> None:
         """Bind Project Explorer document rows to the canonical workspace adapter."""
+        if self._disposed:
+            raise RuntimeError("Cannot bind a disposed Project Explorer.")
         if not callable(navigator):
             raise TypeError("document navigator must be callable.")
         self._document_navigator = navigator
@@ -149,6 +154,16 @@ class ProjectPanelWidget(QWidget):
             self._tree.clearSelection()
         finally:
             self._updating_selection = False
+
+    def dispose(self) -> None:
+        """Release exact selection/document navigation bindings and hierarchy references."""
+        if self._disposed:
+            return
+        self._disposed = True
+        self.unbind_selection_manager()
+        self.unbind_document_navigation()
+        self._hierarchy = None
+        self._tree.clear()
 
     @property
     def hierarchy(self) -> Any | None:
@@ -345,6 +360,7 @@ class EquipmentPanelWidget(QWidget):
         self.setObjectName("GridForgePanel_equipment")
         self.setAccessibleName("SLD Equipment Library")
         self.setAccessibleDescription("Search and filter the canonical equipment catalogue. Activating an equipment type selects its registered creation tool; dragging a row carries only the stable catalogue type.")
+        self._disposed = False
         self._equipment_registry: Any | None = None
         self._tool_manager: Any | None = None
         self._definitions: tuple[Any, ...] = ()
@@ -415,6 +431,8 @@ class EquipmentPanelWidget(QWidget):
 
     def bind_equipment_runtime(self, equipment_registry: Any, tool_manager: Any, properties_panel: Any | None = None, symbol_registry: Any | None = None) -> None:
         """Receive the canonical catalogue and live ToolManager from composition."""
+        if self._disposed:
+            raise RuntimeError("Cannot bind a disposed Equipment Browser.")
         if equipment_registry is None or not callable(getattr(equipment_registry, "catalogue", None)):
             raise TypeError("equipment_registry must provide catalogue().")
         if tool_manager is None or not callable(getattr(tool_manager, "activate", None)):
@@ -438,6 +456,22 @@ class EquipmentPanelWidget(QWidget):
         self._category_filter.setCurrentIndex(restored_index if restored_index >= 0 else 0)
         self._category_filter.blockSignals(False)
         self._rebuild_equipment_list()
+
+    def dispose(self) -> None:
+        """Release retained catalogue, tool and Inspector references."""
+        if self._disposed:
+            return
+        self._disposed = True
+        self._equipment_registry = None
+        self._tool_manager = None
+        self._properties_panel = None
+        self._symbol_registry = None
+        self._palette_symbol_adapter = None
+        self._definitions = ()
+        self._visible_definitions = ()
+        self._selected_equipment_type = None
+        self._active_tool_id = None
+        self._list.clear()
 
     def _rebuild_equipment_list(self) -> None:
         query = self._search.text().strip().casefold()
