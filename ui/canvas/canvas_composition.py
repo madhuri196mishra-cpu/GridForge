@@ -22,7 +22,7 @@ from ui.canvas.navigation_controller import NavigationController
 from ui.canvas.engineering_canvas_contract import CanvasInteractionContract
 from ui.canvas.preview_layer import PreviewLayer
 from ui.core.controller import Controller
-from ui.core.qt import QComboBox, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget, Qt, QTransform
+from ui.core.qt import QCheckBox, QComboBox, QGraphicsView, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget, Qt, QTransform
 from ui.core.selection_manager import SelectionManager
 from ui.styling import resolve_style_tokens
 from ui.core.snap_system import SnapSystem
@@ -484,6 +484,27 @@ class SLDCanvasSurface(QWidget):
         )
         density_combo.currentIndexChanged.connect(self._density_changed_callback)
         header_layout.addWidget(density_combo)
+        profile_combo = QComboBox(header)
+        profile_combo.setObjectName("SLDAnnotationProfile")
+        profile_combo.setToolTip("Choose which engineering annotation categories are emphasized on the SLD.")
+        profile_combo.addItem("Profile: Engineering", "engineering")
+        profile_combo.addItem("Profile: Operational", "operational")
+        profile_combo.addItem("Profile: Study", "study")
+        profile_combo.addItem("Profile: Nameplate", "nameplate")
+        profile_combo.setCurrentIndex(profile_combo.findData(sld_canvas_render_system.annotation_profile))
+        self._annotation_profile_combo = profile_combo
+        self._profile_changed_callback = lambda _index: sld_canvas_render_system.set_annotation_profile(profile_combo.currentData())
+        profile_combo.currentIndexChanged.connect(self._profile_changed_callback)
+        header_layout.addWidget(profile_combo)
+
+        legend_toggle = QCheckBox("Legend", header)
+        legend_toggle.setObjectName("SLDAnnotationLegend")
+        legend_toggle.setToolTip("Show or hide the annotation category key on the SLD canvas.")
+        legend_toggle.setChecked(sld_canvas_render_system.annotation_legend_visible)
+        self._annotation_legend_toggle = legend_toggle
+        self._legend_toggled_callback = sld_canvas_render_system.set_annotation_legend_visible
+        legend_toggle.toggled.connect(self._legend_toggled_callback)
+        header_layout.addWidget(legend_toggle)
 
         root.addWidget(header)
 
@@ -541,6 +562,25 @@ class SLDCanvasSurface(QWidget):
             except Exception:
                 _LOGGER.exception("Failed to disconnect SLD annotation density callback")
 
+        profile_combo = getattr(self, "_annotation_profile_combo", None)
+        profile_callback = getattr(self, "_profile_changed_callback", None)
+        self._annotation_profile_combo = None
+        self._profile_changed_callback = None
+        if profile_combo is not None and profile_callback is not None:
+            try:
+                profile_combo.currentIndexChanged.disconnect(profile_callback)
+            except Exception:
+                _LOGGER.exception("Failed to disconnect SLD annotation profile callback")
+
+        legend_toggle = getattr(self, "_annotation_legend_toggle", None)
+        legend_callback = getattr(self, "_legend_toggled_callback", None)
+        self._annotation_legend_toggle = None
+        self._legend_toggled_callback = None
+        if legend_toggle is not None and legend_callback is not None:
+            try:
+                legend_toggle.toggled.disconnect(legend_callback)
+            except Exception:
+                _LOGGER.exception("Failed to disconnect SLD annotation legend callback")
         # Disconnect the exact zoom slots installed by this surface so a
         # retained editor cannot keep the disposed NavigationController alive.
         for button_name, callback_name in (
