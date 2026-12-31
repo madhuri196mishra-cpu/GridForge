@@ -388,6 +388,14 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
         self._summary = QLabel("No Protection Study coordination results are available.", self)
         self._summary.setWordWrap(True)
         _accessible(self._summary, "Protection coordination result status", "Reports whether current, completed, evidence-eligible Protection Study coordination results are available.", focusable=False)
+        self._tcc_summary = QLabel("TCC provider coordination is awaiting a current Protection Study.", self)
+        self._tcc_summary.setWordWrap(True)
+        _accessible(
+            self._tcc_summary,
+            "TCC provider coordination status",
+            "Reports provider-derived device curves, exact Protection Study binding and breaker timing evidence diagnostics.",
+            focusable=False,
+        )
         self._table = QTableWidget(0, len(self._COLUMNS), self)
         self._table.setHorizontalHeaderLabels(self._COLUMNS)
         self._table.setWordWrap(True)
@@ -415,6 +423,7 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
         )
         layout.setSpacing(tokens.space_sm_px)
         layout.addWidget(self._summary)
+        layout.addWidget(self._tcc_summary)
         self._analysis_splitter = QSplitter(Qt.Orientation.Vertical, self)
         self._analysis_splitter.setObjectName("ProtectionCoordinationAnalysisSplitter")
         self._analysis_splitter.setChildrenCollapsible(False)
@@ -470,6 +479,7 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
         project_scope = _active_project_scope(self._application)
         if project_scope is None:
             self._summary.setText("No active project; Protection Study coordination results are hidden.")
+            self._tcc_summary.setText("TCC provider coordination is unavailable without an active project.")
             self._refresh_coordination_plot([])
             return
         reader = getattr(self._application, "read_study_results", None)
@@ -599,6 +609,151 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
         if _active_project_scope(self._application) != project_scope:
             return
         self._refresh_coordination_plot(plot_records)
+        self._refresh_tcc_provider_coordination(results, project_scope)
+
+    def _refresh_tcc_provider_coordination(
+        self, results: tuple[Any, ...], project_scope: tuple[str, int]
+    ) -> None:
+        """Bind validated provider curves to each current Protection Study result."""
+        if _active_project_scope(self._application) != project_scope:
+            return
+        service = getattr(self._application, "tcc_coordination_service", None)
+        curve_reader = getattr(self._application, "read_protection_tcc_curves", None)
+        if service is None or not callable(getattr(service, "build", None)):
+            self._tcc_summary.setText(
+                "TCC coordination service is not registered; provider coordination is unavailable."
+            )
+            return
+        if not callable(curve_reader):
+            self._tcc_summary.setText(
+                "Canonical Protection TCC read models are unavailable; no device curves were inferred."
+            )
+            return
+        try:
+            from core.application.tcc_coordination import TCCDeviceCurve
+            from core.protection.tcc_provider_contract import (
+                TCCCharacteristicPoint,
+                TCCCharacteristicResult,
+                TCCDeviceFamily,
+            )
+            read_models = tuple(curve_reader())
+            configuration_reader = getattr(
+                self._application, "read_protection_function_configurations", None
+            )
+            configurations = tuple(configuration_reader()) if callable(configuration_reader) else ()
+            configuration_by_id = {
+                str(item.element_id): item for item in configurations
+            }
+            curves = []
+            refused = []
+            for item in read_models:
+                model = getattr(item, "curve", None)
+                if model is None:
+                    diagnostic = str(getattr(item, "diagnostic", "")).strip()
+                    if diagnostic:
+                        refused.append(f"{getattr(item, 'element_id', 'unknown')}: {diagnostic}")
+                    continue
+                points = tuple(
+                    TCCCharacteristicPoint(
+                        current_a=float(point.current),
+                        operating_time_s=float(point.time),
+                    )
+                    for point in model.points
+                )
+                characteristic = TCCCharacteristicResult(
+                    provider_id="gridforge.protection.iec-ieee",
+                    provider_version="application-read-model-v1",
+                    standard=str(model.curve_standard),
+                    characteristic_id=str(model.curve),
+                    points=points,
+                )
+                configuration = configuration_by_id.get(str(item.element_id))
+                target_type = str(
+                    getattr(configuration, "action_target_type", "") or ""
+                ).strip().lower()
+                target_id = getattr(configuration, "action_target_id", None)
+                breaker_id = (
+                    str(target_id).strip()
+                    if target_type in {"breaker", "circuit_breaker", "circuit-breaker"}
+                    and isinstance(target_id, str) and target_id.strip()
+                    else None
+                )
+                curves.append(TCCDeviceCurve(
+                    device_id=f"{item.relay_id}:{item.element_id}",
+                    device_family=TCCDeviceFamily.OVERCURRENT_RELAY,
+                    characteristic=characteristic,
+                    function_id=str(item.element_id),
+                    breaker_id=breaker_id,
+                ))
+        except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
+            if _active_project_scope(self._application) == project_scope:
+                self._tcc_summary.setText(
+                    f"TCC provider projection refused: {type(exc).__name__}: {exc}"
+                )
+            return
+        if _active_project_scope(self._application) != project_scope:
+            return
+
+        eligible = [
+            item for item in results
+            if str(getattr(item, "study_type", "")).strip().lower() == "protection"
+            and str(getattr(item, "project_id", "")) == project_scope[0]
+            and int(getattr(item, "activation_generation", -1)) == project_scope[1]
+            and bool(getattr(item, "current", False))
+            and bool(getattr(item, "evidence_eligible", False))
+            and str(getattr(item, "status", "")).strip().lower() == "completed"
+            and str(getattr(item, "study_id", "")) not in self._in_progress_study_ids
+        ]
+        if not eligible:
+            self._tcc_summary.setText(
+                "No current, completed and evidence-eligible Protection Study is available for TCC binding."
+            )
+            return
+        if not curves:
+            detail = " ".join(refused[:3])
+            self._tcc_summary.setText(
+                "No validated IEC/IEEE device curves are available; TCC coordination fails closed. "
+                + detail
+            )
+            return
+
+        summaries = []
+        for result in eligible:
+            study = getattr(result, "value", None)
+            try:
+                snapshot = service.build(study, tuple(curves))
+            except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
+                summaries.append(
+                    f"{str(getattr(result, 'study_id', 'study'))[:8]}: REFUSED — "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                continue
+            binding = snapshot.binding
+            if (
+                binding.project_id != project_scope[0]
+                or binding.study_id != getattr(result, "study_id", None)
+            ):
+                summaries.append(
+                    f"{str(getattr(result, 'study_id', 'study'))[:8]}: REFUSED — "
+                    "TCC snapshot identity does not match the published Study result."
+                )
+                continue
+            state = (
+                f"{len(snapshot.curves)} provider curve(s), {len(snapshot.grades)} "
+                f"authoritative grade(s), model revision {binding.model_revision}, "
+                f"topology revision {binding.topology_revision}"
+            )
+            diagnostics = tuple(snapshot.diagnostics)
+            summaries.append(
+                f"{str(binding.study_id)[:8]}: {state}."
+                + ((" Diagnostics: " + " | ".join(diagnostics)) if diagnostics else " No breaker-timing or dependency diagnostics.")
+            )
+        if _active_project_scope(self._application) == project_scope:
+            suffix = (
+                " Curve refusals: " + " | ".join(refused[:3])
+                if refused else ""
+            )
+            self._tcc_summary.setText("TCC provider coordination — " + " ".join(summaries) + suffix)
 
     def _refresh_coordination_plot(self, records: list[dict[str, Any]]) -> None:
         """Plot exact-scenario grade data; never extrapolate a TCC from one point."""
