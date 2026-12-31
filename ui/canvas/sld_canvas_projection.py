@@ -493,20 +493,115 @@ class SLDCanvasProjection:
                 angle_value = float(angle)
             except (TypeError, ValueError):
                 continue
+            if not (isfinite(magnitude_value) and isfinite(angle_value)):
+                continue
             node = nodes_by_bus_id.get(str(bus_id))
             if node is None:
                 continue
+            engineering_bus = next(
+                (
+                    bus for bus in engineering_buses
+                    if str(getattr(bus, "bus_id", "")) == str(bus_id)
+                ),
+                None,
+            )
+            voltage_kv = getattr(engineering_bus, "voltage_kv", None)
+            voltage_line = (
+                f"Voltage: {float(voltage_kv):.3f} kV / {magnitude_value:.5f} pu"
+                if isinstance(voltage_kv, (int, float))
+                and not isinstance(voltage_kv, bool)
+                and isfinite(float(voltage_kv))
+                else f"Voltage: {magnitude_value:.5f} pu"
+            )
             overlays.append(
                 SLDCanvasAnnotation(
                     block_id=f"__study_result__:{result.study_id}:{node.node_id}",
                     node_id=node.node_id,
                     x=node.x + 70.0,
                     y=node.y + 20.0,
-                    text=f"Study V: {magnitude_value:.5f} pu\nAngle: {angle_value:.3f} deg",
+                    text=f"Study {voltage_line}\nAngle: {angle_value:.3f} deg",
                     visible=True,
                     layer_id="default", layer_visible=True, layer_opacity=1.0, layer_order=0, layer_locked=False,
                     priority=15,
                 )
+            )
+
+        # The structured Application result already carries line and
+        # transformer terminal flows. Project those values onto their matching
+        # equipment identities; never derive flows from SLD geometry or labels.
+        nodes_by_equipment_id = {
+            node.equipment_id: node
+            for node in nodes
+            if node.equipment_id and node.read_model is not None
+        }
+
+        def append_equipment_flow(
+            equipment_id: object,
+            *,
+            p_mw: object,
+            q_mvar: object,
+            current_ka: object,
+            loading_percent: object,
+            kind: str,
+        ) -> None:
+            if equipment_id is None:
+                return
+            node = nodes_by_equipment_id.get(str(equipment_id))
+            if node is None:
+                return
+            values: list[str] = []
+            for label, raw, unit in (
+                ("P", p_mw, "MW"),
+                ("Q", q_mvar, "Mvar"),
+                ("I", current_ka, "kA"),
+            ):
+                if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                    continue
+                numeric = float(raw)
+                if isfinite(numeric):
+                    values.append(f"{label}: {numeric:.3f} {unit}")
+            if (
+                isinstance(loading_percent, (int, float))
+                and not isinstance(loading_percent, bool)
+                and isfinite(float(loading_percent))
+            ):
+                values.append(f"Loading: {float(loading_percent):.1f}%")
+            if not values:
+                return
+            overlays.append(
+                SLDCanvasAnnotation(
+                    block_id=f"__study_result__:{result.study_id}:{kind}:{node.node_id}",
+                    node_id=node.node_id,
+                    x=node.x + 70.0,
+                    y=node.y + 20.0,
+                    text="Study " + "  ".join(values),
+                    visible=True,
+                    layer_id="default", layer_visible=True, layer_opacity=1.0, layer_order=0, layer_locked=False,
+                    priority=15,
+                )
+            )
+
+        for branch in tuple(getattr(value, "branches", ())):
+            if not bool(getattr(branch, "in_service", False)):
+                continue
+            append_equipment_flow(
+                getattr(branch, "branch_id", None),
+                p_mw=getattr(branch, "p_from_mw", None),
+                q_mvar=getattr(branch, "q_from_mvar", None),
+                current_ka=getattr(branch, "current_from_ka", None),
+                loading_percent=getattr(branch, "loading_percent", None),
+                kind="branch",
+            )
+        for transformer in tuple(getattr(value, "transformers", ())):
+            if not bool(getattr(transformer, "in_service", False)):
+                continue
+            append_equipment_flow(
+                getattr(transformer, "transformer_id", None),
+                p_mw=getattr(transformer, "p_from_mw", None),
+                q_mvar=getattr(transformer, "q_from_mvar", None),
+                current_ka=getattr(transformer, "current_from_ka", None),
+                loading_percent=getattr(transformer, "loading_percent", None),
+                kind="transformer",
             )
         return tuple(overlays)
 
