@@ -373,8 +373,16 @@ class ProtectionTCCPanel(QGroupBox):
             return
         if not isinstance(relay_id, str) or not relay_id.strip():
             return
+        identity = relay_id.strip()
+        # The SLD renderer and Protection canvas own distinct transient
+        # selection domains but share canonical object identity. Keep both
+        # projections selected without creating a second equipment registry.
         self._selection_manager.select_single(
-            relay_id.strip(),
+            identity,
+            domain=self._selection_manager.NODE,
+        )
+        self._selection_manager.add_to_selection(
+            identity,
             domain=self._selection_manager.PROTECTION,
         )
 
@@ -441,7 +449,10 @@ class ProtectionTCCPanel(QGroupBox):
             self._summary.setText("No active project; Protection TCC results are unavailable.")
             return
         self._refresh_scenario_choices(project_scope)
-        selected = tuple(self._selection_manager.get_selected_ids(domain=self._selection_manager.PROTECTION))
+        selected = tuple(dict.fromkeys(
+            tuple(self._selection_manager.get_selected_ids(domain=self._selection_manager.PROTECTION))
+            + tuple(self._selection_manager.get_selected_ids(domain=self._selection_manager.NODE))
+        ))
         if not selected:
             if _active_project_scope(self._application) == project_scope:
                 self._summary.setText("Select one or more relays to compare their configured inverse-time function TCCs.")
