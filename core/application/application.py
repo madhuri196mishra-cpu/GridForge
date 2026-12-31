@@ -2078,6 +2078,13 @@ class Application:
         return self._measurement_channel_service
 
     @property
+    def measurement_channel_read_service(self) -> MeasurementChannelReadService:
+        """Expose the detached Application read boundary for current channel samples."""
+        if self._measurement_channel_read_service is None:
+            raise RuntimeError("Application measurement channel read service is not configured.")
+        return self._measurement_channel_read_service
+
+    @property
     def project_instrumentation(self) -> ProjectInstrumentationCollection:
         """Current immutable project-scoped physical measurement source inventory."""
         if self._project_instrumentation_service is not None:
