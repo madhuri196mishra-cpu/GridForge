@@ -115,17 +115,6 @@ class PanelsPlugin(QObject):
                 context.controller,
             )
         except BaseException as exc:
-            properties_panel = self._panels.get("properties")
-            teardown = getattr(properties_panel, "unbind_configuration_runtime", None)
-            if callable(teardown):
-                try:
-                    teardown()
-                except BaseException as cleanup_exc:
-                    # Preserve panel/dock/context ownership for PluginManager retry.
-                    raise BaseExceptionGroup(
-                        "PanelsPlugin initialization failed and observer cleanup is pending.",
-                        [exc, cleanup_exc],
-                    ) from exc
             failures: list[BaseException] = []
             for panel_id in reversed(created_ids):
                 widget = self._panels.get(panel_id)
@@ -164,11 +153,6 @@ class PanelsPlugin(QObject):
     def shutdown(self) -> None:
         # Failed initialization can retain observers while initialized=False.
         # Always attempt exact observer teardown before releasing ownership.
-        properties_panel = self._panels.get("properties")
-        teardown = getattr(properties_panel, "unbind_configuration_runtime", None)
-        if callable(teardown):
-            teardown()
-
         failures: list[BaseException] = []
         # Keep every widget/dock registered until its exact owner cleanup and
         # dock removal succeed. A failed callback remains reachable for retry.
