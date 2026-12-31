@@ -675,6 +675,8 @@ class PropertiesPanelWidget(QWidget):
         self._symbol_variant_details: dict[str, str] = {}
         self._sld_controller: Any | None = None
         self._sld_selection_manager: Any | None = None
+        self._disposed = False
+        self._dispose_complete = False
         self._sld_tool_manager: Any | None = None
         self._diagnostic_locator: Callable[[Any, str], bool] | None = None
         self._render_diagnostics_provider: Callable[[], Any] | None = None
@@ -851,12 +853,16 @@ class PropertiesPanelWidget(QWidget):
                 QWidget.setTabOrder(previous, current)
 
     def bind_async_commit_dispatcher(self, dispatcher: Any) -> None:
+        if self._disposed:
+            raise RuntimeError("Cannot bind a disposed Properties panel.")
         """Bind the composition-owned async completion authority."""
         if dispatcher is None or not callable(getattr(dispatcher, "register", None)):
             raise TypeError("dispatcher must expose register().")
         self._async_commit_dispatcher = dispatcher
 
     def bind_configuration_runtime(self, application: Any, creation_context: CreationContext | None = None, controller: Any | None = None) -> None:
+        if self._disposed:
+            raise RuntimeError("Cannot bind a disposed Properties panel.")
         if self._application is not None or self._creation_controller is not None or self._configuration_signal_bindings:
             self.unbind_configuration_runtime()
         self._application = application
@@ -934,6 +940,15 @@ class PropertiesPanelWidget(QWidget):
         self._refresh_commit_network_action()
 
     def bind_sld_annotation_runtime(
+        self,
+        *,
+        controller: Any,
+        selection_manager: Any,
+        tool_manager: Any | None = None,
+        render_diagnostics_provider: Callable[[], Any] | None = None,
+    ) -> None:
+        if self._disposed:
+            raise RuntimeError("Cannot bind a disposed Properties panel.")
         self,
         *,
         controller: Any,
@@ -1021,6 +1036,8 @@ class PropertiesPanelWidget(QWidget):
             )
 
     def bind_instrumentation_wiring_navigator(self, navigator: Any) -> None:
+        if self._disposed:
+            raise RuntimeError("Cannot bind a disposed Properties panel.")
         """Bind the host-composed, read-only cross-canvas instrumentation navigator."""
         if navigator is None or not callable(getattr(navigator, "provenance_targets", None)) or not callable(
             getattr(navigator, "navigate_to_consumer", None)
@@ -1030,6 +1047,8 @@ class PropertiesPanelWidget(QWidget):
         self._refresh_sld_annotation_controls()
 
     def bind_symbol_review_runtime(self, *, symbol_registry: Any, equipment_registry: Any) -> None:
+        if self._disposed:
+            raise RuntimeError("Cannot bind a disposed Properties panel.")
         """Bind read-only symbol catalogue review to canonical registries."""
         if symbol_registry is None or not callable(getattr(symbol_registry, "variants_for_family", None)):
             raise TypeError("symbol_registry must provide variants_for_family().")
@@ -1298,6 +1317,35 @@ class PropertiesPanelWidget(QWidget):
         self._render_diagnostics_provider = None
         self._last_commit_diagnostics = ()
         self._refresh_sld_annotation_controls()
+
+    @property
+    def is_disposed(self) -> bool:
+        return self._disposed
+
+    def dispose(self) -> None:
+        """Release exact Application, controller, selection and navigator bindings."""
+        if self._dispose_complete:
+            return
+        self._disposed = True
+        failures: list[BaseException] = []
+        for cleanup in (
+            self.unbind_configuration_runtime,
+            self.unbind_sld_annotation_runtime,
+        ):
+            try:
+                cleanup()
+            except BaseException as exc:
+                failures.append(exc)
+        self._instrumentation_wiring_navigator = None
+        self._symbol_registry = None
+        self._symbol_equipment_registry = None
+        self._async_commit_dispatcher = None
+        if failures:
+            raise BaseExceptionGroup(
+                "Properties panel disposal incomplete; exact observer cleanup remains retryable.",
+                failures,
+            )
+        self._dispose_complete = True
 
     def _read_sld_selection_ids(self) -> tuple[str, ...]:
         manager = self._sld_selection_manager
