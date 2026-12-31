@@ -60,6 +60,7 @@ class PanelsPlugin(QObject):
         self._panels: dict[str, QWidget] = {}
         self._dock_widgets: dict[str, QDockWidget] = {}
         self._panel_specs: dict[str, PanelSpec] = {}
+        self._disposed_panel_ids: set[str] = set()
         self._initialized = False
 
     @property
@@ -145,12 +146,14 @@ class PanelsPlugin(QObject):
             self._initialized = previous_initialized
             raise
 
-    @staticmethod
-    def _dispose_owned_widget(widget: QWidget) -> None:
-        """Invoke an explicit widget-owned release contract when one exists."""
+    def _dispose_panel(self, panel_id: str, widget: QWidget) -> None:
+        """Run a panel's exact disposal contract once; preserve failed ownership for retry."""
+        if panel_id in self._disposed_panel_ids:
+            return
         dispose = getattr(widget, "dispose", None)
         if callable(dispose):
             dispose()
+        self._disposed_panel_ids.add(panel_id)
 
     def shutdown(self) -> None:
         # Failed initialization can retain observers while initialized=False.
@@ -168,7 +171,7 @@ class PanelsPlugin(QObject):
             if widget is None:
                 continue
             try:
-                self._dispose_owned_widget(widget)
+                self._dispose_panel(panel_id, widget)
             except BaseException as exc:
                 failures.append(exc)
         if failures:
@@ -193,6 +196,7 @@ class PanelsPlugin(QObject):
         self._dock_widgets.clear()
         self._panels.clear()
         self._panel_specs.clear()
+        self._disposed_panel_ids.clear()
         self._context = None
         self._initialized = False
 
@@ -201,6 +205,7 @@ class PanelsPlugin(QObject):
         if not isinstance(spec, PanelSpec): raise TypeError("spec must be a PanelSpec.")
         if spec.panel_id in self._panels: raise ValueError(f"Panel already registered: {spec.panel_id!r}")
         widget = spec.widget if spec.widget is not None else QWidget()
+        self._disposed_panel_ids.discard(spec.panel_id)
         widget.setObjectName(f"GridForgePanel_{spec.panel_id}")
         dock = QDockWidget(spec.title, self._main_window)
         try:
@@ -229,13 +234,14 @@ class PanelsPlugin(QObject):
         widget = self._panels.get(panel_id)
         if widget is None:
             return None
-        self._dispose_owned_widget(widget)
+        self._dispose_panel(panel_id, widget)
         dock = self._dock_widgets.get(panel_id)
         if dock is not None:
             self._remove_dock(dock)
         self._panels.pop(panel_id, None)
         self._dock_widgets.pop(panel_id, None)
         self._panel_specs.pop(panel_id, None)
+        self._disposed_panel_ids.discard(panel_id)
         return widget
 
     def get_panel(self, panel_id: str) -> QWidget | None:
@@ -258,6 +264,7 @@ class PanelsPlugin(QObject):
             dock.deleteLater()
         self._panel_specs.pop(panel_id, None)
         self._panels.pop(panel_id, None)
+        self._disposed_panel_ids.discard(panel_id)
         return widget
 
     def get_dock(self, panel_id: str) -> QDockWidget | None:
