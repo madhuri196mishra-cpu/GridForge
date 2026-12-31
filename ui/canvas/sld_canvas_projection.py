@@ -576,6 +576,25 @@ class SLDCanvasProjection:
             if sample.channel_id != configuration.channel_id:
                 continue
             if (
+                configuration.source_equipment_type is not None
+                and sample.source_equipment_type is not None
+                and configuration.source_equipment_type.strip().casefold()
+                != sample.source_equipment_type.strip().casefold()
+            ):
+                continue
+            if (
+                configuration.timestamp_domain is not None
+                and sample.timestamp_domain is not None
+                and configuration.timestamp_domain != sample.timestamp_domain
+            ):
+                continue
+            if (
+                configuration.producer_id is not None
+                and sample.producer_id is not None
+                and configuration.producer_id != sample.producer_id
+            ):
+                continue
+            if (
                 not sample.available
                 or sample.validity.strip().upper() != "VALID"
                 or sample.quality.strip().upper() != "GOOD"
@@ -597,13 +616,14 @@ class SLDCanvasProjection:
             phase = str(sample.phase).strip().upper()
             phase_text = "" if phase in {"", "NONE", "THREE_PHASE"} else f" {phase}"
             producer = f" · {sample.producer_id}" if sample.producer_id else ""
+            sequence = f" · seq {sample.sample_sequence}" if sample.sample_sequence is not None else ""
             overlays.append(
                 SLDCanvasAnnotation(
                     block_id=f"__live_measurement__:{sample.channel_id}:{node.node_id}",
                     node_id=node.node_id,
                     x=node.x + 70.0,
                     y=node.y + 42.0 + (len(overlays) % 3) * 16.0,
-                    text=f"Live {label}{phase_text}: {numeric:.3f} {unit} [{sample.channel_id}{producer}]",
+                    text=f"Live {label}{phase_text}: {numeric:.3f} {unit} [{sample.channel_id}{producer}{sequence}]",
                     visible=True,
                     layer_id=node.layer_id,
                     layer_visible=node.layer_visible,
@@ -687,6 +707,23 @@ class SLDCanvasProjection:
                 numeric = float(raw)
                 if isfinite(numeric) and numeric > 0.0:
                     fields.append(f"{label}: {numeric:.3f} {unit}")
+            present_profile_fields = {key for key, _, _ in profile if key in read_model.attributes}
+            for parameter in read_model.engineering_parameters:
+                parameter_id = str(parameter.parameter_id).strip()
+                semantic_id = parameter_id.casefold()
+                if parameter.derived or not parameter.unit:
+                    continue
+                if not any(token in semantic_id for token in ("rated", "rating", "nameplate", "interrupting", "burden", "accuracy")):
+                    continue
+                if isinstance(parameter.value, bool) or not isinstance(parameter.value, (int, float)):
+                    continue
+                numeric = float(parameter.value)
+                if not isfinite(numeric) or numeric <= 0.0:
+                    continue
+                if parameter_id in present_profile_fields:
+                    continue
+                label = parameter_id.replace("_", " ").replace("-", " ").title()
+                fields.append(f"{label}: {numeric:.3f} {parameter.unit}")
             if not fields:
                 continue
             overlays.append(
