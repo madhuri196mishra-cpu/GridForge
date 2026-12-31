@@ -145,6 +145,13 @@ class PanelsPlugin(QObject):
             self._initialized = previous_initialized
             raise
 
+    @staticmethod
+    def _dispose_owned_widget(widget: QWidget) -> None:
+        """Invoke an explicit widget-owned release contract when one exists."""
+        dispose = getattr(widget, "dispose", None)
+        if callable(dispose):
+            dispose()
+
     def shutdown(self) -> None:
         # Failed initialization can retain observers while initialized=False.
         # Always attempt exact observer teardown before releasing ownership.
@@ -154,13 +161,35 @@ class PanelsPlugin(QObject):
             teardown()
 
         failures: list[BaseException] = []
-        for dock in reversed(tuple(self._dock_widgets.values())):
+        # Keep every widget/dock registered until its exact owner cleanup and
+        # dock removal succeed. A failed callback remains reachable for retry.
+        for panel_id in reversed(tuple(self._panels)):
+            widget = self._panels.get(panel_id)
+            if widget is None:
+                continue
+            try:
+                self._dispose_owned_widget(widget)
+            except BaseException as exc:
+                failures.append(exc)
+        if failures:
+            raise BaseExceptionGroup(
+                "PanelsPlugin widget disposal incomplete; ownership retained for retry.",
+                failures,
+            )
+
+        for panel_id in reversed(tuple(self._dock_widgets)):
+            dock = self._dock_widgets.get(panel_id)
+            if dock is None:
+                continue
             try:
                 self._remove_dock(dock)
             except BaseException as exc:
                 failures.append(exc)
         if failures:
-            raise BaseExceptionGroup("PanelsPlugin dock teardown failed.", failures)
+            raise BaseExceptionGroup(
+                "PanelsPlugin dock teardown incomplete; ownership retained for retry.",
+                failures,
+            )
         self._dock_widgets.clear()
         self._panels.clear()
         self._panel_specs.clear()
@@ -193,10 +222,20 @@ class PanelsPlugin(QObject):
             raise
 
     def remove_panel(self, panel_id: str) -> QWidget | None:
+        """Dispose and remove one panel while retaining ownership on failure."""
         self._require_initialized()
-        if not isinstance(panel_id, str): raise TypeError("panel_id must be a string.")
-        widget = self._panels.pop(panel_id, None); dock = self._dock_widgets.pop(panel_id, None); self._panel_specs.pop(panel_id, None)
-        if dock is not None: self._remove_dock(dock)
+        if not isinstance(panel_id, str):
+            raise TypeError("panel_id must be a string.")
+        widget = self._panels.get(panel_id)
+        if widget is None:
+            return None
+        self._dispose_owned_widget(widget)
+        dock = self._dock_widgets.get(panel_id)
+        if dock is not None:
+            self._remove_dock(dock)
+        self._panels.pop(panel_id, None)
+        self._dock_widgets.pop(panel_id, None)
+        self._panel_specs.pop(panel_id, None)
         return widget
 
     def get_panel(self, panel_id: str) -> QWidget | None:
