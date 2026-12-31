@@ -749,7 +749,11 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
             diagnostics = tuple(snapshot.diagnostics)
             summaries.append(
                 f"{str(binding.study_id)[:8]}: {state}."
-                + ((" Diagnostics: " + " | ".join(diagnostics)) if diagnostics else " No breaker-timing or dependency diagnostics.")
+                + (
+                    (" Diagnostics: " + " | ".join(diagnostics))
+                    if diagnostics
+                    else " No coordination diagnostics; breaker evidence is assessed only where an explicit breaker association exists."
+                )
             )
         if _active_project_scope(self._application) == project_scope:
             suffix = (
