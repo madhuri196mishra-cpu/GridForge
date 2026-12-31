@@ -527,10 +527,10 @@ class SLDEditor(QWidget):
                     count = getattr(widget, "count", None)
                     page_at = getattr(widget, "widget", None)
                     if callable(count) and callable(page_at):
-                        candidates.extend(
-                            page_at(index) for index in range(count())
-                            if isinstance(page_at(index), QWidget)
-                        )
+                        for index in range(count()):
+                            page = page_at(index)
+                            if isinstance(page, QWidget):
+                                candidates.append(page)
                 for candidate in candidates:
                     if id(candidate) in seen:
                         continue
