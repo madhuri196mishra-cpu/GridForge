@@ -849,3 +849,19 @@ Recorded `audit/OPEN_PR_CONTRIBUTION_RECONCILIATION_2026-12-28.md` (commit e7b35
 ## 2026-12-31 — WB-112 Element List external binding ownership
 
 - ElementListPanelWidget now initializes its selection domain and document activator explicitly, retains the exact selection signal object used for its callback, and exposes owner-scoped unbind_selection_manager() plus idempotent dispose(). Disposal clears only the panel's external selection/document bindings and read-only row projection; it does not mutate engineering state. New bindings are rejected after disposal. The actual composition/panel-host invocation path still requires reconciliation, and Qt event-loop acceptance remains pending.
+
+
+## 2026-12-31 — WB-112 complete panel/editor ownership consolidation
+
+- PanelsPlugin now owns disposal of undetached panels, tracks successful widget disposal separately from dock removal and preserves failed steps for retry. detach_panel() explicitly transfers widget ownership rather than disposing the widget.
+- SLDEditor now disposes SLDDocumentTabs and adopted SLD Region widget cleanup hooks. Project Explorer, Equipment Browser, Properties, Element List and Messages panel release contracts are invoked by the actual SLD editor owner.
+- StudyEditor now disposes its adopted Explorer/Inspector/diagnostic Region widgets; StudyInspector disposes its adopted dashboard/authoring/command widgets and exact tab callback. Study Cases retains its existing retryable timer teardown.
+- PanelManager / PanelInstance remain logical panel lifecycle authorities only; they do not own Qt widgets. No global or blanket signal disconnect was introduced.
+- Source implementation consolidated; Qt event-loop, failure-injection and memory-retention acceptance remain pending. See audit/WB_112_COMPLETE_PANEL_EDITOR_LIFECYCLE_2026-12-31.md.
+
+## 2026-12-31 — TCC Protection Coordination Workbench foundation
+
+- Reused the existing Core IEC/IEEE TCC read model, Application curve read service and Protection coordination result read models.
+- ProtectionTCCPanel now uses true base-10 QLogValueAxis axes and keeps physical current/operating-time values in plotted series. It aggregates configured inverse-time curves from multiple selected relays while retaining relay/element identity in the legend.
+- TCC panel disposal now disconnects its exact selection callback idempotently and releases retained Application/selection references.
+- The full SLD/TCC split workspace, bidirectional SLD selection, fuse/breaker/recloser/motor characteristic providers, device operating bands, phase/ground controls, fault-scenario workflow and TCC report/export remain open. Source-only; no numerical or GUI acceptance.
