@@ -128,7 +128,13 @@ class PanelsPlugin(QObject):
                     ) from exc
             failures: list[BaseException] = []
             for panel_id in reversed(created_ids):
+                widget = self._panels.get(panel_id)
                 dock = self._dock_widgets.get(panel_id)
+                if widget is not None:
+                    try:
+                        self._dispose_panel(panel_id, widget)
+                    except BaseException as cleanup_exc:
+                        failures.append(cleanup_exc)
                 if dock is not None:
                     try:
                         self._remove_dock(dock)
