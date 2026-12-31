@@ -653,15 +653,8 @@ class SLDCanvasProjection:
                 ("rated_voltage_kv", "Rated voltage", "kV"),
                 ("rated_current_a", "Rated current", "A"),
             ),
-            "BREAKER": (
-                ("voltage_kv", "Rated voltage", "kV"),
-                ("current_a", "Rated current", "A"),
-                ("interrupting_ka", "Interrupting rating", "kA"),
-            ),
-            "DISCONNECTOR": (
-                ("voltage_kv", "Rated voltage", "kV"),
-                ("rated_current_a", "Rated current", "A"),
-            ),
+            "BREAKER": (("interrupting_ka", "Interrupting rating", "kA"),),
+            "DISCONNECTOR": (("rated_current_a", "Rated current", "A"),),
             "FUSE": (
                 ("rated_voltage_v", "Rated voltage", "V"),
                 ("rated_current_a", "Rated current", "A"),
@@ -689,6 +682,13 @@ class SLDCanvasProjection:
                 ("rated_primary_voltage_kv", "Primary rated voltage", "kV"),
                 ("rated_secondary_voltage_v", "Secondary rated voltage", "V"),
                 ("rated_burden_va", "Burden", "VA"),
+            ),
+            "GRID": (("nominal_voltage_kv", "Nominal voltage", "kV"),),
+            "SOLAR": (("p_max_mw", "Maximum active power", "MW"),),
+            "BATTERY": (
+                ("max_charge_mw", "Maximum charge power", "MW"),
+                ("max_discharge_mw", "Maximum discharge power", "MW"),
+                ("energy_capacity_mwh", "Energy capacity", "MWh"),
             ),
         }
         overlays: list[SLDCanvasAnnotation] = []
