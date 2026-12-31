@@ -90,6 +90,7 @@ class SLDDocumentTabs(QWidget):
         for callback in (activate, new_document, close_document):
             if not callable(callback):
                 raise TypeError("SLD document tab callbacks must be callable.")
+        self.unbind()
         self._document_manager = document_manager
         self._activate_callback = activate
         self._new_callback = new_document
