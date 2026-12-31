@@ -135,7 +135,7 @@ class ProtectionTCCPanel(QGroupBox):
         self._application = application
         self._selection_manager = selection_manager
         self._disposed = False
-        self._summary =("Select an ANSI 51 or 51N relay with complete settings.", self)
+        self._summary = QLabel("Select an ANSI 51 or 51N relay with complete settings.", self)
         self._summary.setWordWrap(True)
         _accessible(self._summary, "Protection TCC status", "Explains the selected relay and the availability or limitations of its time-current characteristic data.", focusable=False)
         self._chart = QChart()
