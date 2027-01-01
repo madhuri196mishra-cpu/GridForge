@@ -281,6 +281,8 @@ class ProtectionZonePanel(QGroupBox):
         self._delete.setEnabled(False)
         self._commission.setEnabled(False)
         if scope is None:
+            self._feeder_root.clear()
+            self._feeder_root.addItem("Select exact feeder-root terminal", None)
             self._membership_catalogs = {"relay": (), "element": (), "binding": (), "breaker": ()}
             self._render_membership_catalogs()
             self._status.setText("No active project; Protection zone authoring is unavailable.")
