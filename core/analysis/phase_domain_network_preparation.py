@@ -36,6 +36,7 @@ class PhaseDomainAdmittanceSnapshot:
     earth_reference_node_ids: tuple[str, ...]
     branch_ids: tuple[str, ...]
     diagnostics: tuple[str, ...] = ()
+    ideal_switch_connection_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         ids = tuple(self.node_ids)
@@ -52,6 +53,10 @@ class PhaseDomainAdmittanceSnapshot:
         object.__setattr__(self, "earth_reference_node_ids", tuple(self.earth_reference_node_ids))
         object.__setattr__(self, "branch_ids", tuple(self.branch_ids))
         object.__setattr__(self, "diagnostics", tuple(self.diagnostics))
+        switch_ids = tuple(self.ideal_switch_connection_ids)
+        if len(switch_ids) != len(set(switch_ids)) or any(not isinstance(value, str) or not value.strip() for value in switch_ids):
+            raise ValueError("ideal_switch_connection_ids must contain unique canonical connection identities.")
+        object.__setattr__(self, "ideal_switch_connection_ids", switch_ids)
 
 
 class _DisjointSet:
@@ -114,8 +119,18 @@ def assemble_phase_domain_admittance(
     nodes = {item.node_id: item for item in graph.nodes}
     earth_ids = tuple(sorted(x.node_id for x in graph.nodes if x.kind is PhaseDomainNodeKind.EARTH_REFERENCE))
     sets = _DisjointSet(tuple(sorted(nodes)))
+    # Preserve ideal Breaker pole paths as explicit MNA constraints. Contracting
+    # them into a single node loses the exact interrupting current multiplier.
+    # Other ideal continuity/bond paths remain contracted as before.
+    ideal_switch_connection_ids = tuple(sorted(
+        edge.connection_id for edge in graph.connections
+        if edge.in_service and edge.impedance_ohm == 0j
+        and isinstance(edge.source_reference, str)
+        and edge.source_reference.startswith("BREAKER-INTERNAL:")
+    ))
+    ideal_switch_ids = set(ideal_switch_connection_ids)
     for edge in graph.connections:
-        if edge.in_service and edge.impedance_ohm == 0j:
+        if edge.in_service and edge.impedance_ohm == 0j and edge.connection_id not in ideal_switch_ids:
             sets.union(edge.from_node_id, edge.to_node_id)
 
     earth_roots = {sets.find(node_id) for node_id in earth_ids}
@@ -255,6 +270,7 @@ def assemble_phase_domain_admittance(
         earth_reference_node_ids=earth_ids,
         branch_ids=tuple(sorted(expected_branches)),
         diagnostics=tuple(diagnostics),
+        ideal_switch_connection_ids=ideal_switch_connection_ids,
     )
 
 
