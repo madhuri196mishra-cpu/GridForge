@@ -1520,13 +1520,12 @@ class ProtectionConfigurationService:
                     primary = active.get(grading.primary_element_id)
                     backup = active.get(grading.backup_element_id)
                     for element in (primary, backup):
-                        directional = element.settings.get("directional") if isinstance(element.settings, Mapping) else None
-                        if not isinstance(directional, Mapping) or not bool(directional.get("enabled", False)):
+                        if not str(element.function_code).strip().upper().startswith("67"):
                             raise DomainError(
                                 code="PROTECTION_ZONE_DIRECTIONAL_FUNCTION_REQUIRED",
-                                message="Both primary and backup functions require configured directional protection for a directional grading relationship.",
+                                message="Both primary and backup members of a directional grading relationship must be configured ANSI 67 directional functions.",
                                 details={"zone_id": zone.zone_id, "element_id": element.element_id,
-                                         "scenario_id": grading.scenario_id},
+                                         "function_code": element.function_code, "scenario_id": grading.scenario_id},
                             )
                 if not zone.directional_grading:
                     raise DomainError(
@@ -1553,7 +1552,9 @@ class ProtectionConfigurationService:
                     if (
                         evidence.topology_revision != current_revision
                         or live_rating is None
+                        or live_voltage is None
                         or not isfinite(float(live_rating))
+                        or not isfinite(float(live_voltage))
                         or abs(float(live_rating) - evidence.interrupting_rating_ka_rms) > 1e-9
                         or (live_voltage is not None and abs(float(live_voltage) - evidence.voltage_kv) > 1e-6)
                         or evidence.fault_current_ka_rms > evidence.interrupting_rating_ka_rms
