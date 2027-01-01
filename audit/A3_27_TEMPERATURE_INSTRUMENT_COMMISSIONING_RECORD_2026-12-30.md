@@ -64,3 +64,11 @@ Source fetch-back and static source inspection only. No tests, imports, compilat
 - UI wiring, save/reopen, project-switch, clone/fork, tests, accessibility and engineering acceptance remain pending. Source-only integration; no tests/imports/compilation/CI/runtime/GUI/numerical checks run.
 
 - Evidence completeness correction: the immutable snapshot now includes the active acquisition profile definition, runtime adapter identity/registration, channel quality/validity/freshness and physical source, plus sampling-filter profile parameters/revision or an explicit no-filter state. Approval requires a present, non-expired calibration record and a registered adapter with a GOOD/VALID fresh sample.
+
+
+## WB-133 — Instrumentation workspace commissioning actions (2027-01-01)
+- Added an instrument selector and explicit **Approve current evidence** / **Revoke approval** actions to the existing Instrumentation workspace; no separate commissioning workspace or duplicate inventory was introduced.
+- The UI delegates directly to `Application.approve_temperature_instrument_commissioning()` and `Application.revoke_temperature_instrument_commissioning()`. Evidence capture, trusted organisational authorization, provider-attestation verification, Edit Mode enforcement, append-only history, transaction compensation and event publication remain Application/service responsibilities.
+- Revocation requires a non-empty reason in the UI. Both actions surface denial/failure without claiming a record was written, and refresh the read projection after a successful Application result.
+- The instrument selector is populated from the detached per-instrument Application read model and retains the selected instrument across refreshes.
+- Source fetch-back only. No imports, compilation, tests, CI, startup, runtime, GUI, keyboard/accessibility or engineering acceptance were run. Provider configuration, save/reopen, project-switch, clone/fork and acceptance remain pending.
