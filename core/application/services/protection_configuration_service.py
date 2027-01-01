@@ -1201,6 +1201,62 @@ class ProtectionConfigurationService:
                 identities.add(value.strip())
         return frozenset(identities)
 
+    @staticmethod
+    def _protection_zone_equipment_components(
+        resolver: ConnectivityResolver,
+        equipment: Any,
+    ) -> tuple[frozenset[TopologyEndpointReference], ...]:
+        """Resolve explicit endpoint components owned by canonical equipment."""
+        if isinstance(equipment, Bus):
+            bus_references = {
+                reference
+                for source, targets in resolver.resolve().topology_adjacency
+                for reference in (source, *targets)
+                if reference.is_bus
+                and reference.bus_reference.object_id == equipment.id
+            }
+            return tuple(
+                frozenset(resolver.topology_component(reference))
+                for reference in sorted(bus_references, key=str)
+            )
+
+        terminals = tuple(getattr(equipment, "terminals", ()))
+        components = []
+        for terminal in terminals:
+            if terminal.owner is not equipment:
+                raise ValueError(
+                    "Equipment terminal owner does not match the canonical equipment identity."
+                )
+            equipment_type = EquipmentType(
+                str(equipment.element_type).strip().lower()
+            )
+            endpoint = EndpointReference.terminal(
+                equipment_type=equipment_type,
+                equipment_id=equipment.id,
+                terminal_role=terminal.role,
+            )
+            components.append(
+                frozenset(
+                    resolver.topology_component(
+                        TopologyEndpointReference.from_terminal(endpoint)
+                    )
+                )
+            )
+        return tuple(components)
+
+    @staticmethod
+    def _protection_zone_binding_component(
+        resolver: ConnectivityResolver,
+        binding: ProtectionMeasurementBinding,
+    ) -> frozenset[TopologyEndpointReference]:
+        endpoint = binding.source_endpoint_reference
+        topology_endpoint = (
+            TopologyEndpointReference.from_bus(endpoint)
+            if endpoint.is_bus
+            else TopologyEndpointReference.from_terminal(endpoint)
+        )
+        return frozenset(resolver.topology_component(topology_endpoint))
+
     def _validate_protection_zone_target(
         self, zone: ProtectionZoneConfiguration
     ) -> None:
@@ -1261,6 +1317,167 @@ class ProtectionConfigurationService:
                 message="Protection zone trip targets must resolve to active Core Breakers.",
                 details={"zone_id": zone.zone_id, "missing_trip_target_ids": missing_trip_targets},
             )
+
+        if zone.commissioned:
+            state = getattr(network, "state", None)
+            current_revision = getattr(state, "topology_revision", None)
+            if (
+                isinstance(current_revision, bool)
+                or not isinstance(current_revision, int)
+                or zone.topology_revision != current_revision
+            ):
+                raise DomainError(
+                    code="PROTECTION_ZONE_TOPOLOGY_STALE",
+                    message="Protection zone commissioning requires the current authoritative topology revision.",
+                    details={
+                        "zone_id": zone.zone_id,
+                        "recorded_topology_revision": zone.topology_revision,
+                        "current_topology_revision": current_revision,
+                    },
+                )
+
+            member_elements = tuple(
+                active.get(element_id) for element_id in zone.protection_element_ids
+            )
+            expected_trip_targets = set()
+            for element in member_elements:
+                if (
+                    element.action_target_type != "breaker"
+                    or element.action_type not in {"trip", "open"}
+                    or not element.action_target_id
+                ):
+                    raise DomainError(
+                        code="PROTECTION_ZONE_ACTION_MAPPING_INCOMPLETE",
+                        message="Every commissioned zone Protection function must explicitly map to a supported breaker trip/open action.",
+                        details={"zone_id": zone.zone_id, "element_id": element.element_id},
+                    )
+                expected_trip_targets.add(element.action_target_id)
+            if expected_trip_targets != set(zone.trip_target_ids):
+                raise DomainError(
+                    code="PROTECTION_ZONE_TRIP_TARGET_MAPPING_MISMATCH",
+                    message="Commissioned zone trip targets must exactly match its member Protection functions' explicit action targets.",
+                    details={
+                        "zone_id": zone.zone_id,
+                        "configured_trip_target_ids": tuple(sorted(zone.trip_target_ids)),
+                        "protection_action_target_ids": tuple(sorted(expected_trip_targets)),
+                    },
+                )
+
+            bindings = tuple(
+                active.get_measurement_binding(binding_id)
+                for binding_id in zone.measurement_binding_ids
+            )
+            if not bindings or any(
+                binding.measurement_type.strip().lower() != "current"
+                for binding in bindings
+            ):
+                raise DomainError(
+                    code="PROTECTION_ZONE_MEASUREMENT_BOUNDARY_INVALID",
+                    message="A commissioned zone requires current-measurement boundary bindings.",
+                    details={"zone_id": zone.zone_id, "binding_ids": zone.measurement_binding_ids},
+                )
+            diagnostics = self.validate_measurement_binding_associations(network)
+            for binding in bindings:
+                prefix = (
+                    f"binding={binding.binding_id!r}, "
+                    f"element={binding.protection_element_id!r}:"
+                )
+                matching = tuple(
+                    item for item in diagnostics if item.startswith(prefix)
+                )
+                if matching:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_MEASUREMENT_ASSOCIATION_INVALID",
+                        message="A commissioned zone contains a stale or unqualified CT measurement association.",
+                        details={
+                            "zone_id": zone.zone_id,
+                            "binding_id": binding.binding_id,
+                            "diagnostics": matching,
+                        },
+                    )
+
+            bindings_by_element = {
+                element.element_id: tuple(
+                    binding for binding in bindings
+                    if binding.protection_element_id == element.element_id
+                )
+                for element in member_elements
+            }
+            uncovered_elements = tuple(
+                element_id
+                for element_id, element_bindings in bindings_by_element.items()
+                if not element_bindings
+            )
+            if uncovered_elements:
+                raise DomainError(
+                    code="PROTECTION_ZONE_ELEMENT_BOUNDARY_UNCOVERED",
+                    message="Every commissioned Protection function requires an explicit current-measurement boundary binding.",
+                    details={
+                        "zone_id": zone.zone_id,
+                        "protection_element_ids": uncovered_elements,
+                    },
+                )
+
+            try:
+                resolver = ConnectivityResolver(network)
+                protected_components = self._protection_zone_equipment_components(
+                    resolver, protected_object
+                )
+                protected_endpoints = frozenset(
+                    endpoint
+                    for component in protected_components
+                    for endpoint in component
+                )
+                if not protected_endpoints:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_PROTECTED_OBJECT_UNCONNECTED",
+                        message="The protected object has no explicit endpoint in the authoritative topology graph.",
+                        details={
+                            "zone_id": zone.zone_id,
+                            "protected_object_id": zone.protected_object_id,
+                        },
+                    )
+                for binding in bindings:
+                    binding_component = self._protection_zone_binding_component(
+                        resolver, binding
+                    )
+                    if not binding_component.intersection(protected_endpoints):
+                        raise DomainError(
+                            code="PROTECTION_ZONE_MEASUREMENT_OUTSIDE_BOUNDARY",
+                            message="A commissioned CT measurement boundary is not electrically connected to the declared protected object.",
+                            details={
+                                "zone_id": zone.zone_id,
+                                "binding_id": binding.binding_id,
+                                "protection_element_id": binding.protection_element_id,
+                                "protected_object_id": zone.protected_object_id,
+                            },
+                        )
+                for breaker_id in zone.trip_target_ids:
+                    breaker = network.get_by_identity(breaker_id)
+                    breaker_components = self._protection_zone_equipment_components(
+                        resolver, breaker
+                    )
+                    if not any(
+                        component.intersection(protected_endpoints)
+                        for component in breaker_components
+                    ):
+                        raise DomainError(
+                            code="PROTECTION_ZONE_TRIP_PATH_UNREACHABLE",
+                            message="A declared breaker trip target has no explicit electrical terminal path to the protected object's topology component.",
+                            details={
+                                "zone_id": zone.zone_id,
+                                "breaker_id": breaker_id,
+                                "protected_object_id": zone.protected_object_id,
+                            },
+                        )
+            except DomainError:
+                raise
+            except (TypeError, ValueError, KeyError, AttributeError, RuntimeError) as exc:
+                raise DomainError(
+                    code="PROTECTION_ZONE_TOPOLOGY_RESOLUTION_FAILED",
+                    message="Protection zone endpoint reachability could not be proven from the authoritative Core topology.",
+                    details={"zone_id": zone.zone_id, "reason": str(exc)},
+                ) from exc
 
     @staticmethod
     def _protection_zone_result(
