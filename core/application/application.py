@@ -11359,6 +11359,17 @@ class Application:
             return ()
         return tuple(configuration.elements)
 
+    def prepare_protection_zone_commissioning(self, zone: Any) -> Any:
+        """Return a detached, evidence-complete Protection Zone candidate.
+
+        Persistence remains an explicit UpdateProtectionZoneCommand transaction.
+        """
+        self._ensure_active()
+        service = getattr(self, "protection_configuration_service", None)
+        if service is None or not callable(getattr(service, "prepare_protection_zone_commissioning", None)):
+            raise RuntimeError("Protection Zone commissioning service is unavailable.")
+        return service.prepare_protection_zone_commissioning(zone)
+
     def read_protection_zones(self) -> tuple[Any, ...]:
         """Return immutable Protection zones from the active project's configuration."""
         lifecycle = self.project_lifecycle
