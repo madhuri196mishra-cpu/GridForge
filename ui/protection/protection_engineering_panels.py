@@ -376,16 +376,22 @@ class ProtectionTCCPanel(QGroupBox):
 
     def _calculate_provider_characteristic(
         self, provider_id: str, relay_id: str, curve_read_model: Any,
-        model: Any, project_scope: tuple[str, int],
+        model: Any, project_scope: tuple[str, int], configuration: Any = None,
     ) -> Any:
         """Request one exact relay characteristic from the selected plugin provider."""
         from core.protection.tcc_provider_contract import (
             TCCCharacteristicRequest, TCCDeviceFamily, TCCScalarInput, TCCTextInput,
         )
+        target_type = str(getattr(configuration, "action_target_type", "") or "").strip().lower()
+        target_id = getattr(configuration, "action_target_id", None)
+        has_sld_target = (
+            target_type in {"breaker", "switch", "disconnector", "fuse", "motor"}
+            and isinstance(target_id, str) and bool(target_id.strip())
+        )
         fingerprint = "|".join((
             project_scope[0], str(project_scope[1]), relay_id,
             str(curve_read_model.element_id), str(curve_read_model.function_code),
-            str(model.curve_standard), str(model.curve),
+            target_type, str(target_id or ""), str(model.curve_standard), str(model.curve),
             format(float(model.pickup), ".17g"), format(float(model.time_dial), ".17g"),
         ))
         request = TCCCharacteristicRequest(
@@ -402,7 +408,7 @@ class ProtectionTCCPanel(QGroupBox):
                 TCCTextInput("ansi_function_code", str(curve_read_model.function_code)),
                 TCCTextInput("curve_standard", str(model.curve_standard)),
                 TCCTextInput("curve_family", str(model.curve)),
-            ),
+            ) + ((TCCTextInput("sld_equipment_id", target_id.strip()), TCCTextInput("sld_action_target_type", target_type)) if has_sld_target else ()),
         )
         registry = getattr(self._application, "tcc_provider_registry", None)
         if registry is None:
@@ -862,11 +868,13 @@ class ProtectionTCCPanel(QGroupBox):
                     )
                 continue
             model = curve_read_model.curve
+            configuration = configuration_by_id.get(str(curve_read_model.element_id))
             provider_result = None
             if selected_provider_id:
                 try:
                     provider_result = self._calculate_provider_characteristic(
-                        str(selected_provider_id), relay_id, curve_read_model, model, project_scope
+                        str(selected_provider_id), relay_id, curve_read_model, model,
+                        project_scope, configuration,
                     )
                 except Exception as exc:
                     notices.append(
@@ -882,7 +890,6 @@ class ProtectionTCCPanel(QGroupBox):
             )
             element_id = f"{relay_id}/{curve_read_model.element_id}"
             chart_points[element_id] = []
-            configuration = configuration_by_id.get(str(curve_read_model.element_id))
             target_type = str(getattr(configuration, "action_target_type", "") or "").strip().lower()
             target_id = getattr(configuration, "action_target_id", None)
             curve_sld_targets[element_id] = (
@@ -896,6 +903,10 @@ class ProtectionTCCPanel(QGroupBox):
             )
             if isfinite(float(model.pickup)) and float(model.pickup) > 0.0:
                 pickup_annotations.append((element_id, code, float(model.pickup)))
+            if curve_sld_targets[element_id] == relay_id:
+                notices.append(
+                    f"{curve_read_model.element_id}: no explicit SLD trip-device association; linked selection requires exact shared identity."
+                )
             if provider_result is None:
                 samples = tuple(
                     (float(point.multiple), float(point.current), float(point.time))
