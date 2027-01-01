@@ -1,8 +1,7 @@
 """Immutable provider contracts for device-specific TCC characteristics.
 
-Provider implementations belong to validated plugins, not Core. This module
-defines data contracts only; it owns no coefficients, equations, registry,
-persistence, device identity registry, or presentation behavior.
+Provider implementations belong to validated plugins, not Core. Core owns
+validated data contracts only; no device physics, coefficients or curve data.
 """
 from __future__ import annotations
 
@@ -10,6 +9,7 @@ from dataclasses import dataclass
 from enum import Enum
 from math import isfinite
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlparse
 
 
 class TCCDeviceFamily(str, Enum):
@@ -38,6 +38,29 @@ def _required_text(value: str, name: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class TCCSourceEvidence:
+    evidence_id: str
+    manufacturer: str
+    equipment_model: str
+    document_title: str
+    document_revision: str
+    page_reference: str
+    curve_reference: str
+    source_uri: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("evidence_id", "manufacturer", "equipment_model", "document_title",
+                     "document_revision", "page_reference", "curve_reference"):
+            object.__setattr__(self, name, _required_text(getattr(self, name), name))
+        if self.source_uri is not None:
+            uri = _required_text(self.source_uri, "source_uri")
+            parsed = urlparse(uri)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError("source_uri must be an absolute HTTP(S) URI.")
+            object.__setattr__(self, "source_uri", uri)
+
+
+@dataclass(frozen=True, slots=True)
 class TCCScalarInput:
     name: str
     value: float
@@ -56,6 +79,10 @@ class TCCCharacteristicRequest:
     configuration_revision: str
     device_family: TCCDeviceFamily
     inputs: tuple[TCCScalarInput, ...]
+    manufacturer: str | None = None
+    equipment_model: str | None = None
+    characteristic_id: str | None = None
+    catalogue_revision: str | None = None
 
     def __post_init__(self) -> None:
         for field in ("device_id", "project_id", "configuration_revision"):
@@ -67,10 +94,17 @@ class TCCCharacteristicRequest:
         values = tuple(self.inputs)
         if any(not isinstance(item, TCCScalarInput) for item in values):
             raise TypeError("inputs must contain TCCScalarInput values.")
-        names = [item.name.casefold() for item in values]
-        if len(names) != len(set(names)):
+        if len({item.name.casefold() for item in values}) != len(values):
             raise ValueError("provider input names must be unique.")
         object.__setattr__(self, "inputs", values)
+        optional = ("manufacturer", "equipment_model", "characteristic_id", "catalogue_revision")
+        for field in optional:
+            value = getattr(self, field)
+            if value is not None:
+                object.__setattr__(self, field, _required_text(value, field))
+        supplied = [getattr(self, field) is not None for field in optional]
+        if any(supplied) and not all(supplied):
+            raise ValueError("Manufacturer, model, characteristic and catalogue revision must be supplied together.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,11 +139,14 @@ class TCCCharacteristicResult:
     points: tuple[TCCCharacteristicPoint, ...]
     operating_band: tuple[TCCOperatingBand, ...] = ()
     source_evidence_ids: tuple[str, ...] = ()
+    source_evidence: tuple[TCCSourceEvidence, ...] = ()
 
     def __post_init__(self) -> None:
         for field in ("provider_id", "provider_version", "standard", "characteristic_id"):
             object.__setattr__(self, field, _required_text(getattr(self, field), field))
-        for field, expected in (("points", TCCCharacteristicPoint), ("operating_band", TCCOperatingBand)):
+        for field, expected in (("points", TCCCharacteristicPoint),
+                                ("operating_band", TCCOperatingBand),
+                                ("source_evidence", TCCSourceEvidence)):
             value = getattr(self, field)
             if not isinstance(value, (tuple, list)):
                 raise TypeError(f"{field} must be a tuple or list.")
@@ -127,10 +164,15 @@ class TCCCharacteristicResult:
             band.current_a != point.current_a for point, band in zip(self.points, self.operating_band)
         ):
             raise ValueError("operating-band currents must match curve-point currents.")
-        evidence = tuple(self.source_evidence_ids)
-        if any(not isinstance(item, str) or not item.strip() for item in evidence):
-            raise ValueError("source evidence identifiers must be non-empty strings.")
-        object.__setattr__(self, "source_evidence_ids", tuple(item.strip() for item in evidence))
+        ids = tuple(_required_text(item, "source_evidence_id") for item in self.source_evidence_ids)
+        detailed = tuple(item.evidence_id for item in self.source_evidence)
+        if len(set(ids)) != len(ids) or len(set(detailed)) != len(detailed):
+            raise ValueError("source evidence identifiers must be unique.")
+        if detailed and ids and set(detailed) != set(ids):
+            raise ValueError("detailed source evidence must match source_evidence_ids.")
+        if detailed and not ids:
+            ids = detailed
+        object.__setattr__(self, "source_evidence_ids", ids)
 
 
 @runtime_checkable
@@ -144,12 +186,11 @@ class TCCCharacteristicProvider(Protocol):
     @property
     def supported_families(self) -> frozenset[TCCDeviceFamily]: ...
 
-    def calculate(self, request: TCCCharacteristicRequest) -> TCCCharacteristicResult:
-        """Return a validated characteristic or raise an actionable diagnostic."""
+    def calculate(self, request: TCCCharacteristicRequest) -> TCCCharacteristicResult: ...
 
 
 __all__ = [
-    "TCCDeviceFamily", "TCCScalarInput", "TCCCharacteristicRequest",
-    "TCCCharacteristicPoint", "TCCOperatingBand", "TCCCharacteristicResult",
-    "TCCCharacteristicProvider",
+    "TCCDeviceFamily", "TCCSourceEvidence", "TCCScalarInput",
+    "TCCCharacteristicRequest", "TCCCharacteristicPoint", "TCCOperatingBand",
+    "TCCCharacteristicResult", "TCCCharacteristicProvider",
 ]
