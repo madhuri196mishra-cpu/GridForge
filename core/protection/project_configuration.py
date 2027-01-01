@@ -476,12 +476,12 @@ class ProtectionZoneDirectionalOperatingEvidence:
             raise ValueError("ANSI 67 characteristic angle/tolerance is outside the supported range.")
         if any(not isinstance(getattr(self, name), bool) for name in ("pickup", "operate", "trip_request", "blocked", "valid")):
             raise TypeError("ANSI 67 decision states must be booleans.")
-        if not self.valid or self.blocked or not self.pickup:
-            raise ValueError("Commissionable ANSI 67 evidence requires a valid, unblocked directional pickup.")
-        if self.direction == "FORWARD" and not (self.operate and self.trip_request):
+        if not self.valid or self.blocked:
+            raise ValueError("Commissionable ANSI 67 evidence requires a valid, unblocked directional evaluation.")
+        if self.direction == "FORWARD" and self.pickup and not (self.operate and self.trip_request):
             raise ValueError("Forward ANSI 67 pickup must preserve the actual operate/trip decision.")
-        if self.direction != "FORWARD" and (self.operate or self.trip_request):
-            raise ValueError("Reverse/indeterminate ANSI 67 evidence cannot assert operation or trip.")
+        if (not self.pickup or self.direction != "FORWARD") and (self.operate or self.trip_request):
+            raise ValueError("ANSI 67 cannot assert operation/trip without forward direction and current pickup.")
 
     @classmethod
     def from_decision(cls, *, decision: Any, scenario_id: str, topology_revision: int) -> "ProtectionZoneDirectionalOperatingEvidence":
