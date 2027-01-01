@@ -907,34 +907,8 @@ class DirectionalRelay(RelayBase):
 
         self._last_pickup = pickup
 
-        # --------------------------------------------------------------
-        # Pickup absent
-        # --------------------------------------------------------------
-
-        if not pickup:
-
-            self._direction = None
-
-            decision = ProtectionDecision.no_operation(
-                relay_id=self.relay_id,
-                function_code=self.FUNCTION_CODE,
-                function_id=self.element_id,
-                reason=(
-                    "Directional overcurrent pickup "
-                    "criterion is not satisfied."
-                ),
-                timestamp=timestamp,
-                metadata={
-                    "current": current,
-                    "current_magnitude": abs(current),
-                    "pickup_setting": self.pickup,
-                    "direction": None,
-                },
-            )
-
-            self._last_decision = decision
-
-            return decision
+        # Direction and polarization are evaluated even below pickup so
+        # Study evidence can distinguish measured direction from operate/trip.
 
         # --------------------------------------------------------------
         # Directional phase-angle evaluation
@@ -1025,6 +999,18 @@ class DirectionalRelay(RelayBase):
                 else "INDETERMINATE_DEADBAND"
             ),
         }
+
+        if not pickup:
+            decision = ProtectionDecision.no_operation(
+                relay_id=self.relay_id,
+                function_code=self.FUNCTION_CODE,
+                function_id=self.element_id,
+                reason="Polarized direction was evaluated, but the ANSI 67 current pickup criterion is not satisfied.",
+                timestamp=timestamp,
+                metadata=metadata,
+            )
+            self._last_decision = decision
+            return decision
 
         # --------------------------------------------------------------
         # Reverse direction
