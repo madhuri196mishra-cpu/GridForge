@@ -1606,6 +1606,7 @@ class ProtectionConfigurationService:
                 # and backup function must have one valid scenario-bound decision
                 # with its own CT/PT-CVT phasors, polarity/reference basis and
                 # measured directional comparator result.
+                scenarios_by_id = {scenario.scenario_id: scenario for scenario in study.fault_scenarios}
                 operating_by_element_scenario: dict[tuple[str, str], list[Any]] = {}
                 for item in zone.directional_operating_evidence:
                     operating_by_element_scenario.setdefault((item.element_id, item.scenario_id), []).append(item)
