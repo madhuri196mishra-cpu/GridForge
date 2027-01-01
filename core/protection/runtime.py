@@ -161,6 +161,95 @@ class ProtectionRuntime:
             configuration_identity=id(self._configuration),
             runtime_identity=id(self),
         )
+    def issue_scenario_directional_snapshot(
+        self,
+        *,
+        capability: object,
+        element_id: str,
+        scenario_id: str,
+        topology_revision: int,
+        evaluation_time: float,
+        voltage_channel_id: str,
+        current_channel_id: str,
+        voltage_channel: Any,
+        current_channel: Any,
+        voltage_value: complex,
+        current_value: complex,
+    ) -> _AuthoritativeDirectionalSnapshot:
+        """Seal a coherent pair of calculated Protection Study phasors.
+
+        Scenario samples are solver-derived quantities. They must not be
+        represented as GOOD-quality live telemetry or assigned fabricated
+        acquisition timestamps/sequences. Their separate scenario identity
+        and captured topology revision are carried in the sealed snapshot.
+        """
+        if self._snapshot_issuance_capability is None or capability is not self._snapshot_issuance_capability:
+            raise PermissionError("Directional scenario snapshot issuance requires the owning Application capability.")
+        if self._composed_configuration_snapshot is None or not self.configuration_matches_composition:
+            raise RuntimeError("Directional scenario snapshot issuance requires the active composed configuration.")
+        if self._composed_equipment_state_snapshot is None or not self.equipment_state_matches_composition:
+            raise RuntimeError("Directional scenario snapshot issuance requires unchanged composed equipment state.")
+        if not isinstance(scenario_id, str) or not scenario_id.strip():
+            raise ValueError("scenario_id must be a non-empty canonical identity.")
+        if isinstance(topology_revision, bool) or not isinstance(topology_revision, int) or topology_revision < 0:
+            raise ValueError("topology_revision must be a non-negative integer.")
+        if isinstance(evaluation_time, bool) or not math.isfinite(float(evaluation_time)) or float(evaluation_time) < 0.0:
+            raise ValueError("evaluation_time must be finite and non-negative.")
+        if topology_revision != self._network.state.topology_revision:
+            raise RuntimeError("Directional scenario snapshot topology revision is stale.")
+        element = next((item for item in self._configuration.elements if item.element_id == element_id), None)
+        if element is None or not element.enabled or str(element.function_code).strip().upper() != "67":
+            raise ValueError("Directional scenario element is not an enabled ANSI 67 element in this runtime.")
+        if element.input_channel_ids.get("voltage") != voltage_channel_id or element.input_channel_ids.get("current") != current_channel_id:
+            raise ValueError("Directional scenario channel IDs do not match configured element bindings.")
+        if self._channels.get(voltage_channel_id) is not voltage_channel or self._channels.get(current_channel_id) is not current_channel:
+            raise ValueError("Directional scenario channels do not belong to this composed runtime.")
+        if voltage_channel is current_channel or voltage_channel_id == current_channel_id:
+            raise ValueError("Directional voltage and current channels must be distinct.")
+        polarization = element.settings.get("directional_polarization")
+        if not isinstance(polarization, Mapping) or polarization.get("schema") != 2:
+            raise ValueError("ANSI 67 scenario requires the persisted schema-2 directional polarization contract.")
+        current_phase = str(getattr(current_channel.phase, "value", current_channel.phase)).strip().upper()
+        voltage_pair = str(getattr(voltage_channel.phase, "value", voltage_channel.phase)).strip().upper()
+        if current_phase != polarization.get("current_phase") or voltage_pair != polarization.get("voltage_phase_pair"):
+            raise ValueError("ANSI 67 scenario phase identities do not match configured CT/PT-CVT channels.")
+        if not isinstance(voltage_value, complex) or not isinstance(current_value, complex):
+            raise TypeError("Directional scenario requires complex voltage and current phasors.")
+        for name, value in (("voltage", voltage_value), ("current", current_value)):
+            if not math.isfinite(value.real) or not math.isfinite(value.imag) or abs(value) == 0.0:
+                raise ValueError(f"Directional scenario {name} phasor must be finite and nonzero.")
+        return _AuthoritativeDirectionalSnapshot(
+            _seal=_DIRECTIONAL_SNAPSHOT_SEAL,
+            _issuer=self._snapshot_issuer,
+            element_id=element_id,
+            voltage_value=voltage_value,
+            current_value=current_value,
+            voltage_angle=math.degrees(math.atan2(voltage_value.imag, voltage_value.real)),
+            current_angle=math.degrees(math.atan2(current_value.imag, current_value.real)),
+            voltage_channel_id=voltage_channel_id,
+            current_channel_id=current_channel_id,
+            voltage_channel_identity=id(voltage_channel),
+            current_channel_identity=id(current_channel),
+            sample_timestamp=float(evaluation_time),
+            sample_timestamp_domain="PROTECTION_STUDY_SCENARIO",
+            acquisition_frame_id=f"PROTECTION_STUDY_SCENARIO:{scenario_id.strip()}",
+            voltage_reference_basis_id=directional_reference_basis_id(voltage_channel),
+            current_reference_basis_id=directional_reference_basis_id(current_channel),
+            current_phase=current_phase,
+            voltage_phase_pair=voltage_pair,
+            characteristic=str(polarization["characteristic"]),
+            forward_angle_deg=float(polarization["forward_angle_deg"]),
+            operating_tolerance_deg=float(polarization["operating_tolerance_deg"]),
+            voltage_sample_sequence=None,
+            current_sample_sequence=None,
+            project_id=self._project_id,
+            activation_generation=self._activation_generation,
+            configuration_identity=id(self._configuration),
+            runtime_identity=id(self),
+            scenario_id=scenario_id.strip(),
+            topology_revision=topology_revision,
+        )
+
     @property
     def snapshot_issuer(self) -> object:
         """Opaque per-runtime identity token for validating issued snapshots."""
