@@ -39,6 +39,7 @@ from core.protection.project_configuration import (
     ProtectionFunctionConfiguration,
     DifferentialProtectionSchemeConfiguration,
     ProtectionZoneConfiguration,
+    ProtectionZoneDirectionalOperatingEvidence,
     ProtectionProjectConfiguration,
 )
 
@@ -46,12 +47,15 @@ from core.protection.project_configuration import (
 class ProtectionConfigurationService:
     """Own mutable project association state without owning physical equipment."""
 
-    def __init__(self, configuration: ProtectionProjectConfiguration, network_provider: Callable[[], Network | None] | None = None, measurement_channel_provider: Callable[[], Mapping[str, MeasurementChannel]] | None = None) -> None:
+    def __init__(self, configuration: ProtectionProjectConfiguration, network_provider: Callable[[], Network | None] | None = None, measurement_channel_provider: Callable[[], Mapping[str, MeasurementChannel]] | None = None, protection_study_result_provider: Callable[[str], Any] | None = None) -> None:
         self._configuration: ProtectionProjectConfiguration | None = None
         if network_provider is not None and not callable(network_provider): raise TypeError("network_provider must be callable.")
         if measurement_channel_provider is not None and not callable(measurement_channel_provider): raise TypeError("measurement_channel_provider must be callable.")
+        if protection_study_result_provider is not None and not callable(protection_study_result_provider): raise TypeError("protection_study_result_provider must be callable.")
         self._network_provider = network_provider
-        self._measurement_channel_provider = measurement_channel_provider; self.activate(configuration)
+        self._measurement_channel_provider = measurement_channel_provider
+        self._protection_study_result_provider = protection_study_result_provider
+        self.activate(configuration)
 
     @property
     def configuration(self) -> ProtectionProjectConfiguration | None: return self._configuration
@@ -1463,6 +1467,256 @@ class ProtectionConfigurationService:
                         message="The protected object has no explicit endpoint in the authoritative topology graph.",
                         details={"zone_id": zone.zone_id, "protected_object_id": zone.protected_object_id},
                     )
+                # The feeder root is an authored, exact topology endpoint.
+                # Reuse the canonical snapshot resolver; never infer upstream from
+                # display order, equipment names or unordered connectivity sets.
+                snapshot = getattr(network, "topology_snapshot", None)
+                if snapshot is None or zone.feeder_root_endpoint is None:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_FEEDER_ROOT_UNAVAILABLE",
+                        message="Commissioning requires a current topology snapshot and explicit feeder-root endpoint.",
+                        details={"zone_id": zone.zone_id},
+                    )
+                try:
+                    feeder_sequence = snapshot.resolve_ct_feeder_sequence(zone.feeder_root_endpoint)
+                except (TypeError, ValueError) as exc:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_FEEDER_SEQUENCE_INVALID",
+                        message="The authored feeder root does not resolve to one unambiguous ordered CT sequence.",
+                        details={"zone_id": zone.zone_id, "reason": str(exc)},
+                    ) from exc
+                if (
+                    feeder_sequence.project_id != active.project_id
+                    or feeder_sequence.topology_revision != current_revision
+                    or feeder_sequence.activation_generation != getattr(snapshot, "activation_generation", None)
+                ):
+                    raise DomainError(
+                        code="PROTECTION_ZONE_FEEDER_SEQUENCE_STALE",
+                        message="Resolved CT feeder sequence provenance does not match the active project topology.",
+                        details={"zone_id": zone.zone_id, "sequence_revision": feeder_sequence.topology_revision,
+                                 "current_revision": current_revision},
+                    )
+                resolved_ct_ids = tuple(step.equipment_id for step in feeder_sequence.steps)
+                if resolved_ct_ids != zone.expected_ct_sequence_ids:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_CT_SEQUENCE_MISMATCH",
+                        message="Commissioned CT order must exactly match the ordered feeder-root topology resolution.",
+                        details={"zone_id": zone.zone_id, "configured_ct_sequence": zone.expected_ct_sequence_ids,
+                                 "resolved_ct_sequence": resolved_ct_ids},
+                    )
+                bound_ct_ids = {binding.instrument_id for binding in bindings}
+                if set(resolved_ct_ids) != bound_ct_ids:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_CT_SEQUENCE_BINDING_MISMATCH",
+                        message="The ordered feeder CT sequence must cover exactly the zone's commissioned CT bindings.",
+                        details={"zone_id": zone.zone_id, "sequence_ct_ids": resolved_ct_ids,
+                                 "bound_ct_ids": tuple(sorted(bound_ct_ids))},
+                    )
+
+                # Directional grading is explicit, pairwise and scenario-bound.
+                for grading in zone.directional_grading:
+                    if grading.primary_element_id not in member_element_ids or grading.backup_element_id not in member_element_ids:
+                        raise DomainError(
+                            code="PROTECTION_ZONE_GRADING_MEMBER_INVALID",
+                            message="Directional grading relationships must reference two Protection elements in this zone.",
+                            details={"zone_id": zone.zone_id, "evidence_id": grading.evidence_id},
+                        )
+                    primary = active.get(grading.primary_element_id)
+                    backup = active.get(grading.backup_element_id)
+                    for element in (primary, backup):
+                        if not str(element.function_code).strip().upper().startswith("67"):
+                            raise DomainError(
+                                code="PROTECTION_ZONE_DIRECTIONAL_FUNCTION_REQUIRED",
+                                message="Both primary and backup members of a directional grading relationship must be configured ANSI 67 directional functions.",
+                                details={"zone_id": zone.zone_id, "element_id": element.element_id,
+                                         "function_code": element.function_code, "scenario_id": grading.scenario_id},
+                            )
+                if not zone.directional_grading:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_GRADING_EVIDENCE_MISSING",
+                        message="Commissioning requires explicit primary/backup directional grading evidence.",
+                        details={"zone_id": zone.zone_id},
+                    )
+
+                # Bind the authored grading assertions to the authoritative
+                # Protection Study fault-scenario grades. A stored margin is
+                # not accepted as proof unless it matches a completed study.
+                if self._protection_study_result_provider is None:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_STUDY_EVIDENCE_UNAVAILABLE",
+                        message="Directional grading commissioning requires the active-project Protection Study result provider.",
+                        details={"zone_id": zone.zone_id},
+                    )
+                study = self._protection_study_result_provider(active.project_id)
+                if (
+                    study is None
+                    or getattr(study, "project_id", None) != active.project_id
+                    or getattr(study, "topology_revision", None) != current_revision
+                    or getattr(study, "measurement_snapshot_evaluated", True)
+                    or not getattr(study, "fault_scenarios", ())
+                ):
+                    raise DomainError(
+                        code="PROTECTION_ZONE_STUDY_EVIDENCE_STALE",
+                        message="A current, project-matched Protection Study with explicit fault scenarios is required.",
+                        details={"zone_id": zone.zone_id, "project_id": active.project_id,
+                                 "topology_revision": current_revision},
+                    )
+                # ANSI 67 is an instantaneous directional element in this
+                # contract. Do not pretend the 51/51N inverse-time CTI grader
+                # produced a time margin for two ANSI 67 functions.
+                for relationship in zone.directional_grading:
+                    if relationship.minimum_margin_s != 0.0 or relationship.evaluated_margin_s != 0.0:
+                        raise DomainError(
+                            code="PROTECTION_ZONE_DIRECTIONAL_TIME_MARGIN_UNSUPPORTED",
+                            message="ANSI 67 directional selectivity is validated from actual phasor decisions; inverse-time CTI margins are not attributed to instantaneous ANSI 67 elements.",
+                            details={"zone_id": zone.zone_id, "primary_element_id": relationship.primary_element_id,
+                                     "backup_element_id": relationship.backup_element_id,
+                                     "scenario_id": relationship.scenario_id},
+                        )
+
+                # Require actual ANSI 67 operating decisions, not merely
+                # authored forward/reverse grading relationships. Each primary
+                # and backup function must have one valid scenario-bound decision
+                # with its own CT/PT-CVT phasors, polarity/reference basis and
+                # measured directional comparator result.
+                scenarios_by_id = {scenario.scenario_id: scenario for scenario in study.fault_scenarios}
+                operating_by_element_scenario: dict[tuple[str, str], list[Any]] = {}
+                for item in zone.directional_operating_evidence:
+                    operating_by_element_scenario.setdefault((item.element_id, item.scenario_id), []).append(item)
+                expected_operating_keys = {
+                    (element_id, relationship.scenario_id)
+                    for relationship in zone.directional_grading
+                    for element_id in (relationship.primary_element_id, relationship.backup_element_id)
+                }
+                if set(operating_by_element_scenario) != expected_operating_keys or any(
+                    len(items) != 1 for items in operating_by_element_scenario.values()
+                ):
+                    raise DomainError(
+                        code="PROTECTION_ZONE_DIRECTIONAL_OPERATING_COVERAGE_INVALID",
+                        message="Every primary and backup ANSI 67 function requires exactly one actual operating/polarization evidence record for each graded fault scenario.",
+                        details={"zone_id": zone.zone_id,
+                                 "expected_element_scenario_keys": tuple(sorted(expected_operating_keys)),
+                                 "actual_element_scenario_keys": tuple(sorted(operating_by_element_scenario))},
+                    )
+                for relationship in zone.directional_grading:
+                    scenario_result = scenarios_by_id.get(relationship.scenario_id)
+                    if scenario_result is None or not scenario_result.relay_evaluation_completed:
+                        raise DomainError(
+                            code="PROTECTION_ZONE_DIRECTIONAL_SCENARIO_NOT_EVALUATED",
+                            message="ANSI 67 evidence requires a completed relay evaluation for the exact fault scenario.",
+                            details={"zone_id": zone.zone_id, "scenario_id": relationship.scenario_id},
+                        )
+                    for element_id in (relationship.primary_element_id, relationship.backup_element_id):
+                        matching_decisions = tuple(
+                            decision for decision in scenario_result.execution.decisions
+                            if str(decision.element_id) == element_id
+                            and str(decision.function_code).strip().upper() == "67"
+                        )
+                        if len(matching_decisions) != 1:
+                            raise DomainError(
+                                code="PROTECTION_ZONE_DIRECTIONAL_DECISION_MISSING",
+                                message="Each graded ANSI 67 element must have exactly one actual Protection Study decision in its scenario.",
+                                details={"zone_id": zone.zone_id, "element_id": element_id,
+                                         "scenario_id": relationship.scenario_id,
+                                         "matching_decisions": len(matching_decisions)},
+                            )
+                        try:
+                            recomputed_operating = ProtectionZoneDirectionalOperatingEvidence.from_decision(
+                                decision=matching_decisions[0],
+                                scenario_id=relationship.scenario_id,
+                                topology_revision=current_revision,
+                            )
+                        except (KeyError, TypeError, ValueError) as exc:
+                            raise DomainError(
+                                code="PROTECTION_ZONE_DIRECTIONAL_OPERATING_EVIDENCE_INVALID",
+                                message="ANSI 67 decision lacks valid scenario-bound phasor, polarity, channel or directional operating evidence.",
+                                details={"zone_id": zone.zone_id, "element_id": element_id,
+                                         "scenario_id": relationship.scenario_id, "reason": str(exc)},
+                            ) from exc
+                        persisted = operating_by_element_scenario[(element_id, relationship.scenario_id)][0]
+                        if recomputed_operating != persisted or recomputed_operating.direction != relationship.direction:
+                            raise DomainError(
+                                code="PROTECTION_ZONE_DIRECTIONAL_OPERATING_EVIDENCE_TAMPERED",
+                                message="Persisted ANSI 67 operating/polarization evidence does not match the actual Study decision and authored grading direction.",
+                                details={"zone_id": zone.zone_id, "element_id": element_id,
+                                         "scenario_id": relationship.scenario_id,
+                                         "actual_direction": recomputed_operating.direction,
+                                         "graded_direction": relationship.direction},
+                            )
+
+                # Compare study evidence with the live Breaker rating and the
+                # current topology. The evidence record uses symmetrical RMS kA;
+                # it is not interchangeable with peak/asymmetrical duty.
+                duty_by_breaker_scenario: dict[tuple[str, str], list[Any]] = {}
+                for item in zone.breaker_duty_evidence:
+                    duty_by_breaker_scenario.setdefault((item.breaker_id, item.scenario_id), []).append(item)
+                expected_duty_keys = {
+                    (breaker_id, scenario.scenario_id)
+                    for breaker_id in zone.trip_target_ids
+                    for scenario in study.fault_scenarios
+                }
+                if set(duty_by_breaker_scenario) != expected_duty_keys or any(
+                    len(items) != 1 for items in duty_by_breaker_scenario.values()
+                ):
+                    raise DomainError(
+                        code="PROTECTION_ZONE_BREAKER_DUTY_COVERAGE_INVALID",
+                        message="Every trip breaker requires exactly one study-derived duty record for every current fault scenario.",
+                        details={"zone_id": zone.zone_id,
+                                 "expected_breaker_scenario_keys": tuple(sorted(expected_duty_keys)),
+                                 "actual_breaker_scenario_keys": tuple(sorted(duty_by_breaker_scenario))},
+                    )
+                scenarios_by_id = {scenario.scenario_id: scenario for scenario in study.fault_scenarios}
+                for (breaker_id, scenario_id), records in duty_by_breaker_scenario.items():
+                    evidence = records[0]
+                    breaker = network.get_by_identity(breaker_id)
+                    live_rating = getattr(breaker, "interrupting_ka", None)
+                    live_voltage = getattr(breaker, "voltage_kv", None)
+                    if (
+                        breaker is None
+                        or getattr(breaker, "element_type", "").casefold() != "breaker"
+                        or live_rating is None
+                        or live_voltage is None
+                        or not isfinite(float(live_rating))
+                        or not isfinite(float(live_voltage))
+                        or evidence.topology_revision != current_revision
+                        or evidence.study_id != str(study.study_id)
+                        or evidence.scenario_id != scenario_id
+                        or not evidence.study_derived
+                        or abs(float(live_rating) - evidence.interrupting_rating_ka_rms) > 1e-9
+                        or abs(float(live_voltage) - evidence.voltage_kv) > 1e-6
+                    ):
+                        raise DomainError(
+                            code="PROTECTION_ZONE_BREAKER_DUTY_EVIDENCE_INVALID",
+                            message="Breaker duty must be study-derived from exact terminal conductor identities and match the live breaker rating and voltage.",
+                            details={"zone_id": zone.zone_id, "breaker_id": breaker_id,
+                                     "scenario_id": scenario_id, "evidence_id": evidence.evidence_id,
+                                     "live_interrupting_ka": live_rating, "live_voltage_kv": live_voltage},
+                        )
+                    try:
+                        recomputed = type(evidence).from_fault_scenario(
+                            breaker_id=breaker_id,
+                            terminal_role=evidence.terminal_role,
+                            conductor_ids=evidence.conductor_ids,
+                            study_result=study,
+                            scenario=scenarios_by_id[scenario_id],
+                            interrupting_rating_ka_rms=float(live_rating),
+                            voltage_kv=float(live_voltage),
+                        )
+                    except (KeyError, TypeError, ValueError) as exc:
+                        raise DomainError(
+                            code="PROTECTION_ZONE_BREAKER_DUTY_SOURCE_INVALID",
+                            message="Authoritative short-circuit conductor evidence is missing, ambiguous or inconsistent for this breaker terminal.",
+                            details={"zone_id": zone.zone_id, "breaker_id": breaker_id,
+                                     "scenario_id": scenario_id, "reason": str(exc)},
+                        ) from exc
+                    if recomputed != evidence:
+                        raise DomainError(
+                            code="PROTECTION_ZONE_BREAKER_DUTY_EVIDENCE_TAMPERED",
+                            message="Persisted breaker duty does not exactly match the current authoritative short-circuit conductor records.",
+                            details={"zone_id": zone.zone_id, "breaker_id": breaker_id,
+                                     "scenario_id": scenario_id, "evidence_id": evidence.evidence_id},
+                        )
+
                 for binding in bindings:
                     binding_component = self._protection_zone_binding_component(
                         resolver, binding
@@ -1521,6 +1775,143 @@ class ProtectionConfigurationService:
                 "relay_ids": zone.relay_ids,
                 "trip_target_ids": zone.trip_target_ids,
             },
+        )
+
+    def prepare_protection_zone_commissioning(
+        self, zone: ProtectionZoneConfiguration
+    ) -> ProtectionZoneConfiguration:
+        """Build a detached commissioning candidate from the active Study and Core evidence.
+
+        This method does not mutate project configuration. The caller must submit
+        the returned candidate through UpdateProtectionZoneCommand; the normal
+        transactional service path recomputes and revalidates every evidence item.
+        """
+        if not isinstance(zone, ProtectionZoneConfiguration):
+            raise TypeError("zone must be ProtectionZoneConfiguration.")
+        active = self._require_configuration()
+        if zone.project_id != active.project_id:
+            raise DomainError(
+                code="PROTECTION_ZONE_PROJECT_MISMATCH",
+                message="Protection zone commissioning candidate belongs to another project.",
+                details={"zone_id": zone.zone_id, "zone_project_id": zone.project_id, "active_project_id": active.project_id},
+            )
+        if self._protection_study_result_provider is None:
+            raise DomainError(
+                code="PROTECTION_ZONE_STUDY_EVIDENCE_UNAVAILABLE",
+                message="Commissioning requires the active-project Protection Study result provider.",
+                details={"zone_id": zone.zone_id},
+            )
+        study = self._protection_study_result_provider(active.project_id)
+        network = self._network_provider() if self._network_provider is not None else None
+        if (
+            study is None or network is None
+            or getattr(study, "project_id", None) != active.project_id
+            or getattr(study, "topology_revision", None) != getattr(network, "topology_revision", None)
+            or getattr(study, "measurement_snapshot_evaluated", True)
+            or not getattr(study, "fault_scenarios", ())
+        ):
+            raise DomainError(
+                code="PROTECTION_ZONE_STUDY_EVIDENCE_STALE",
+                message="A current project-matched Protection Study with completed fault scenarios is required.",
+                details={"zone_id": zone.zone_id, "project_id": active.project_id},
+            )
+        scenarios_by_id = {item.scenario_id: item for item in study.fault_scenarios}
+        operating: dict[tuple[str, str], ProtectionZoneDirectionalOperatingEvidence] = {}
+        for relationship in zone.directional_grading:
+            scenario = scenarios_by_id.get(relationship.scenario_id)
+            if scenario is None or not scenario.relay_evaluation_completed:
+                raise DomainError(
+                    code="PROTECTION_ZONE_DIRECTIONAL_SCENARIO_NOT_EVALUATED",
+                    message="The selected grading scenario has no completed relay evaluation.",
+                    details={"zone_id": zone.zone_id, "scenario_id": relationship.scenario_id},
+                )
+            for element_id in (relationship.primary_element_id, relationship.backup_element_id):
+                decisions = tuple(
+                    decision for decision in scenario.execution.decisions
+                    if str(decision.element_id) == element_id
+                    and str(decision.function_code).strip().upper() == "67"
+                )
+                if len(decisions) != 1:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_DIRECTIONAL_DECISION_MISSING",
+                        message="Exactly one actual ANSI 67 decision is required for each graded element/scenario.",
+                        details={"zone_id": zone.zone_id, "element_id": element_id,
+                                 "scenario_id": relationship.scenario_id, "decision_count": len(decisions)},
+                    )
+                try:
+                    evidence = ProtectionZoneDirectionalOperatingEvidence.from_decision(
+                        decision=decisions[0], scenario_id=relationship.scenario_id,
+                        topology_revision=study.topology_revision,
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_DIRECTIONAL_OPERATING_EVIDENCE_INVALID",
+                        message="Actual ANSI 67 operating/polarization evidence is incomplete or invalid.",
+                        details={"zone_id": zone.zone_id, "element_id": element_id,
+                                 "scenario_id": relationship.scenario_id, "reason": str(exc)},
+                    ) from exc
+                if evidence.direction != relationship.direction:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_DIRECTIONAL_DIRECTION_MISMATCH",
+                        message="Measured ANSI 67 direction does not match the authored grading relationship.",
+                        details={"zone_id": zone.zone_id, "element_id": element_id,
+                                 "scenario_id": relationship.scenario_id,
+                                 "measured_direction": evidence.direction,
+                                 "graded_direction": relationship.direction},
+                    )
+                operating[(element_id, relationship.scenario_id)] = evidence
+
+        duty_records: list[Any] = []
+        for breaker_id in zone.trip_target_ids:
+            breaker = network.get_by_identity(breaker_id)
+            rating = getattr(breaker, "interrupting_ka", None)
+            voltage = getattr(breaker, "voltage_kv", None)
+            if breaker is None or rating is None or voltage is None:
+                raise DomainError(
+                    code="PROTECTION_ZONE_BREAKER_RATING_UNAVAILABLE",
+                    message="Every trip target requires live Breaker interrupting and voltage ratings.",
+                    details={"zone_id": zone.zone_id, "breaker_id": breaker_id},
+                )
+            for scenario in study.fault_scenarios:
+                result = scenario.short_circuit_result
+                records = tuple(getattr(result, "conductor_currents", {}).values())
+                phase_records: dict[str, list[Any]] = {"A": [], "B": [], "C": []}
+                for record in records:
+                    if (
+                        record.equipment_id == breaker_id
+                        and record.equipment_type.casefold() == "breaker"
+                        and record.terminal_role == "FROM"
+                        and record.phase_or_sequence in phase_records
+                    ):
+                        phase_records[record.phase_or_sequence].append(record)
+                if any(len(phase_records[phase]) != 1 for phase in ("A", "B", "C")):
+                    raise DomainError(
+                        code="PROTECTION_ZONE_BREAKER_TERMINAL_CURRENT_MISSING",
+                        message="The Study must emit exactly one exact FROM-terminal conductor current for each Breaker phase.",
+                        details={"zone_id": zone.zone_id, "breaker_id": breaker_id,
+                                 "scenario_id": scenario.scenario_id,
+                                 "phase_counts": {phase: len(items) for phase, items in phase_records.items()}},
+                    )
+                conductor_ids = {phase: phase_records[phase][0].conductor_id for phase in ("A", "B", "C")}
+                try:
+                    duty_records.append(BreakerInterruptingDutyEvidence.from_fault_scenario(
+                        breaker_id=breaker_id, terminal_role="FROM", conductor_ids=conductor_ids,
+                        study_result=study, scenario=scenario,
+                        interrupting_rating_ka_rms=float(rating), voltage_kv=float(voltage),
+                    ))
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_BREAKER_DUTY_SOURCE_INVALID",
+                        message="Exact Breaker terminal conductor evidence cannot establish interrupting duty.",
+                        details={"zone_id": zone.zone_id, "breaker_id": breaker_id,
+                                 "scenario_id": scenario.scenario_id, "reason": str(exc)},
+                    ) from exc
+        return replace(
+            zone,
+            directional_operating_evidence=tuple(operating[key] for key in sorted(operating)),
+            breaker_duty_evidence=tuple(duty_records),
+            enabled=False,
+            commissioned=True,
         )
 
     def create_protection_zone(
