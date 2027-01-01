@@ -1417,12 +1417,26 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                     if diagnostic:
                         refused.append(f"{getattr(item, 'element_id', 'unknown')}: {diagnostic}")
                     continue
-                device_id = f"{item.relay_id}:{item.element_id}"
+                configuration = configuration_by_id.get(str(item.element_id))
+                target_type = str(getattr(configuration, "action_target_type", "") or "").strip().lower()
+                target_id = getattr(configuration, "action_target_id", None)
+                has_sld_target = (
+                    target_type in {"breaker", "switch", "disconnector", "fuse", "motor"}
+                    and isinstance(target_id, str) and bool(target_id.strip())
+                )
+                device_id = str(item.relay_id)
                 fingerprint = "|".join((
-                    project_scope[0], str(project_scope[1]), device_id,
-                    str(item.function_code), str(model.curve_standard), str(model.curve),
+                    project_scope[0], str(project_scope[1]), device_id, str(item.element_id),
+                    str(item.function_code), target_type, str(target_id or ""),
+                    str(model.curve_standard), str(model.curve),
                     format(float(model.pickup), ".17g"), format(float(model.time_dial), ".17g"),
                 ))
+                attributes = (
+                    TCCTextInput("protection_function_id", str(item.element_id)),
+                    TCCTextInput("ansi_function_code", str(item.function_code)),
+                    TCCTextInput("curve_standard", str(model.curve_standard)),
+                    TCCTextInput("curve_family", str(model.curve)),
+                ) + ((TCCTextInput("sld_equipment_id", target_id.strip()), TCCTextInput("sld_action_target_type", target_type)) if has_sld_target else ())
                 request = TCCCharacteristicRequest(
                     device_id=device_id,
                     project_id=project_scope[0],
@@ -1432,21 +1446,11 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                         TCCScalarInput("pickup_current", float(model.pickup), "A"),
                         TCCScalarInput("time_dial", float(model.time_dial), "1"),
                     ),
-                    attributes=(
-                        TCCTextInput("protection_function_id", str(item.element_id)),
-                        TCCTextInput("ansi_function_code", str(item.function_code)),
-                        TCCTextInput("curve_standard", str(model.curve_standard)),
-                        TCCTextInput("curve_family", str(model.curve)),
-                    ),
+                    attributes=attributes,
                 )
                 characteristic = registry.calculate(request, provider_id=provider_id)
-                configuration = configuration_by_id.get(str(item.element_id))
-                target_type = str(
-                    getattr(configuration, "action_target_type", "") or ""
-                ).strip().lower()
-                target_id = getattr(configuration, "action_target_id", None)
                 breaker_id = (
-                    str(target_id).strip()
+                    target_id.strip()
                     if target_type in {"breaker", "circuit_breaker", "circuit-breaker"}
                     and isinstance(target_id, str) and target_id.strip()
                     else None
@@ -1457,6 +1461,7 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                     characteristic=characteristic,
                     function_id=str(item.element_id),
                     breaker_id=breaker_id,
+                    equipment_id=target_id.strip() if has_sld_target else None,
                 ))
         except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
             if _active_project_scope(self._application) == project_scope:
@@ -1582,10 +1587,11 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
             series = QLineSeries()
             evidence_ids = tuple(getattr(curve.characteristic, "source_evidence_ids", ()) or ())
             evidence_label = f" · evidence {', '.join(evidence_ids)}" if evidence_ids else " · source evidence not supplied"
+            equipment_label = f" · SLD equipment {curve.equipment_id}" if curve.equipment_id else " · SLD equipment association unavailable"
             series.setName(
                 f"{study_label} · TCC {curve.device_id} · "
                 f"{curve.characteristic.standard} {curve.characteristic.characteristic_id}"
-                + evidence_label
+                + equipment_label + evidence_label
             )
             self._plot.addSeries(series)
             series.attachAxis(self._plot_x_axis)
