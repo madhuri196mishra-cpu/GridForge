@@ -936,8 +936,8 @@ class ProtectionTCCPanel(QGroupBox):
                     )
             for multiple, current_a, operating_time_s in samples:
                 band = band_by_current.get(current_a)
-                minimum_time = self._number(band.minimum_time_s) if band is not None else "—"
-                maximum_time = self._number(band.maximum_time_s) if band is not None else "—"
+                minimum_time = f"{float(band.minimum_time_s):.6g}" if band is not None else "—"
+                maximum_time = f"{float(band.maximum_time_s):.6g}" if band is not None else "—"
                 rows.append((
                     element_id, curve_label, f"{multiple:.4g}", f"{current_a:.6g}",
                     "∞" if operating_time_s == float("inf") else f"{operating_time_s:.6g}",
