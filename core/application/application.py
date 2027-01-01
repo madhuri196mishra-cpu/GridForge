@@ -3656,6 +3656,51 @@ class Application:
                         decision,
                     )
 
+        # Seal calculated ANSI 67 phasor pairs from this detached scenario.
+        # These snapshots are explicitly distinct from live acquisition frames.
+        directional_snapshots: dict[str, Any] = {}
+        for element_configuration in configuration.elements:
+            if not element_configuration.enabled or str(element_configuration.function_code).strip().upper() != "67":
+                continue
+            element_id = str(element_configuration.element_id)
+            element_inputs = snapshots_by_element.get(element_id, {})
+            voltage_id = element_configuration.input_channel_ids.get("voltage")
+            current_id = element_configuration.input_channel_ids.get("current")
+            voltage_snapshot = element_inputs.get("voltage")
+            current_snapshot = element_inputs.get("current")
+            if (
+                not isinstance(voltage_id, str) or not isinstance(current_id, str)
+                or not isinstance(voltage_snapshot, Mapping) or not isinstance(current_snapshot, Mapping)
+                or voltage_snapshot.get("channel_id") != voltage_id
+                or current_snapshot.get("channel_id") != current_id
+                or not isinstance(voltage_snapshot.get("value"), complex)
+                or not isinstance(current_snapshot.get("value"), complex)
+            ):
+                diagnostics.append(
+                    f"scenario={scenario_id!r}, element={element_id!r}: ANSI 67 requires one validated complex voltage and current phasor from this scenario."
+                )
+                continue
+            try:
+                directional_snapshots[element_id] = runtime.issue_scenario_directional_snapshot(
+                    capability=self._directional_snapshot_issuance_capability,
+                    element_id=element_id,
+                    scenario_id=scenario_id,
+                    topology_revision=network_state.topology_revision,
+                    evaluation_time=evaluation_time,
+                    voltage_channel_id=voltage_id,
+                    current_channel_id=current_id,
+                    voltage_channel=channels[voltage_id],
+                    current_channel=channels[current_id],
+                    voltage_value=voltage_snapshot["value"],
+                    current_value=current_snapshot["value"],
+                )
+            except (KeyError, PermissionError, RuntimeError, TypeError, ValueError) as exc:
+                diagnostics.append(
+                    f"scenario={scenario_id!r}, element={element_id!r}: ANSI 67 scenario snapshot issuance refused: {exc}"
+                )
+        if diagnostics:
+            return ProtectionExecutionResult(diagnostics=tuple(diagnostics))
+
         context_metadata = dict(evaluation_metadata or {})
         context_metadata.update({
             "project_id": project.project_id,
@@ -4628,6 +4673,8 @@ class Application:
             "scenario_measurement_snapshot_kind": "CALCULATED_FAULT_SCENARIO",
             "validated_measurement_snapshots_by_element": MappingProxyType(snapshots_by_element),
             "validated_measurement_snapshot_authority": APPLICATION_MEASUREMENT_SNAPSHOT_AUTHORITY,
+            "directional_measurement_snapshots_by_element": MappingProxyType(directional_snapshots),
+            "directional_snapshot_issuance_capability": runtime.snapshot_issuer,
         })
         context = ProtectionContext(
             time=evaluation_time,
