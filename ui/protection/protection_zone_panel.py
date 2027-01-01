@@ -536,11 +536,12 @@ class ProtectionZonePanel(QGroupBox):
             ct_sequence = tuple(part.strip() for part in self._ct_sequence.text().split(",") if part.strip())
             if len(ct_sequence) != len(set(ct_sequence)):
                 raise ValueError("Ordered CT sequence contains duplicate equipment identities.")
-            grading = self._parse_directional_grading(str(uuid4()))
+            zone_id = str(uuid4())
+            grading = self._parse_directional_grading(zone_id)
             revision = self._application.revision
             topology_revision = revision.topology_revision
             zone = ProtectionZoneConfiguration(
-                zone_id=str(uuid4()),
+                zone_id=zone_id,
                 project_id=scope[0],
                 protected_object_type=target_type,
                 protected_object_id=target_id,
