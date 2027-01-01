@@ -13,6 +13,7 @@ from typing import Any, Mapping
 
 from .protection_measurement_binding import ProtectionMeasurementBinding
 from .residual_current import ResidualCurrentInputConfiguration
+from core.network.topology_endpoint_reference import TopologyEndpointReference
 
 
 def _synchronized(method):
@@ -370,6 +371,85 @@ class DifferentialProtectionSchemeConfiguration:
 
 
 @dataclass(frozen=True, slots=True)
+class ProtectionZoneDirectionalGrading:
+    """Evidence-backed primary/backup directional grading relationship."""
+
+    primary_element_id: str
+    backup_element_id: str
+    direction: str
+    scenario_id: str
+    minimum_margin_s: float
+    evaluated_margin_s: float
+    evidence_id: str
+
+    def __post_init__(self) -> None:
+        for name in ("primary_element_id", "backup_element_id", "scenario_id", "evidence_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a canonical non-empty identity.")
+        if self.primary_element_id == self.backup_element_id:
+            raise ValueError("Primary and backup protection elements must be different.")
+        direction = str(self.direction).strip().upper()
+        if direction not in {"FORWARD", "REVERSE"}:
+            raise ValueError("direction must be FORWARD or REVERSE.")
+        object.__setattr__(self, "direction", direction)
+        for name in ("minimum_margin_s", "evaluated_margin_s"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be a finite non-negative number.")
+        if self.evaluated_margin_s < self.minimum_margin_s:
+            raise ValueError("Evaluated grading margin is below the required minimum.")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"primary_element_id": self.primary_element_id, "backup_element_id": self.backup_element_id,
+                "direction": self.direction, "scenario_id": self.scenario_id,
+                "minimum_margin_s": self.minimum_margin_s, "evaluated_margin_s": self.evaluated_margin_s,
+                "evidence_id": self.evidence_id}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ProtectionZoneDirectionalGrading":
+        return cls(**dict(data))
+
+
+@dataclass(frozen=True, slots=True)
+class BreakerInterruptingDutyEvidence:
+    """Study-referenced breaker interrupting-duty evidence on a declared RMS basis."""
+
+    breaker_id: str
+    study_id: str
+    scenario_id: str
+    topology_revision: int
+    voltage_kv: float
+    fault_current_ka_rms: float
+    interrupting_rating_ka_rms: float
+    evidence_id: str
+
+    def __post_init__(self) -> None:
+        for name in ("breaker_id", "study_id", "scenario_id", "evidence_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a canonical non-empty identity.")
+        if isinstance(self.topology_revision, bool) or not isinstance(self.topology_revision, int) or self.topology_revision < 0:
+            raise ValueError("topology_revision must be a non-negative integer.")
+        for name in ("voltage_kv", "fault_current_ka_rms", "interrupting_rating_ka_rms"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and greater than zero.")
+        if self.fault_current_ka_rms > self.interrupting_rating_ka_rms:
+            raise ValueError("Breaker interrupting rating is below the declared fault duty.")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"breaker_id": self.breaker_id, "study_id": self.study_id, "scenario_id": self.scenario_id,
+                "topology_revision": self.topology_revision, "voltage_kv": self.voltage_kv,
+                "fault_current_ka_rms": self.fault_current_ka_rms,
+                "interrupting_rating_ka_rms": self.interrupting_rating_ka_rms, "evidence_id": self.evidence_id}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "BreakerInterruptingDutyEvidence":
+        return cls(**dict(data))
+
+
+@dataclass(frozen=True, slots=True)
 class ProtectionZoneConfiguration:
     """Project-scoped protection boundary and its explicit relay/measurement membership."""
 
@@ -382,6 +462,10 @@ class ProtectionZoneConfiguration:
     measurement_binding_ids: tuple[str, ...]
     topology_revision: int
     trip_target_ids: tuple[str, ...] = ()
+    feeder_root_endpoint: TopologyEndpointReference | None = None
+    expected_ct_sequence_ids: tuple[str, ...] = ()
+    directional_grading: tuple[ProtectionZoneDirectionalGrading, ...] = ()
+    breaker_duty_evidence: tuple[BreakerInterruptingDutyEvidence, ...] = ()
     enabled: bool = False
     commissioned: bool = False
     metadata: Mapping[str, Any] = field(default_factory=dict)
@@ -402,6 +486,34 @@ class ProtectionZoneConfiguration:
             if len(set(values)) != len(values):
                 raise ValueError(f"{name} cannot contain duplicate identities.")
             object.__setattr__(self, name, values)
+        if self.feeder_root_endpoint is not None and not isinstance(self.feeder_root_endpoint, TopologyEndpointReference):
+            raise TypeError("feeder_root_endpoint must be a TopologyEndpointReference or None.")
+        sequence = tuple(self.expected_ct_sequence_ids)
+        if any(not isinstance(value, str) or not value.strip() or value != value.strip() for value in sequence):
+            raise ValueError("expected_ct_sequence_ids must contain canonical identities.")
+        if len(sequence) != len(set(sequence)):
+            raise ValueError("expected_ct_sequence_ids cannot contain duplicates.")
+        object.__setattr__(self, "expected_ct_sequence_ids", sequence)
+        grading = tuple(self.directional_grading)
+        if any(not isinstance(item, ProtectionZoneDirectionalGrading) for item in grading):
+            raise TypeError("directional_grading must contain ProtectionZoneDirectionalGrading records.")
+        if len({(item.primary_element_id, item.backup_element_id, item.scenario_id) for item in grading}) != len(grading):
+            raise ValueError("directional_grading cannot contain duplicate primary/backup/scenario relationships.")
+        object.__setattr__(self, "directional_grading", grading)
+        duty = tuple(self.breaker_duty_evidence)
+        if any(not isinstance(item, BreakerInterruptingDutyEvidence) for item in duty):
+            raise TypeError("breaker_duty_evidence must contain BreakerInterruptingDutyEvidence records.")
+        if len({(item.breaker_id, item.scenario_id) for item in duty}) != len(duty):
+            raise ValueError("breaker_duty_evidence cannot contain duplicate breaker/scenario records.")
+        object.__setattr__(self, "breaker_duty_evidence", duty)
+        if self.commissioned and self.feeder_root_endpoint is None:
+            raise ValueError("A commissioned protection zone requires an explicit feeder-root endpoint.")
+        if self.commissioned and not self.expected_ct_sequence_ids:
+            raise ValueError("A commissioned protection zone requires an ordered CT sequence.")
+        if self.commissioned and not self.directional_grading:
+            raise ValueError("A commissioned protection zone requires directional grading evidence.")
+        if self.commissioned and not self.breaker_duty_evidence:
+            raise ValueError("A commissioned protection zone requires breaker interrupting-duty evidence.")
         if not self.relay_ids or not self.protection_element_ids:
             raise ValueError("A protection zone requires at least one relay and one configured protection element.")
         if isinstance(self.topology_revision, bool) or not isinstance(self.topology_revision, int) or self.topology_revision < 0:
@@ -432,6 +544,10 @@ class ProtectionZoneConfiguration:
             "measurement_binding_ids": list(self.measurement_binding_ids),
             "topology_revision": self.topology_revision,
             "trip_target_ids": list(self.trip_target_ids),
+            "feeder_root_endpoint": self.feeder_root_endpoint.to_dict() if self.feeder_root_endpoint is not None else None,
+            "expected_ct_sequence_ids": list(self.expected_ct_sequence_ids),
+            "directional_grading": [item.to_dict() for item in self.directional_grading],
+            "breaker_duty_evidence": [item.to_dict() for item in self.breaker_duty_evidence],
             "enabled": self.enabled,
             "commissioned": self.commissioned,
             "metadata": _thaw_value(self.metadata),
@@ -451,6 +567,10 @@ class ProtectionZoneConfiguration:
             measurement_binding_ids=tuple(data.get("measurement_binding_ids", ())),
             topology_revision=data["topology_revision"],
             trip_target_ids=tuple(data.get("trip_target_ids", ())),
+            feeder_root_endpoint=(TopologyEndpointReference.from_dict(data["feeder_root_endpoint"]) if data.get("feeder_root_endpoint") is not None else None),
+            expected_ct_sequence_ids=tuple(data.get("expected_ct_sequence_ids", ())),
+            directional_grading=tuple(ProtectionZoneDirectionalGrading.from_dict(item) for item in data.get("directional_grading", ())),
+            breaker_duty_evidence=tuple(BreakerInterruptingDutyEvidence.from_dict(item) for item in data.get("breaker_duty_evidence", ())),
             enabled=data.get("enabled", False),
             commissioned=data.get("commissioned", False),
             metadata=dict(data.get("metadata") or {}),
