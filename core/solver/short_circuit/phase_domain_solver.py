@@ -746,7 +746,7 @@ class PhaseDomainShortCircuitSolver:
         # contracted ideal continuity network so their Lagrange multipliers
         # remain available as physical pole currents.
         for connection_id in snapshot.ideal_switch_connection_ids:
-            edge = case.graph.connection(connection_id)
+            edge = next(item for item in case.graph.connections if item.connection_id == connection_id)
             i = snapshot.source_node_to_index[edge.from_node_id]
             j = snapshot.source_node_to_index[edge.to_node_id]
             if i is None or j is None or i == j:
