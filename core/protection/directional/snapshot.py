@@ -124,5 +124,9 @@ class _AuthoritativeDirectionalSnapshot:
     activation_generation: int
     configuration_identity: int
     runtime_identity: int
+    # Present only for detached Protection Study scenario phasors. These are
+    # calculated study quantities, not live telemetry/acquisition frames.
+    scenario_id: str | None = None
+    topology_revision: int | None = None
 
 __all__ = []
