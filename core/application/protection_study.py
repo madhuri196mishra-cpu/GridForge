@@ -831,6 +831,7 @@ class ProtectionStudyHandler:
                     lifecycle.network,
                     active_configuration,
                     activation_generation=request.activation_generation,
+                    snapshot_issuance_capability=application._directional_snapshot_issuance_capability,
                 )
                 try:
                     scenario_runtime.compose(measurement_service.channels)
