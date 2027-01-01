@@ -994,3 +994,12 @@ ProtectionExplorer and ProtectionInspector now retain exact SelectionManager sig
 ### WB-119 — Protection canvas lifecycle — 2027-01-01
 
 **Status: SOURCE CORRECTED; ACCEPTANCE OPEN.** ProtectionGraphicsSurface retains exact SelectionManager and QGraphicsScene signal objects, disconnects only its own callbacks and keeps references if cleanup needs retry. Refresh and bidirectional selection callbacks are fenced after disposal. ProtectionWorkspace public refresh, tool activation, diagnostic navigation, measurement-binding navigation and instrumentation rebinding are fenced after disposal. Remaining Protection child widgets, base canvas teardown and runtime/event-loop acceptance remain open.
+
+
+## 2027-01-01 — TCC recovery refresh against #2022 head f89cfe2
+
+- Re-fetched authoritative PR #2022 at `f89cfe2228cd5c16e9ccd9876e75306419a1c46c` (2,589 commits / 439 changed files) and created a fresh fork integration branch from that exact SHA.
+- WB-114 settings/UI and WB-115 coordination/breaker timing source are represented in current #2022; older shared-file snapshots were not transplanted.
+- Current provider contract, registry and manufacturer catalogue are newer/different than older PR snapshots and were preserved.
+- Added six focused TCC tests covering breaker timing, coordination, provider contract, registry, source evidence and manufacturer catalogue. Tests remain unexecuted.
+- Remaining: registry-driven plugin/device request flow, validated manufacturer operating/tolerance-band rendering, SLD↔TCC synchronization, real provider implementations and engineering acceptance. See `audit/TCC_INTEGRATION_RECOVERY_2027-01-01.md`.
