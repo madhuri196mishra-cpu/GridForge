@@ -8,8 +8,15 @@ from core.application.commands.protection_configuration_commands import (
     UpdateProtectionZoneCommand,
     DeleteProtectionZoneCommand,
 )
-from core.protection.project_configuration import ProtectionZoneConfiguration
+from core.protection.project_configuration import (
+    ProtectionZoneConfiguration,
+    ProtectionZoneDirectionalGrading,
+)
+from core.model import EquipmentType
+from core.model.endpoint_reference import EndpointReference
+from core.network.topology_endpoint_reference import TopologyEndpointReference
 from ui.core.qt import (
+    QComboBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -44,6 +51,15 @@ class ProtectionZonePanel(QGroupBox):
         self._target_id = QLineEdit(self)
         self._target_id.setObjectName("ProtectionZoneTargetIdentity")
         self._target_id.setPlaceholderText("Exact Core object identity")
+        self._feeder_root = QComboBox(self)
+        self._feeder_root.setObjectName("ProtectionZoneFeederRootEndpoint")
+        self._feeder_root.addItem("Select exact feeder-root terminal", None)
+        self._ct_sequence = QLineEdit(self)
+        self._ct_sequence.setObjectName("ProtectionZoneOrderedCTSequence")
+        self._ct_sequence.setPlaceholderText("Ordered CT equipment IDs, comma-separated from feeder root")
+        self._directional_grading = QLineEdit(self)
+        self._directional_grading.setObjectName("ProtectionZoneDirectionalGrading")
+        self._directional_grading.setPlaceholderText("primary|backup|FORWARD|scenario|min-margin-s|evaluated-margin-s; ...")
         self._relay_ids = self._membership_list("ProtectionZoneRelayMembership")
         self._element_ids = self._membership_list("ProtectionZoneElementMembership")
         self._binding_ids = self._membership_list("ProtectionZoneMeasurementMembership")
@@ -55,6 +71,9 @@ class ProtectionZonePanel(QGroupBox):
         form = QFormLayout()
         form.addRow("Protected object type", self._target_type)
         form.addRow("Protected object ID", self._target_id)
+        form.addRow("Feeder root (exact topology terminal)", self._feeder_root)
+        form.addRow("Ordered CT sequence", self._ct_sequence)
+        form.addRow("Directional grading records", self._directional_grading)
         form.addRow("Relay membership (select all that apply)", self._relay_ids)
         form.addRow("Protection elements (select all that apply)", self._element_ids)
         form.addRow("Measurement bindings (optional)", self._binding_ids)
@@ -76,6 +95,16 @@ class ProtectionZonePanel(QGroupBox):
         self._delete.setObjectName("DeleteProtectionZone")
         self._delete.setEnabled(False)
         self._delete.clicked.connect(self._delete_zone)
+        self._commission = QPushButton("Commission from current Protection Study", self)
+        self._commission.setObjectName("CommissionProtectionZone")
+        self._commission.setEnabled(False)
+        self._commission.setAccessibleName("Commission Protection zone from current Protection Study")
+        self._commission.setAccessibleDescription(
+            "Prepare actual ANSI 67 directional operating and polarization evidence, "
+            "exact Breaker terminal current duty evidence, and ordered feeder CT evidence "
+            "from the active project Study, then persist through the Application command manager."
+        )
+        self._commission.clicked.connect(self._commission_zone)
 
         self._table = QTableWidget(0, 8, self)
         self._table.setObjectName("ProtectionZoneInventory")
@@ -101,6 +130,7 @@ class ProtectionZonePanel(QGroupBox):
         actions.addWidget(self._create)
         actions.addWidget(self._update)
         actions.addWidget(self._delete)
+        actions.addWidget(self._commission)
         layout.addLayout(actions)
         layout.addWidget(self._table, 1)
         layout.addWidget(self._status)
@@ -197,6 +227,20 @@ class ProtectionZonePanel(QGroupBox):
                 breaker_catalog[str(item.object_id)] = str(
                     item.labels.get("name") or item.labels.get("label") or item.object_id
                 )
+        self._feeder_root.clear()
+        self._feeder_root.addItem("Select exact feeder-root terminal", None)
+        snapshot = getattr(network, "topology_snapshot", None)
+        if snapshot is not None:
+            for attachment in snapshot.equipment_bus_attachments:
+                endpoint = TopologyEndpointReference.from_terminal(EndpointReference.terminal(
+                    equipment_type=EquipmentType(attachment.equipment_type),
+                    equipment_id=attachment.equipment_id,
+                    terminal_role=attachment.terminal_role,
+                ))
+                self._feeder_root.addItem(
+                    f"{attachment.equipment_type}:{attachment.equipment_id}:{attachment.terminal_role} → {attachment.bus_id}",
+                    endpoint,
+                )
         self._membership_catalogs = {
             "relay": tuple(sorted(relay_ids.items())),
             "element": tuple(sorted(element_catalog.items())),
@@ -234,6 +278,7 @@ class ProtectionZonePanel(QGroupBox):
         self._create.setEnabled(scope is not None)
         self._update.setEnabled(False)
         self._delete.setEnabled(False)
+        self._commission.setEnabled(False)
         if scope is None:
             self._membership_catalogs = {"relay": (), "element": (), "binding": (), "breaker": ()}
             self._render_membership_catalogs()
@@ -306,6 +351,14 @@ class ProtectionZonePanel(QGroupBox):
         self._selected_zone_id = zone.zone_id
         self._target_type.setText(zone.protected_object_type)
         self._target_id.setText(zone.protected_object_id)
+        root_index = self._feeder_root.findData(zone.feeder_root_endpoint)
+        self._feeder_root.setCurrentIndex(root_index if root_index >= 0 else 0)
+        self._ct_sequence.setText(", ".join(zone.expected_ct_sequence_ids))
+        self._directional_grading.setText("; ".join(
+            "|".join((item.primary_element_id, item.backup_element_id, item.direction,
+                      item.scenario_id, str(item.minimum_margin_s), str(item.evaluated_margin_s)))
+            for item in zone.directional_grading
+        ))
         self._render_membership_catalogs(
             relay_ids=zone.relay_ids, element_ids=zone.protection_element_ids,
             binding_ids=zone.measurement_binding_ids, trip_target_ids=zone.trip_target_ids,
@@ -314,6 +367,7 @@ class ProtectionZonePanel(QGroupBox):
         fresh = zone.topology_revision == self._application.revision.topology_revision
         self._update.setEnabled(editable and fresh)
         self._delete.setEnabled(editable)
+        self._commission.setEnabled(editable and fresh)
         if not editable:
             message = f"Zone {zone.zone_id} is commissioned or enabled; edit/delete are withheld."
         elif not fresh:
@@ -342,15 +396,74 @@ class ProtectionZonePanel(QGroupBox):
             raise RuntimeError(
                 "Zone topology revision is stale; reconcile topology/coverage before editing this zone."
             )
+        root_endpoint = self._feeder_root.currentData()
+        if root_endpoint is not None and not isinstance(root_endpoint, TopologyEndpointReference):
+            raise TypeError("Feeder root selection is not a canonical topology endpoint.")
+        ct_sequence = tuple(part.strip() for part in self._ct_sequence.text().split(",") if part.strip())
+        if len(ct_sequence) != len(set(ct_sequence)):
+            raise ValueError("Ordered CT sequence contains duplicate equipment identities.")
+        grading = self._parse_directional_grading(existing.zone_id)
         return ProtectionZoneConfiguration(
             zone_id=existing.zone_id, project_id=scope[0],
             protected_object_type=target_type, protected_object_id=target_id,
             relay_ids=relay_ids, protection_element_ids=element_ids,
             measurement_binding_ids=binding_ids,
             topology_revision=existing.topology_revision,
-            trip_target_ids=trip_ids, enabled=False, commissioned=False,
-            metadata=existing.metadata,
+            trip_target_ids=trip_ids, feeder_root_endpoint=root_endpoint,
+            expected_ct_sequence_ids=ct_sequence, directional_grading=grading,
+            enabled=False, commissioned=False, metadata=existing.metadata,
         )
+
+    def _parse_directional_grading(self, zone_id: str) -> tuple[ProtectionZoneDirectionalGrading, ...]:
+        records = []
+        raw = self._directional_grading.text().strip()
+        if not raw:
+            return ()
+        for index, entry in enumerate(raw.split(";"), start=1):
+            fields = tuple(part.strip() for part in entry.split("|"))
+            if len(fields) != 6 or any(not value for value in fields):
+                raise ValueError(
+                    f"Directional grading entry {index} must contain primary|backup|direction|scenario|min-margin-s|evaluated-margin-s."
+                )
+            primary, backup, direction, scenario_id, minimum, evaluated = fields
+            records.append(ProtectionZoneDirectionalGrading(
+                primary_element_id=primary,
+                backup_element_id=backup,
+                direction=direction,
+                scenario_id=scenario_id,
+                minimum_margin_s=float(minimum),
+                evaluated_margin_s=float(evaluated),
+                evidence_id=f"zone-grade:{zone_id}:{scenario_id}:{primary}:{backup}",
+            ))
+        return tuple(records)
+
+    def _commission_zone(self) -> None:
+        zone = self._zones_by_id.get(self._selected_zone_id or "")
+        if zone is None or zone.enabled or zone.commissioned:
+            self._status.setText("Select an editable, uncommissioned zone before commissioning.")
+            return
+        try:
+            candidate = self._build_replacement(zone)
+            if candidate.feeder_root_endpoint is None or not candidate.expected_ct_sequence_ids:
+                raise ValueError("Select the exact feeder-root terminal and enter the ordered CT sequence before commissioning.")
+            if not candidate.directional_grading:
+                raise ValueError("At least one explicit primary/backup directional grading relationship is required.")
+            if not candidate.trip_target_ids:
+                raise ValueError("At least one explicit Breaker trip target is required for duty commissioning.")
+            if self._active_scope() != self._scope:
+                raise RuntimeError("Project activation changed before commissioning preparation.")
+            commissioned = self._application.prepare_protection_zone_commissioning(candidate)
+            result = self._application.execute(UpdateProtectionZoneCommand(zone=commissioned))
+            if not getattr(result, "success", False):
+                self._status.setText(str(getattr(result, "message", None) or "Protection Zone commissioning was rejected."))
+                return
+            self._status.setText(
+                f"Protection zone {zone.zone_id} commissioned from current Study evidence. "
+                "The zone remains disabled until separately enabled by an authorized workflow."
+            )
+            self.refresh()
+        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError) as exc:
+            self._status.setText(f"Protection Zone commissioning refused: {exc}")
 
     def _update_zone(self) -> None:
         zone = self._zones_by_id.get(self._selected_zone_id or "")
@@ -417,6 +530,13 @@ class ProtectionZonePanel(QGroupBox):
             trip_target_ids = self._checked_identities(
                 self._trip_target_ids, required=False, field_name="Breaker trip targets"
             )
+            root_endpoint = self._feeder_root.currentData()
+            if root_endpoint is not None and not isinstance(root_endpoint, TopologyEndpointReference):
+                raise TypeError("Feeder root selection is not a canonical topology endpoint.")
+            ct_sequence = tuple(part.strip() for part in self._ct_sequence.text().split(",") if part.strip())
+            if len(ct_sequence) != len(set(ct_sequence)):
+                raise ValueError("Ordered CT sequence contains duplicate equipment identities.")
+            grading = self._parse_directional_grading(str(uuid4()))
             revision = self._application.revision
             topology_revision = revision.topology_revision
             zone = ProtectionZoneConfiguration(
@@ -429,6 +549,9 @@ class ProtectionZonePanel(QGroupBox):
                 measurement_binding_ids=binding_ids,
                 topology_revision=topology_revision,
                 trip_target_ids=trip_target_ids,
+                feeder_root_endpoint=root_endpoint,
+                expected_ct_sequence_ids=ct_sequence,
+                directional_grading=grading,
                 enabled=False,
                 commissioned=False,
             )
@@ -459,4 +582,5 @@ class ProtectionZonePanel(QGroupBox):
         self._create.setEnabled(False)
         self._update.setEnabled(False)
         self._delete.setEnabled(False)
+        self._commission.setEnabled(False)
         self._table.setRowCount(0)
