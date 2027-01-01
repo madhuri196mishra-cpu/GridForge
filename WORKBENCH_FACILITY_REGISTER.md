@@ -1003,3 +1003,11 @@ ProtectionExplorer and ProtectionInspector now retain exact SelectionManager sig
 - Current provider contract, registry and manufacturer catalogue are newer/different than older PR snapshots and were preserved.
 - Added six focused TCC tests covering breaker timing, coordination, provider contract, registry, source evidence and manufacturer catalogue. Tests remain unexecuted.
 - Remaining: registry-driven plugin/device request flow, validated manufacturer operating/tolerance-band rendering, SLD↔TCC synchronization, real provider implementations and engineering acceptance. See `audit/TCC_INTEGRATION_RECOVERY_2027-01-01.md`.
+
+## Follow-up freshness check — 2027-01-01
+
+Before opening a PR, #2022 was fetched again and had advanced from the branch base `f89cfe2228cd5c16e9ccd9876e75306419a1c46c` to `190fb8603341682f7013449ba5e0f276c738756e` (2,608 commits; 441 changed files). The compare confirms 19 new continuation commits since the branch base. A fresh branch creation in the fork from `190fb860...` returned GitHub 422 because that root-only commit is not yet reachable in the fork. No force update, stale PR, or merge was attempted.
+
+The latest #2022 still lacks all six focused TCC test files added on this branch. Its current UI file has advanced (new blob) but the TCC adapter still constructs the fixed `gridforge.protection.iec-ieee` identity from ANSI 51/51N read models and does not call the Application provider registry. The current TCC provider registry, provider contract and manufacturer catalogue blobs remain unchanged from the earlier static review. The latest continuation also adds further Protection disposal/ownership work; do not transplant the older panel snapshot.
+
+**Disposition:** this fork branch is a test/audit candidate based on an older head and is **not ready to submit**. It must be replayed onto a fork-accessible copy of the latest #2022 head before a dependent draft PR can be opened. No tests have been run.
