@@ -668,6 +668,13 @@ class DirectionalRelay(RelayBase):
             raise ValueError("Directional snapshot was not issued by the active Application capability.")
         if snapshot.element_id != self.element_id:
             raise ValueError("Directional measurement snapshot element identity mismatch.")
+        if (
+            snapshot.project_id != metadata.get("project_id")
+            or snapshot.activation_generation != metadata.get("activation_generation")
+            or snapshot.runtime_identity != metadata.get("directional_runtime_identity")
+            or snapshot.configuration_identity != metadata.get("directional_configuration_identity")
+        ):
+            raise ValueError("Directional snapshot project, activation, runtime or configuration provenance is stale.")
         if not snapshot.project_id or not snapshot.voltage_channel_id or not snapshot.current_channel_id:
             raise ValueError("Directional measurement snapshot is missing project/channel provenance.")
         if snapshot.voltage_channel_id == snapshot.current_channel_id:
