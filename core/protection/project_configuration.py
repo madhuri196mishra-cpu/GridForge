@@ -605,8 +605,8 @@ class BreakerInterruptingDutyEvidence:
         result = getattr(scenario, "short_circuit_result", None)
         if result is None or not result.success:
             raise ValueError("Breaker duty requires a successful short-circuit scenario.")
-        if result.conductor_current_status is not ContributionStatus.COMPLETE:
-            raise ValueError("Breaker duty requires complete phase-domain conductor-current coverage.")
+        if result.conductor_current_status in {ContributionStatus.UNAVAILABLE, ContributionStatus.FAILED}:
+            raise ValueError("Breaker duty requires available, non-failed phase-domain conductor-current records; exact A/B/C Breaker terminal coverage is checked below.")
         if result.provenance.get("project_id") != study_result.project_id or result.provenance.get("activation_generation") != study_result.activation_generation or result.provenance.get("topology_revision") != study_result.topology_revision:
             raise ValueError("Short-circuit result provenance does not match its Protection Study.")
         if result.provenance.get("calculation_domain") != "PHASE_DOMAIN":
