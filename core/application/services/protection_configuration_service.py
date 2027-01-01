@@ -1561,44 +1561,17 @@ class ProtectionConfigurationService:
                         details={"zone_id": zone.zone_id, "project_id": active.project_id,
                                  "topology_revision": current_revision},
                     )
-                grades = tuple(
-                    grade
-                    for scenario in study.fault_scenarios
-                    for grade in (
-                        scenario.coordination_report.grades
-                        if scenario.coordination_report is not None else ()
-                    )
-                )
+                # ANSI 67 is an instantaneous directional element in this
+                # contract. Do not pretend the 51/51N inverse-time CTI grader
+                # produced a time margin for two ANSI 67 functions.
                 for relationship in zone.directional_grading:
-                    matching_grades = tuple(
-                        grade for grade in grades
-                        if grade.downstream_function_id == relationship.primary_element_id
-                        and grade.upstream_function_id == relationship.backup_element_id
-                        and grade.scenario_id == relationship.scenario_id
-                    )
-                    if len(matching_grades) != 1:
+                    if relationship.minimum_margin_s != 0.0 or relationship.evaluated_margin_s != 0.0:
                         raise DomainError(
-                            code="PROTECTION_ZONE_GRADING_STUDY_GRADE_MISSING",
-                            message="Each primary/backup/scenario relationship must match exactly one authoritative Protection Study grade.",
+                            code="PROTECTION_ZONE_DIRECTIONAL_TIME_MARGIN_UNSUPPORTED",
+                            message="ANSI 67 directional selectivity is validated from actual phasor decisions; inverse-time CTI margins are not attributed to instantaneous ANSI 67 elements.",
                             details={"zone_id": zone.zone_id, "primary_element_id": relationship.primary_element_id,
                                      "backup_element_id": relationship.backup_element_id,
-                                     "scenario_id": relationship.scenario_id, "matching_grades": len(matching_grades)},
-                        )
-                    grade = matching_grades[0]
-                    available = grade.available_cti_s
-                    if (
-                        grade.status != "COORDINATED"
-                        or available is None
-                        or abs(float(available) - relationship.evaluated_margin_s) > 1e-6
-                        or float(available) < relationship.minimum_margin_s
-                    ):
-                        raise DomainError(
-                            code="PROTECTION_ZONE_GRADING_STUDY_NOT_COORDINATED",
-                            message="Protection Study grading is not coordinated or does not match the commissioned margin.",
-                            details={"zone_id": zone.zone_id, "scenario_id": relationship.scenario_id,
-                                     "grade_status": grade.status, "available_cti_s": available,
-                                     "recorded_margin_s": relationship.evaluated_margin_s,
-                                     "required_margin_s": relationship.minimum_margin_s},
+                                     "scenario_id": relationship.scenario_id},
                         )
 
                 # Require actual ANSI 67 operating decisions, not merely
