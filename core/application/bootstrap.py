@@ -318,6 +318,36 @@ def create_application(
     # Application-scoped configuration checks. Study execution never uses this
     # provider; studies capture an explicit detached ProjectSnapshot.
     lifecycle = None
+
+    def protection_study_result_provider(project_id: str):
+        """Return exactly one current Protection Study from the active project generation."""
+        context = application.project_lifecycle.context
+        if (
+            context is None
+            or not application.project_lifecycle.has_project
+            or application.project_lifecycle.state != "ACTIVE"
+            or context.project_id != project_id
+        ):
+            return None
+        generation = application.project_lifecycle.activation_generation
+        candidates = tuple(
+            row for row in application.read_study_results()
+            if row.project_id == project_id
+            and row.activation_generation == generation
+            and str(row.study_type).strip().casefold() == "protection"
+            and row.current
+            and row.evidence_eligible
+            and row.value is not None
+        )
+        if len(candidates) != 1:
+            return None
+        result = candidates[0].value
+        if (
+            getattr(result, "project_id", None) != project_id
+            or getattr(result, "activation_generation", None) != generation
+        ):
+            return None
+        return result
     measurement_channel_service = MeasurementChannelService(
         source_verifier=measurement_source_verifier,
         solver_result_verifier=measurement_solver_result_verifier,
