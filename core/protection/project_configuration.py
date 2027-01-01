@@ -627,10 +627,24 @@ class BreakerInterruptingDutyEvidence:
                 raise ValueError("Conductor record does not match the exact Breaker and phase identity.")
             if record.topology_revision != study_result.topology_revision or record.current_units != "per_unit":
                 raise ValueError("Conductor record is stale or has an unsupported current basis.")
-            if record.reference_direction not in {"INTO_EQUIPMENT", "OUT_OF_EQUIPMENT"}:
-                raise ValueError("Conductor current reference direction is not explicit.")
-            if record.provenance.get("domain") != "PHASE_DOMAIN":
-                raise ValueError("Conductor record lacks phase-domain provenance.")
+            if record.reference_direction != "INTO_EQUIPMENT":
+                raise ValueError("Breaker conductor current must use the canonical INTO_EQUIPMENT reference direction.")
+            provenance = record.provenance
+            if (
+                provenance.get("domain") != "PHASE_DOMAIN"
+                or provenance.get("project_id") != study_result.project_id
+                or provenance.get("activation_generation") != study_result.activation_generation
+                or provenance.get("topology_revision") != study_result.topology_revision
+                or not isinstance(provenance.get("physical_node_id"), str)
+                or not isinstance(provenance.get("internal_path_connection_id"), str)
+                or provenance.get("current_origin") not in {
+                    "BREAKER_INTERNAL_PATH_CONSTRAINT", "BREAKER_INTERNAL_PATH_IMPEDANCE"
+                }
+                or not str(provenance.get("internal_path_source_reference", "")).startswith(
+                    f"BREAKER-INTERNAL:{breaker_id}:"
+                )
+            ):
+                raise ValueError("Breaker conductor record lacks exact project, activation, topology and internal-pole path provenance.")
             bases.add((record.base_mva, record.voltage_base_kv))
             current_base_a = record.base_mva * 1.0e6 / (sqrt(3.0) * record.voltage_base_kv * 1.0e3)
             phase_currents[phase] = abs(record.current) * current_base_a / 1000.0
