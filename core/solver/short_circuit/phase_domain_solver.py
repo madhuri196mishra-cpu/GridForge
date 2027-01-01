@@ -964,13 +964,13 @@ class PhaseDomainShortCircuitSolver:
             parts = source.split(":")
             if len(parts) < 4 or parts[-1] != "CONDUCTING":
                 raise ValueError(f"Breaker internal-path provenance is malformed: {source!r}.")
-            breaker_id = parts[1]
             left = case.graph.node(edge.from_node_id)
             right = case.graph.node(edge.to_node_id)
+            breaker_id = left.equipment_id
             if (
                 left.kind is not PhaseDomainNodeKind.EQUIPMENT_TERMINAL
                 or right.kind is not PhaseDomainNodeKind.EQUIPMENT_TERMINAL
-                or left.equipment_id != breaker_id or right.equipment_id != breaker_id
+                or not breaker_id or left.equipment_id != right.equipment_id
                 or left.conductor_role != right.conductor_role
                 or left.conductor_id is None or right.conductor_id is None
                 or left.conductor_id != right.conductor_id
@@ -983,7 +983,7 @@ class PhaseDomainShortCircuitSolver:
                 )
                 continue
             edge_current_a = connection_currents[edge.connection_id]
-            for node, sign in ((left, 1.0), (right, -1.0)):
+            for node in (left, right):
                 terminal_role = str(node.terminal_role).strip().upper()
                 if terminal_role not in {"FROM", "TO"} or not node.bus_id:
                     raise ValueError(f"Breaker {breaker_id!r} terminal role/Bus identity is not canonical.")
@@ -997,7 +997,7 @@ class PhaseDomainShortCircuitSolver:
                     )
                     continue
                 voltage_base_kv = next(iter(base_candidates))
-                current_into_breaker_a = sign * edge_current_a
+                current_into_breaker_a = edge_current_a if node is left else -edge_current_a
                 current_base_a = case.base_mva * 1.0e6 / (math.sqrt(3.0) * voltage_base_kv * 1.0e3)
                 record = ShortCircuitConductorCurrent(
                     conductor_id=node.conductor_id,
