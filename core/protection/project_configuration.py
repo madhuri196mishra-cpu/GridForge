@@ -515,7 +515,7 @@ class ProtectionZoneDirectionalOperatingEvidence:
             current_angle_deg=metadata["current_angle"], angle_difference_deg=metadata["angle_difference"],
             reference_difference_deg=metadata["reference_difference"], forward_angle_deg=metadata["forward_angle"],
             operating_tolerance_deg=metadata["tolerance"], current_magnitude_a=metadata["current_magnitude"],
-            pickup=bool(decision.pickup), operate=bool(decision.operate), trip_request=bool(decision.trip_request),
+            pickup=bool(metadata["pickup"]), operate=bool(decision.operate), trip_request=bool(decision.trip_request),
             blocked=bool(decision.blocked), valid=bool(decision.valid),
             evidence_id=f"ansi67:{scenario_id}:{decision.element_id}",
         )
