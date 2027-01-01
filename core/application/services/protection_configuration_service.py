@@ -39,6 +39,7 @@ from core.protection.project_configuration import (
     ProtectionFunctionConfiguration,
     DifferentialProtectionSchemeConfiguration,
     ProtectionZoneConfiguration,
+    ProtectionZoneDirectionalOperatingEvidence,
     ProtectionProjectConfiguration,
 )
 
@@ -1599,6 +1600,75 @@ class ProtectionConfigurationService:
                                      "recorded_margin_s": relationship.evaluated_margin_s,
                                      "required_margin_s": relationship.minimum_margin_s},
                         )
+
+                # Require actual ANSI 67 operating decisions, not merely
+                # authored forward/reverse grading relationships. Each primary
+                # and backup function must have one valid scenario-bound decision
+                # with its own CT/PT-CVT phasors, polarity/reference basis and
+                # measured directional comparator result.
+                operating_by_element_scenario: dict[tuple[str, str], list[Any]] = {}
+                for item in zone.directional_operating_evidence:
+                    operating_by_element_scenario.setdefault((item.element_id, item.scenario_id), []).append(item)
+                expected_operating_keys = {
+                    (element_id, relationship.scenario_id)
+                    for relationship in zone.directional_grading
+                    for element_id in (relationship.primary_element_id, relationship.backup_element_id)
+                }
+                if set(operating_by_element_scenario) != expected_operating_keys or any(
+                    len(items) != 1 for items in operating_by_element_scenario.values()
+                ):
+                    raise DomainError(
+                        code="PROTECTION_ZONE_DIRECTIONAL_OPERATING_COVERAGE_INVALID",
+                        message="Every primary and backup ANSI 67 function requires exactly one actual operating/polarization evidence record for each graded fault scenario.",
+                        details={"zone_id": zone.zone_id,
+                                 "expected_element_scenario_keys": tuple(sorted(expected_operating_keys)),
+                                 "actual_element_scenario_keys": tuple(sorted(operating_by_element_scenario))},
+                    )
+                for relationship in zone.directional_grading:
+                    scenario_result = scenarios_by_id.get(relationship.scenario_id)
+                    if scenario_result is None or not scenario_result.relay_evaluation_completed:
+                        raise DomainError(
+                            code="PROTECTION_ZONE_DIRECTIONAL_SCENARIO_NOT_EVALUATED",
+                            message="ANSI 67 evidence requires a completed relay evaluation for the exact fault scenario.",
+                            details={"zone_id": zone.zone_id, "scenario_id": relationship.scenario_id},
+                        )
+                    for element_id in (relationship.primary_element_id, relationship.backup_element_id):
+                        matching_decisions = tuple(
+                            decision for decision in scenario_result.execution.decisions
+                            if str(decision.element_id) == element_id
+                            and str(decision.function_code).strip().upper() == "67"
+                        )
+                        if len(matching_decisions) != 1:
+                            raise DomainError(
+                                code="PROTECTION_ZONE_DIRECTIONAL_DECISION_MISSING",
+                                message="Each graded ANSI 67 element must have exactly one actual Protection Study decision in its scenario.",
+                                details={"zone_id": zone.zone_id, "element_id": element_id,
+                                         "scenario_id": relationship.scenario_id,
+                                         "matching_decisions": len(matching_decisions)},
+                            )
+                        try:
+                            recomputed_operating = ProtectionZoneDirectionalOperatingEvidence.from_decision(
+                                decision=matching_decisions[0],
+                                scenario_id=relationship.scenario_id,
+                                topology_revision=current_revision,
+                            )
+                        except (KeyError, TypeError, ValueError) as exc:
+                            raise DomainError(
+                                code="PROTECTION_ZONE_DIRECTIONAL_OPERATING_EVIDENCE_INVALID",
+                                message="ANSI 67 decision lacks valid scenario-bound phasor, polarity, channel or directional operating evidence.",
+                                details={"zone_id": zone.zone_id, "element_id": element_id,
+                                         "scenario_id": relationship.scenario_id, "reason": str(exc)},
+                            ) from exc
+                        persisted = operating_by_element_scenario[(element_id, relationship.scenario_id)][0]
+                        if recomputed_operating != persisted or recomputed_operating.direction != relationship.direction:
+                            raise DomainError(
+                                code="PROTECTION_ZONE_DIRECTIONAL_OPERATING_EVIDENCE_TAMPERED",
+                                message="Persisted ANSI 67 operating/polarization evidence does not match the actual Study decision and authored grading direction.",
+                                details={"zone_id": zone.zone_id, "element_id": element_id,
+                                         "scenario_id": relationship.scenario_id,
+                                         "actual_direction": recomputed_operating.direction,
+                                         "graded_direction": relationship.direction},
+                            )
 
                 # Compare study evidence with the live Breaker rating and the
                 # current topology. The evidence record uses symmetrical RMS kA;
