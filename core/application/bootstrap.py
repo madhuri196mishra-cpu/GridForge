@@ -360,6 +360,7 @@ def create_application(
         ProtectionProjectConfiguration(initial_context.project_id),
         network_provider=lambda: lifecycle.network if lifecycle is not None else network,
         measurement_channel_provider=lambda: measurement_channel_service.channels,
+        protection_study_result_provider=protection_study_result_provider,
     )
 
     def active_project_scope() -> tuple[str, int] | None:
