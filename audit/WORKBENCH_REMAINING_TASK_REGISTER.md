@@ -5250,3 +5250,16 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [x] Require complete exact machine-base coverage and reject missing machine bases.
 - [x] Enforce exact GGOV1 association model ID/version and Core equipment identity in the factory.
 - Verification remains source fetch-back only; no tests/imports/compilation/CI/startup/runtime/GUI/numerical checks.
+
+
+## WB-136 — Protection Zone end-to-end commissioning — source implemented 2027-01-01
+- [x] Preserve ideal Breaker pole paths in phase-domain admittance preparation as explicit MNA constraints; extract exact pole-current multipliers rather than using adjacent branch or fault-bus currents.
+- [x] Emit canonical Breaker A/B/C conductor-current records at exact FROM/TO terminal identities with project, activation generation, topology, physical node and internal pole-path provenance.
+- [x] Derive per-scenario symmetrical RMS interrupting duty from exact Breaker terminal records and revalidate against the current Study and live Breaker rating/voltage.
+- [x] Add sealed, calculated-scenario ANSI 67 voltage/current phasor snapshots and preserve the actual comparator direction, phase pair, channel IDs, physical CT/PT-CVT reference basis, polarity and operating/trip state in immutable evidence.
+- [x] Evaluate polarized direction even when current pickup is absent; keep calculated Study snapshots distinct from live telemetry/acquisition frames.
+- [x] Validate each primary/backup ANSI 67 decision against the exact Study scenario and reject missing, stale, tampered or direction-mismatched evidence. Instantaneous ANSI 67 selectivity is not represented as inverse-time 51/51N CTI.
+- [x] Add Application-side detached commissioning-candidate preparation; final persistence is through `UpdateProtectionZoneCommand` and the transactional commissioning validator.
+- [x] Extend the native Protection Zones panel with exact feeder-root terminal selection, ordered CT sequence, directional relationship entry and Study-backed commissioning action.
+- [ ] Run focused solver/protection tests, import/compile checks and authorized numerical, GUI, save/reopen, undo/redo and engineering acceptance. These checks were not run in this source-only tranche.
+- **Disposition:** Source implementation on a fresh branch from the latest #2022 head. End-to-end numerical/runtime/GUI acceptance is not claimed.
