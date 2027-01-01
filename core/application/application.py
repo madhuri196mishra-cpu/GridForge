@@ -3677,6 +3677,8 @@ class Application:
         context_metadata["validated_measurement_snapshots_by_element"] = MappingProxyType(snapshots_by_element)
         context_metadata["validated_measurement_snapshot_authority"] = APPLICATION_MEASUREMENT_SNAPSHOT_AUTHORITY
         context_metadata["directional_snapshot_issuance_capability"] = runtime.snapshot_issuer
+        context_metadata["directional_runtime_identity"] = id(runtime)
+        context_metadata["directional_configuration_identity"] = id(runtime.configuration)
         # Only Application-created sealed snapshots authorize ANSI 67. Caller
         # metadata remains ordinary context and cannot supply phasors or provenance.
         for element in runtime.configuration.elements:
@@ -4675,6 +4677,8 @@ class Application:
             "validated_measurement_snapshot_authority": APPLICATION_MEASUREMENT_SNAPSHOT_AUTHORITY,
             "directional_measurement_snapshots_by_element": MappingProxyType(directional_snapshots),
             "directional_snapshot_issuance_capability": runtime.snapshot_issuer,
+            "directional_runtime_identity": id(runtime),
+            "directional_configuration_identity": id(runtime.configuration),
         })
         context = ProtectionContext(
             time=evaluation_time,
