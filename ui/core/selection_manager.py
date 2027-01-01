@@ -129,6 +129,29 @@ class SelectionManager(QObject):
     def select_single(self, object_id: Any, *, domain: str = "default") -> None:
         self.select(object_id, multi=False, domain=domain)
 
+    def select_across_domains(
+        self, object_id: Any, *, domains: Iterable[str]
+    ) -> None:
+        """Atomically select one canonical identity in multiple presentation domains.
+
+        This is used when a linked engineering view has one shared equipment
+        identity but distinct SLD and discipline-specific selection projections.
+        Existing selections are replaced once and observers receive one update.
+        """
+        if object_id is None:
+            raise ValueError("object_id must not be None.")
+        if isinstance(domains, (str, bytes)):
+            raise TypeError("domains must be an iterable of domain names.")
+        normalized = tuple(dict.fromkeys(self._require_domain(item) for item in domains))
+        if not normalized:
+            raise ValueError("at least one selection domain is required.")
+        previous = self.snapshot_selection()
+        self._selected_ids_by_domain = {
+            domain: ([object_id] if domain in normalized else [])
+            for domain in set(previous).union(normalized)
+        }
+        self._emit_if_changed(previous)
+
     def add_to_selection(self, object_id: Any, *, domain: str = "default") -> None:
         self.select(object_id, multi=True, domain=domain)
 
