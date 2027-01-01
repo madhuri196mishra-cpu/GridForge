@@ -1463,7 +1463,14 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                     ),
                     attributes=attributes,
                 )
-                characteristic = registry.calculate(request, provider_id=provider_id)
+                try:
+                    characteristic = registry.calculate(request, provider_id=provider_id)
+                except Exception as exc:
+                    refused.append(
+                        f"{device_id}/{item.element_id}: provider {provider_id} refused the request "
+                        f"({type(exc).__name__}: {exc})."
+                    )
+                    continue
                 breaker_id = (
                     target_id.strip()
                     if target_type in {"breaker", "circuit_breaker", "circuit-breaker"}
