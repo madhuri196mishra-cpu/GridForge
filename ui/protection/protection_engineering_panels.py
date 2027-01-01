@@ -205,8 +205,11 @@ class ProtectionTCCPanel(QGroupBox):
         self._chart_view.setMinimumHeight(tokens.protection_tcc_chart_min_height_px)
         self._chart_view.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         _accessible(self._chart_view, "Protection time-current characteristic plot", "Read-only logarithmic plot of current in amperes against operating time in seconds for the selected relay elements.")
-        self._table = QTableWidget(0, 5, self)
-        self._table.setHorizontalHeaderLabels(("Function element", "Curve", "Current multiple", "Current (A)", "Operating time (s)"))
+        self._table = QTableWidget(0, 7, self)
+        self._table.setHorizontalHeaderLabels((
+            "Function element", "Curve", "Current multiple", "Current (A)",
+            "Operating time (s)", "Minimum time (s)", "Maximum time (s)",
+        ))
         self._table.setWordWrap(True)
         self._table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._table.cellClicked.connect(self._on_curve_table_cell_clicked)
@@ -305,7 +308,7 @@ class ProtectionTCCPanel(QGroupBox):
         self._curve_controls_layout.setSpacing(tokens.space_sm_px)
         layout.addWidget(self._curve_controls)
         self._curve_series: dict[str, QLineSeries] = {}
-        self._curve_export_rows: list[tuple[str, str, str, str, str]] = []
+        self._curve_export_rows: list[tuple[str, ...]] = []
         self._curve_export_scope: tuple[str, int] | None = None
         self._envelope_series: list[QAreaSeries] = []
 
@@ -631,12 +634,13 @@ class ProtectionTCCPanel(QGroupBox):
             f"<p><b>Study ID:</b> {html_escape(study_id)}. <b>Source revision:</b> {html_escape(source_revision)}</p>"
             "<p><b>Current unit:</b> A. <b>Operating-time unit:</b> s. "
             "<b>Axes:</b> base-10 logarithmic.</p>"
-            "<p><b>Curve authority:</b> canonical Application Protection TCC read models and Core IEC/IEEE functions. "
-            "No CT scaling or unsupported device-family characteristic is inferred.</p>"
+            "<p><b>Curve authority:</b> canonical Application Protection TCC read models or the explicitly selected, registered plugin provider. "
+            "Provider tolerance bounds and source evidence are shown only when returned by that provider. No CT scaling or unsupported device-family characteristic is inferred.</p>"
             "<p><b>Engineer / issue date:</b> not supplied by the current TCC read model.</p>"
             "<h2>Immutable curve sample schedule</h2><table><thead><tr>"
             "<th>Function element</th><th>Curve</th><th>Current multiple</th>"
-            "<th>Current (A)</th><th>Operating time (s)</th></tr></thead>"
+            "<th>Current (A)</th><th>Operating time (s)</th>"
+            "<th>Minimum time (s)</th><th>Maximum time (s)</th></tr></thead>"
             f"<tbody>{rows}</tbody></table>"
             "<h2>Study coordination grading</h2><table><thead><tr>"
             "<th>Downstream function</th><th>Current (A)</th><th>Operating time (s)</th>"
@@ -719,7 +723,10 @@ class ProtectionTCCPanel(QGroupBox):
                 writer = csv.writer(stream)
                 writer.writerow(("project_id", self._curve_export_scope[0]))
                 writer.writerow(("activation_generation", self._curve_export_scope[1]))
-                writer.writerow(("function_element", "curve", "current_multiple", "current_a", "operating_time_s"))
+                writer.writerow((
+                    "function_element", "curve", "current_multiple", "current_a",
+                    "operating_time_s", "minimum_operating_time_s", "maximum_operating_time_s",
+                ))
                 writer.writerows(self._curve_export_rows)
         except (OSError, csv.Error) as exc:
             self._summary.setText(f"TCC CSV export failed: {type(exc).__name__}: {exc}")
@@ -907,6 +914,7 @@ class ProtectionTCCPanel(QGroupBox):
                 notices.append(
                     f"{curve_read_model.element_id}: no explicit SLD trip-device association; linked selection requires exact shared identity."
                 )
+            band_by_current: dict[float, Any] = {}
             if provider_result is None:
                 samples = tuple(
                     (float(point.multiple), float(point.current), float(point.time))
@@ -919,14 +927,21 @@ class ProtectionTCCPanel(QGroupBox):
                 )
                 if provider_result.operating_band:
                     provider_bands[element_id] = tuple(provider_result.operating_band)
+                    band_by_current = {
+                        float(band.current_a): band for band in provider_result.operating_band
+                    }
                 else:
                     notices.append(
                         f"{curve_read_model.element_id}: selected provider supplied no tolerance envelope."
                     )
             for multiple, current_a, operating_time_s in samples:
+                band = band_by_current.get(current_a)
+                minimum_time = self._number(band.minimum_time_s) if band is not None else "—"
+                maximum_time = self._number(band.maximum_time_s) if band is not None else "—"
                 rows.append((
                     element_id, curve_label, f"{multiple:.4g}", f"{current_a:.6g}",
                     "∞" if operating_time_s == float("inf") else f"{operating_time_s:.6g}",
+                    minimum_time, maximum_time,
                 ))
                 if (
                     isfinite(current_a) and isfinite(operating_time_s)
