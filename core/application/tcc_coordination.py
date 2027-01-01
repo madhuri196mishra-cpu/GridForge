@@ -26,13 +26,14 @@ def _text(value: str, name: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class TCCDeviceCurve:
-    """One provider-produced curve bound to a canonical device and optional relay function."""
+    """One provider curve bound to a Protection device/function and optional SLD equipment identity."""
 
     device_id: str
     device_family: TCCDeviceFamily
     characteristic: TCCCharacteristicResult
     function_id: str | None = None
     breaker_id: str | None = None
+    equipment_id: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "device_id", _text(self.device_id, "device_id"))
@@ -44,6 +45,8 @@ class TCCDeviceCurve:
             object.__setattr__(self, "function_id", _text(self.function_id, "function_id"))
         if self.breaker_id is not None:
             object.__setattr__(self, "breaker_id", _text(self.breaker_id, "breaker_id"))
+        if self.equipment_id is not None:
+            object.__setattr__(self, "equipment_id", _text(self.equipment_id, "equipment_id"))
         if self.device_family in {TCCDeviceFamily.OVERCURRENT_RELAY, TCCDeviceFamily.TRIP_UNIT} and not self.function_id:
             raise ValueError("Relay and trip-unit curves require an exact Protection function identity.")
 
@@ -93,9 +96,9 @@ class TCCCoordinationSnapshot:
             raise TypeError("grades must contain CoordinationGrade values.")
         if any(not isinstance(item, BreakerTimingEvidence) for item in evidence):
             raise TypeError("breaker_timing_evidence must contain typed evidence records.")
-        device_ids = [item.device_id for item in curves]
-        if len(device_ids) != len(set(device_ids)):
-            raise ValueError("TCC curves must have unique canonical device identities.")
+        curve_identities = [(item.device_id, item.function_id) for item in curves]
+        if len(curve_identities) != len(set(curve_identities)):
+            raise ValueError("TCC curves must have unique device/function identities.")
         function_ids = [item.function_id for item in curves if item.function_id is not None]
         if len(function_ids) != len(set(function_ids)):
             raise ValueError("A Protection function may have only one displayed characteristic.")
