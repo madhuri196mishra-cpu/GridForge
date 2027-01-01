@@ -229,7 +229,8 @@ class ProtectionZonePanel(QGroupBox):
                 )
         self._feeder_root.clear()
         self._feeder_root.addItem("Select exact feeder-root terminal", None)
-        snapshot = getattr(network, "topology_snapshot", None)
+        active_network = getattr(self._application.project_lifecycle, "network", None)
+        snapshot = getattr(active_network, "topology_snapshot", None) or getattr(network, "topology_snapshot", None)
         if snapshot is not None:
             for attachment in snapshot.equipment_bus_attachments:
                 endpoint = TopologyEndpointReference.from_terminal(EndpointReference.terminal(
