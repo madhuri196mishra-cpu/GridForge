@@ -452,8 +452,12 @@ class ProtectionTCCPanel(QGroupBox):
         if item is None:
             return
         identity = item.data(Qt.ItemDataRole.UserRole)
+        sld_identity = item.data(Qt.ItemDataRole.UserRole + 1)
         if isinstance(identity, str) and identity:
-            self._select_curve_identity(identity)
+            self._select_curve_identity(
+                identity,
+                sld_identity=sld_identity if isinstance(sld_identity, str) and sld_identity else identity,
+            )
 
     def _set_envelopes_visible(self, visible: bool) -> None:
         if self._disposed:
@@ -658,22 +662,27 @@ class ProtectionTCCPanel(QGroupBox):
             span = half_log_span * float(factor)
             axis.setRange(centre / span, centre * span)
 
-    def _select_curve_identity(self, relay_id: str) -> None:
+    def _select_curve_identity(self, relay_id: str, *, sld_identity: str | None = None) -> None:
         if self._disposed or self._selection_manager is None:
             return
         if not isinstance(relay_id, str) or not relay_id.strip():
             return
-        identity = relay_id.strip()
-        # Publish one canonical identity into both canvas domains atomically.
-        # Calling select_single twice would clear the first domain because the
-        # shared manager's ordinary single-selection operation is global.
-        self._selection_manager.select_across_domains(
-            identity,
-            domains=(
-                self._selection_manager.NODE,
-                self._selection_manager.PROTECTION,
-            ),
+        relay_identity = relay_id.strip()
+        equipment_identity = (
+            sld_identity.strip()
+            if isinstance(sld_identity, str) and sld_identity.strip()
+            else relay_identity
         )
+        if equipment_identity != relay_identity:
+            self._selection_manager.select_linked_identities({
+                self._selection_manager.NODE: equipment_identity,
+                self._selection_manager.PROTECTION: relay_identity,
+            })
+        else:
+            self._selection_manager.select_across_domains(
+                relay_identity,
+                domains=(self._selection_manager.NODE, self._selection_manager.PROTECTION),
+            )
 
     def _clear_curve_controls(self) -> None:
         while self._curve_controls_layout.count():
@@ -756,29 +765,47 @@ class ProtectionTCCPanel(QGroupBox):
             self._summary.setText("No active project; Protection TCC results are unavailable.")
             return
         self._refresh_scenario_choices(project_scope)
-        selected = tuple(dict.fromkeys(
-            tuple(self._selection_manager.get_selected_ids(domain=self._selection_manager.PROTECTION))
-            + tuple(self._selection_manager.get_selected_ids(domain=self._selection_manager.NODE))
-        ))
+        selected_protection_ids = tuple(
+            str(item).split(":", 1)[0].strip()
+            for item in self._selection_manager.get_selected_ids(domain=self._selection_manager.PROTECTION)
+            if str(item).split(":", 1)[0].strip()
+        )
+        selected_node_ids = tuple(
+            str(item).strip()
+            for item in self._selection_manager.get_selected_ids(domain=self._selection_manager.NODE)
+            if str(item).strip()
+        )
+        selected = tuple(dict.fromkeys((*selected_protection_ids, *selected_node_ids)))
         if not selected:
             if _active_project_scope(self._application) == project_scope:
-                self._summary.setText("Select one or more relays to compare their configured inverse-time function TCCs.")
+                self._summary.setText("Select a relay or its explicitly associated SLD trip device to view TCC curves.")
             return
-        selected_relay_ids = tuple(dict.fromkeys(
-            str(item).split(":", 1)[0].strip()
-            for item in selected
-            if str(item).split(":", 1)[0].strip()
-        ))
         try:
             protection = self._application.read_protection()
-            relay_by_id = {
-                str(item.object_id): item for item in protection.relays
-            }
-            selected_relays = tuple(
-                relay_by_id[relay_id]
-                for relay_id in selected_relay_ids
-                if relay_id in relay_by_id
+            relay_by_id = {str(item.object_id): item for item in protection.relays}
+            configuration_reader = getattr(self._application, "read_protection_function_configurations", None)
+            configurations = tuple(configuration_reader()) if callable(configuration_reader) else ()
+            configuration_by_id = {str(item.element_id): item for item in configurations}
+            selected_relay_candidates = [
+                str(item).split(":", 1)[0].strip()
+                for item in selected_protection_ids
+                if str(item).split(":", 1)[0].strip() in relay_by_id
+            ]
+            explicit_trip_types = {"breaker", "switch", "disconnector", "fuse", "motor"}
+            for configuration in configurations:
+                if (
+                    configuration.action_target_type in explicit_trip_types
+                    and configuration.action_target_id in selected_node_ids
+                    and str(configuration.relay_id) in relay_by_id
+                ):
+                    selected_relay_candidates.append(str(configuration.relay_id))
+            # A node whose identity is exactly the relay identity is a valid
+            # direct match; no name, topology-neighbour or fuzzy mapping is used.
+            selected_relay_candidates.extend(
+                identity for identity in selected_node_ids if identity in relay_by_id
             )
+            selected_relay_ids = tuple(dict.fromkeys(selected_relay_candidates))
+            selected_relays = tuple(relay_by_id[relay_id] for relay_id in selected_relay_ids)
             curve_read_models = tuple(
                 (relay_id, curve_model)
                 for relay_id in selected_relay_ids
@@ -787,7 +814,7 @@ class ProtectionTCCPanel(QGroupBox):
                     relay_id=relay_id
                 )
             )
-        except RuntimeError:
+        except (AttributeError, RuntimeError, TypeError, ValueError):
             if _active_project_scope(self._application) == project_scope:
                 self._summary.setText("Protection read boundary unavailable.")
             return
@@ -814,6 +841,7 @@ class ProtectionTCCPanel(QGroupBox):
         rows: list[tuple[str, str, str, str, str]] = []
         chart_points: dict[str, list[tuple[float, float]]] = {}
         curve_labels: dict[str, str] = {}
+        curve_sld_targets: dict[str, str] = {}
         pickup_annotations: list[tuple[str, str, float]] = []
         provider_bands: dict[str, tuple[Any, ...]] = {}
         notices: list[str] = []
@@ -854,6 +882,15 @@ class ProtectionTCCPanel(QGroupBox):
             )
             element_id = f"{relay_id}/{curve_read_model.element_id}"
             chart_points[element_id] = []
+            configuration = configuration_by_id.get(str(curve_read_model.element_id))
+            target_type = str(getattr(configuration, "action_target_type", "") or "").strip().lower()
+            target_id = getattr(configuration, "action_target_id", None)
+            curve_sld_targets[element_id] = (
+                str(target_id).strip()
+                if target_type in {"breaker", "switch", "disconnector", "fuse", "motor"}
+                and isinstance(target_id, str) and target_id.strip()
+                else relay_id
+            )
             curve_labels[element_id] = (
                 f"{relay_id} · {code} · {model.curve_standard} {model.curve}"
             )
@@ -898,6 +935,10 @@ class ProtectionTCCPanel(QGroupBox):
                 if column == 0:
                     relay_identity = value.split("/", 1)[0]
                     item.setData(Qt.ItemDataRole.UserRole, relay_identity)
+                    item.setData(
+                        Qt.ItemDataRole.UserRole + 1,
+                        curve_sld_targets.get(value, relay_identity),
+                    )
                 self._table.setItem(row, column, item)
         for element_id, bands in provider_bands.items():
             lower = QLineSeries()
@@ -937,8 +978,10 @@ class ProtectionTCCPanel(QGroupBox):
             series.attachAxis(self._chart_x_axis)
             series.attachAxis(self._chart_y_axis)
             relay_identity = element_id.split("/", 1)[0]
+            sld_identity = curve_sld_targets.get(element_id, relay_identity)
             series.clicked.connect(
-                lambda _point, identity=relay_identity: self._select_curve_identity(identity)
+                lambda _point, identity=relay_identity, equipment=sld_identity:
+                    self._select_curve_identity(identity, sld_identity=equipment)
             )
             visibility = QCheckBox(curve_labels.get(element_id, element_id), self._curve_controls)
             visibility.setChecked(True)
