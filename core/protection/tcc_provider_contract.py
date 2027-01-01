@@ -51,12 +51,25 @@ class TCCScalarInput:
 
 
 @dataclass(frozen=True, slots=True)
+class TCCTextInput:
+    """Named textual setting passed without lossy numeric encoding."""
+
+    name: str
+    value: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "name", _required_text(self.name, "name"))
+        object.__setattr__(self, "value", _required_text(self.value, "value"))
+
+
+@dataclass(frozen=True, slots=True)
 class TCCCharacteristicRequest:
     device_id: str
     project_id: str
     configuration_revision: str
     device_family: TCCDeviceFamily
     inputs: tuple[TCCScalarInput, ...]
+    attributes: tuple[TCCTextInput, ...] = ()
 
     def __post_init__(self) -> None:
         for field in ("device_id", "project_id", "configuration_revision"):
@@ -72,6 +85,15 @@ class TCCCharacteristicRequest:
         if len(names) != len(set(names)):
             raise ValueError("provider input names must be unique.")
         object.__setattr__(self, "inputs", values)
+        if not isinstance(self.attributes, (tuple, list)):
+            raise TypeError("attributes must be a tuple or list.")
+        attributes = tuple(self.attributes)
+        if any(not isinstance(item, TCCTextInput) for item in attributes):
+            raise TypeError("attributes must contain TCCTextInput values.")
+        attribute_names = [item.name.casefold() for item in attributes]
+        if len(attribute_names) != len(set(attribute_names)):
+            raise ValueError("provider attribute names must be unique.")
+        object.__setattr__(self, "attributes", attributes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,7 +225,7 @@ class TCCCharacteristicProvider(Protocol):
 
 
 __all__ = [
-    "TCCDeviceFamily", "TCCScalarInput", "TCCCharacteristicRequest",
+    "TCCDeviceFamily", "TCCScalarInput", "TCCTextInput", "TCCCharacteristicRequest",
     "TCCCharacteristicPoint", "TCCOperatingBand", "TCCSourceEvidence", "TCCCharacteristicResult",
     "TCCCharacteristicProvider",
 ]
