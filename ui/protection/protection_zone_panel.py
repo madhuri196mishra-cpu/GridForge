@@ -59,7 +59,7 @@ class ProtectionZonePanel(QGroupBox):
         self._ct_sequence.setPlaceholderText("Ordered CT equipment IDs, comma-separated from feeder root")
         self._directional_grading = QLineEdit(self)
         self._directional_grading.setObjectName("ProtectionZoneDirectionalGrading")
-        self._directional_grading.setPlaceholderText("primary|backup|FORWARD|scenario|min-margin-s|evaluated-margin-s; ...")
+        self._directional_grading.setPlaceholderText("primary|backup|FORWARD|scenario|0|0; ...")
         self._relay_ids = self._membership_list("ProtectionZoneRelayMembership")
         self._element_ids = self._membership_list("ProtectionZoneElementMembership")
         self._binding_ids = self._membership_list("ProtectionZoneMeasurementMembership")
