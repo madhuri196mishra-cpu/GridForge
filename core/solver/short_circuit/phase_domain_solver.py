@@ -974,7 +974,9 @@ class PhaseDomainShortCircuitSolver:
                 or left.conductor_role != right.conductor_role
                 or left.conductor_id is None or right.conductor_id is None
                 or left.conductor_id != right.conductor_id
-                or {str(left.terminal_role).casefold(), str(right.terminal_role).casefold()} != {"from", "to"}
+                or str(left.terminal_role).casefold() != "from"
+                or str(right.terminal_role).casefold() != "to"
+                or parts[-2].strip().upper() != left.conductor_role
             ):
                 raise ValueError(f"Breaker {breaker_id!r} internal path lacks exact FROM/TO conductor terminal identity.")
             if edge.connection_id not in connection_currents:
