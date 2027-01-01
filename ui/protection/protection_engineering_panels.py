@@ -717,7 +717,7 @@ class ProtectionTCCPanel(QGroupBox):
         self._clear_curve_controls()
         self._edit_selector.clear()
         self._edit_button.setEnabled(False)
-        self._annotation_series: list[QLineSeries] =
+        self._annotation_series: list[QLineSeries] = []
         self._curve_export_rows = []
         self._curve_export_scope = None
         self._envelope_series = []
