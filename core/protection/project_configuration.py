@@ -414,6 +414,123 @@ class ProtectionZoneDirectionalGrading:
 
 
 @dataclass(frozen=True, slots=True)
+class ProtectionZoneDirectionalOperatingEvidence:
+    """Scenario-bound ANSI 67 decision and its actual polarizing phasor proof."""
+    element_id: str
+    scenario_id: str
+    topology_revision: int
+    direction: str
+    current_phase: str
+    voltage_phase_pair: str
+    voltage_channel_id: str
+    current_channel_id: str
+    voltage_reference_basis_id: str
+    current_reference_basis_id: str
+    acquisition_frame_id: str
+    sample_timestamp: float
+    sample_timestamp_domain: str
+    voltage_angle_deg: float
+    current_angle_deg: float
+    angle_difference_deg: float
+    reference_difference_deg: float
+    forward_angle_deg: float
+    operating_tolerance_deg: float
+    current_magnitude_a: float
+    pickup: bool
+    operate: bool
+    trip_request: bool
+    blocked: bool
+    valid: bool
+    evidence_id: str
+
+    def __post_init__(self) -> None:
+        for name in ("element_id", "scenario_id", "voltage_channel_id", "current_channel_id",
+                     "voltage_reference_basis_id", "current_reference_basis_id", "acquisition_frame_id",
+                     "sample_timestamp_domain", "evidence_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a canonical non-empty identity.")
+        if isinstance(self.topology_revision, bool) or not isinstance(self.topology_revision, int) or self.topology_revision < 0:
+            raise ValueError("topology_revision must be a non-negative integer.")
+        direction = str(self.direction).strip().upper()
+        if direction not in {"FORWARD", "REVERSE", "INDETERMINATE"}:
+            raise ValueError("ANSI 67 operating direction must be FORWARD, REVERSE or INDETERMINATE.")
+        object.__setattr__(self, "direction", direction)
+        phase = str(self.current_phase).strip().upper()
+        pair = str(self.voltage_phase_pair).strip().upper()
+        if pair != {"A": "BC", "B": "CA", "C": "AB"}.get(phase):
+            raise ValueError("ANSI 67 evidence requires the canonical A-BC, B-CA or C-AB polarizing pair.")
+        object.__setattr__(self, "current_phase", phase)
+        object.__setattr__(self, "voltage_phase_pair", pair)
+        if self.voltage_reference_basis_id == self.current_reference_basis_id:
+            raise ValueError("ANSI 67 voltage and current reference bases must be distinct.")
+        for name in ("sample_timestamp", "voltage_angle_deg", "current_angle_deg", "angle_difference_deg",
+                     "reference_difference_deg", "forward_angle_deg", "operating_tolerance_deg", "current_magnitude_a"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise ValueError(f"{name} must be finite numeric evidence.")
+            object.__setattr__(self, name, float(value))
+        if self.sample_timestamp < 0 or self.current_magnitude_a <= 0:
+            raise ValueError("ANSI 67 sample time and current magnitude must be non-negative/positive.")
+        if not -180.0 <= self.forward_angle_deg < 180.0 or not 0.0 < self.operating_tolerance_deg < 90.0:
+            raise ValueError("ANSI 67 characteristic angle/tolerance is outside the supported range.")
+        if any(not isinstance(getattr(self, name), bool) for name in ("pickup", "operate", "trip_request", "blocked", "valid")):
+            raise TypeError("ANSI 67 decision states must be booleans.")
+        if not self.valid or self.blocked or not self.pickup:
+            raise ValueError("Commissionable ANSI 67 evidence requires a valid, unblocked directional pickup.")
+        if self.direction == "FORWARD" and not (self.operate and self.trip_request):
+            raise ValueError("Forward ANSI 67 pickup must preserve the actual operate/trip decision.")
+        if self.direction != "FORWARD" and (self.operate or self.trip_request):
+            raise ValueError("Reverse/indeterminate ANSI 67 evidence cannot assert operation or trip.")
+
+    @classmethod
+    def from_decision(cls, *, decision: Any, scenario_id: str, topology_revision: int) -> "ProtectionZoneDirectionalOperatingEvidence":
+        if decision is None or str(getattr(decision, "function_code", "")).strip().upper() != "67":
+            raise ValueError("ANSI 67 operating evidence requires an actual directional ProtectionDecision.")
+        metadata = getattr(decision, "metadata", None)
+        if not isinstance(metadata, Mapping):
+            raise ValueError("ANSI 67 ProtectionDecision has no immutable operating metadata.")
+        if metadata.get("scenario_id") != scenario_id or metadata.get("scenario_topology_revision") != topology_revision:
+            raise ValueError("ANSI 67 decision scenario/topology provenance does not match the Protection Study.")
+        if metadata.get("sample_timestamp_domain") != "PROTECTION_STUDY_SCENARIO":
+            raise ValueError("ANSI 67 commissioning evidence must originate from a sealed calculated Protection Study scenario.")
+        required = {
+            "direction", "current_phase", "voltage_phase_pair", "voltage_channel_id", "current_channel_id",
+            "voltage_reference_basis_id", "current_reference_basis_id", "acquisition_frame_id", "sample_timestamp",
+            "sample_timestamp_domain", "voltage_angle", "current_angle", "angle_difference", "reference_difference",
+            "forward_angle", "tolerance", "current_magnitude",
+        }
+        missing = required - set(metadata)
+        if missing:
+            raise ValueError(f"ANSI 67 decision lacks required operating/polarization evidence: {sorted(missing)!r}.")
+        return cls(
+            element_id=str(decision.element_id), scenario_id=scenario_id, topology_revision=topology_revision,
+            direction=metadata["direction"], current_phase=metadata["current_phase"],
+            voltage_phase_pair=metadata["voltage_phase_pair"], voltage_channel_id=metadata["voltage_channel_id"],
+            current_channel_id=metadata["current_channel_id"],
+            voltage_reference_basis_id=metadata["voltage_reference_basis_id"],
+            current_reference_basis_id=metadata["current_reference_basis_id"],
+            acquisition_frame_id=metadata["acquisition_frame_id"], sample_timestamp=metadata["sample_timestamp"],
+            sample_timestamp_domain=metadata["sample_timestamp_domain"], voltage_angle_deg=metadata["voltage_angle"],
+            current_angle_deg=metadata["current_angle"], angle_difference_deg=metadata["angle_difference"],
+            reference_difference_deg=metadata["reference_difference"], forward_angle_deg=metadata["forward_angle"],
+            operating_tolerance_deg=metadata["tolerance"], current_magnitude_a=metadata["current_magnitude"],
+            pickup=bool(decision.pickup), operate=bool(decision.operate), trip_request=bool(decision.trip_request),
+            blocked=bool(decision.blocked), valid=bool(decision.valid),
+            evidence_id=f"ansi67:{scenario_id}:{decision.element_id}",
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in self.__dataclass_fields__}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ProtectionZoneDirectionalOperatingEvidence":
+        if not isinstance(data, Mapping):
+            raise TypeError("ANSI 67 directional operating evidence must be a mapping.")
+        return cls(**dict(data))
+
+
+@dataclass(frozen=True, slots=True)
 class BreakerInterruptingDutyEvidence:
     """Scenario-bound breaker duty derived from exact terminal conductor currents."""
     breaker_id: str
@@ -568,6 +685,7 @@ class ProtectionZoneConfiguration:
     feeder_root_endpoint: TopologyEndpointReference | None = None
     expected_ct_sequence_ids: tuple[str, ...] = ()
     directional_grading: tuple[ProtectionZoneDirectionalGrading, ...] = ()
+    directional_operating_evidence: tuple[ProtectionZoneDirectionalOperatingEvidence, ...] = ()
     breaker_duty_evidence: tuple[BreakerInterruptingDutyEvidence, ...] = ()
     enabled: bool = False
     commissioned: bool = False
@@ -603,14 +721,20 @@ class ProtectionZoneConfiguration:
         if len({(item.primary_element_id, item.backup_element_id, item.scenario_id) for item in grading}) != len(grading):
             raise ValueError("directional_grading cannot contain duplicate relationships.")
         object.__setattr__(self, "directional_grading", grading)
+        operating = tuple(self.directional_operating_evidence)
+        if any(not isinstance(item, ProtectionZoneDirectionalOperatingEvidence) for item in operating):
+            raise TypeError("directional_operating_evidence must contain ProtectionZoneDirectionalOperatingEvidence records.")
+        if len({(item.element_id, item.scenario_id) for item in operating}) != len(operating):
+            raise ValueError("directional_operating_evidence cannot contain duplicate element/scenario records.")
+        object.__setattr__(self, "directional_operating_evidence", operating)
         duty = tuple(self.breaker_duty_evidence)
         if any(not isinstance(item, BreakerInterruptingDutyEvidence) for item in duty):
             raise TypeError("breaker_duty_evidence must contain BreakerInterruptingDutyEvidence records.")
         if len({(item.breaker_id, item.scenario_id) for item in duty}) != len(duty):
             raise ValueError("breaker_duty_evidence cannot contain duplicate breaker/scenario records.")
         object.__setattr__(self, "breaker_duty_evidence", duty)
-        if self.commissioned and (self.feeder_root_endpoint is None or not sequence or not grading or not duty):
-            raise ValueError("A commissioned protection zone requires feeder root, ordered CTs, directional grading and breaker duty evidence.")
+        if self.commissioned and (self.feeder_root_endpoint is None or not sequence or not grading or not operating or not duty):
+            raise ValueError("A commissioned protection zone requires feeder root, ordered CTs, directional grading, actual ANSI 67 operating evidence and breaker duty evidence.")
         if not self.relay_ids or not self.protection_element_ids:
             raise ValueError("A protection zone requires at least one relay and one configured protection element.")
         if isinstance(self.topology_revision, bool) or not isinstance(self.topology_revision, int) or self.topology_revision < 0:
@@ -644,6 +768,7 @@ class ProtectionZoneConfiguration:
             "feeder_root_endpoint": dict(self.feeder_root_endpoint.to_mapping()) if self.feeder_root_endpoint is not None else None,
             "expected_ct_sequence_ids": list(self.expected_ct_sequence_ids),
             "directional_grading": [item.to_dict() for item in self.directional_grading],
+            "directional_operating_evidence": [item.to_dict() for item in self.directional_operating_evidence],
             "breaker_duty_evidence": [item.to_dict() for item in self.breaker_duty_evidence],
             "enabled": self.enabled,
             "commissioned": self.commissioned,
@@ -667,6 +792,7 @@ class ProtectionZoneConfiguration:
             feeder_root_endpoint=(TopologyEndpointReference.from_mapping(data["feeder_root_endpoint"]) if data.get("feeder_root_endpoint") is not None else None),
             expected_ct_sequence_ids=tuple(data.get("expected_ct_sequence_ids", ())),
             directional_grading=tuple(ProtectionZoneDirectionalGrading.from_dict(item) for item in data.get("directional_grading", ())),
+            directional_operating_evidence=tuple(ProtectionZoneDirectionalOperatingEvidence.from_dict(item) for item in data.get("directional_operating_evidence", ())),
             breaker_duty_evidence=tuple(BreakerInterruptingDutyEvidence.from_dict(item) for item in data.get("breaker_duty_evidence", ())),
             enabled=data.get("enabled", False),
             commissioned=data.get("commissioned", False),
@@ -1132,4 +1258,4 @@ class ProtectionProjectConfiguration:
         return result
 
 
-__all__ = ["ProtectionFunctionConfiguration", "DifferentialProtectionSchemeConfiguration", "ProtectionZoneDirectionalGrading", "BreakerInterruptingDutyEvidence", "ProtectionZoneConfiguration", "ProtectionProjectConfiguration", "ProtectionProjectConfigurationSnapshot"]
+__all__ = ["ProtectionFunctionConfiguration", "DifferentialProtectionSchemeConfiguration", "ProtectionZoneDirectionalGrading", "ProtectionZoneDirectionalOperatingEvidence", "BreakerInterruptingDutyEvidence", "ProtectionZoneConfiguration", "ProtectionProjectConfiguration", "ProtectionProjectConfigurationSnapshot"]
