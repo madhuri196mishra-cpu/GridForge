@@ -1,6 +1,7 @@
 """Public API for the GridForge V2 protection subsystem."""
 
 from .context import ProtectionContext
+from .tcc_provider_contract import TCCSourceEvidence
 from .decision import ProtectionDecision
 from .relay_input import DerivedRelayMeasurement, RelayInput
 from .relay_base import RelayBase
