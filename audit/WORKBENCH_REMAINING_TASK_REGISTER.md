@@ -5163,3 +5163,17 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [ ] Confirm protected-object/action-target/zone semantics for each supported TCC family before claiming complete physical protection-zone reachability.
 - [ ] Complete family-specific provider/editor workflows and authorized persistence, GUI, numerical and engineering acceptance.
 - **Disposition:** WB-133 source correction integrated into canonical #2022 continuation branch after reconciling against current head. Madhuri's original #2248 branch and history are retained; PR #2248 is superseded and closed after canonical source reconciliation. Verification remains pending.
+
+
+## WB-134/WB-135 — Protection Zone integrity and endpoint reachability — 2027-01-01
+
+- [x] Bind commissioned zones to the active authoritative topology revision.
+- [x] Require explicit breaker trip/open action mappings for every member Protection function and exact equality with zone trip targets.
+- [x] Require current-measurement boundary bindings and revalidate CT P1/P2 topology and commissioning evidence through the canonical Protection service.
+- [x] Require each member Protection function to have at least one current-measurement boundary binding.
+- [x] Resolve Bus attachments and equipment terminals through the canonical ConnectivityResolver.
+- [x] Require each CT binding endpoint component to intersect the protected-object endpoint component.
+- [x] Require each declared breaker trip target to have an explicit terminal component intersecting the protected-object component.
+- [ ] Add and run focused real-Network tests for connected/disconnected CT boundaries, Bus and Branch protected objects, breaker reachability and open/isolated topology.
+- [ ] Prove directional feeder reachability, interrupting duty, selective grading and curve coordination using dedicated canonical contracts and engineering acceptance.
+- **Disposition:** WB-134/WB-135 source contribution based on refreshed #2022 head `eebc015a4b3ff72c95e71cd4dec6c20cc16e6cb4`. WB-133 is already integrated in the baseline and is not duplicated. FBD remains paused.
