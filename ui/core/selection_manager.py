@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Any, Iterable, Iterator, Optional
+from typing import Any, Iterable, Iterator, Mapping, Optional
 
 from ui.core.qt import QGraphicsScene, QObject, Signal
 
@@ -128,6 +128,31 @@ class SelectionManager(QObject):
 
     def select_single(self, object_id: Any, *, domain: str = "default") -> None:
         self.select(object_id, multi=False, domain=domain)
+
+    def select_linked_identities(
+        self, identities_by_domain: Mapping[str, Any]
+    ) -> None:
+        """Atomically select explicitly associated identities across domains.
+
+        Each presentation domain may carry a different canonical identity,
+        such as an SLD breaker and its linked Protection relay. The caller
+        must supply the explicit association.
+        """
+        if not isinstance(identities_by_domain, Mapping) or not identities_by_domain:
+            raise ValueError("identities_by_domain must be a non-empty mapping.")
+        normalized: dict[str, Any] = {}
+        for domain, identity in identities_by_domain.items():
+            key = self._require_domain(domain)
+            if identity is None:
+                raise ValueError("linked selection identities must not be None.")
+            normalized[key] = identity
+        previous = self.snapshot_selection()
+        ordered_domains = tuple(dict.fromkeys((*previous.keys(), *normalized.keys())))
+        self._selected_ids_by_domain = {
+            domain: ([normalized[domain]] if domain in normalized else [])
+            for domain in ordered_domains
+        }
+        self._emit_if_changed(previous)
 
     def select_across_domains(
         self, object_id: Any, *, domains: Iterable[str]
