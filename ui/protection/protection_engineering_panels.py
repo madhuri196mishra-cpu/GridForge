@@ -1013,6 +1013,7 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
         self._application = application
         self._disposed = False
         self._in_progress_study_ids: set[str] = set()
+        self._provider_envelope_series: list[QAreaSeries] = []
         self._summary = QLabel("No Protection Study coordination results are available.", self)
         self._summary.setWordWrap(True)
         _accessible(self._summary, "Protection coordination result status", "Reports whether current, completed, evidence-eligible Protection Study coordination results are available.", focusable=False)
@@ -1052,6 +1053,14 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
         layout.setSpacing(tokens.space_sm_px)
         layout.addWidget(self._summary)
         layout.addWidget(self._tcc_summary)
+        self._provider_selector = QComboBox(self)
+        self._provider_selector.setObjectName("ProtectionCoordinationTCCProviderSelector")
+        self._provider_selector.setAccessibleName("TCC coordination provider")
+        self._provider_selector.setAccessibleDescription(
+            "Choose an explicitly registered provider for the multi-device Protection Study TCC projection. No synthetic provider is used."
+        )
+        layout.addWidget(self._provider_selector)
+        self._provider_selector.currentIndexChanged.connect(self.refresh)
         self._analysis_splitter = QSplitter(Qt.Orientation.Vertical, self)
         self._analysis_splitter.setObjectName("ProtectionCoordinationAnalysisSplitter")
         self._analysis_splitter.setChildrenCollapsible(False)
@@ -1109,6 +1118,7 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
     def refresh(self) -> None:
         if self._disposed:
             return
+        self._refresh_provider_choices()
         self._table.setRowCount(0)
         project_scope = _active_project_scope(self._application)
         if project_scope is None:
@@ -1247,6 +1257,31 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
         self._refresh_coordination_plot(plot_records)
         self._refresh_tcc_provider_coordination(results, project_scope)
 
+    def _refresh_provider_choices(self) -> None:
+        """Refresh registered providers without silently choosing among them."""
+        current = self._provider_selector.currentData()
+        choices: list[tuple[str, str]] = []
+        registry = getattr(self._application, "tcc_provider_registry", None)
+        try:
+            from core.protection.tcc_provider_contract import TCCDeviceFamily
+            descriptors = registry.descriptors() if registry is not None else ()
+            for descriptor in descriptors:
+                if descriptor.available and TCCDeviceFamily.OVERCURRENT_RELAY in descriptor.supported_families:
+                    choices.append((
+                        f"{descriptor.plugin_id} · {descriptor.provider_id} v{descriptor.provider_version}",
+                        descriptor.provider_id,
+                    ))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            choices = []
+        self._provider_selector.blockSignals(True)
+        self._provider_selector.clear()
+        self._provider_selector.addItem("Select registered TCC provider…", None)
+        for label, provider_id in sorted(choices, key=lambda item: item[1]):
+            self._provider_selector.addItem(label, provider_id)
+        index = self._provider_selector.findData(current)
+        self._provider_selector.setCurrentIndex(index if index >= 0 else 0)
+        self._provider_selector.blockSignals(False)
+
     def _refresh_tcc_provider_coordination(
         self, results: tuple[Any, ...], project_scope: tuple[str, int]
     ) -> None:
@@ -1265,12 +1300,22 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                 "Canonical Protection TCC read models are unavailable; no device curves were inferred."
             )
             return
+        provider_id = self._provider_selector.currentData()
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            self._tcc_summary.setText(
+                "Select an available registered TCC provider to calculate provider-backed multi-device curves. "
+                "No built-in or manufacturer characteristic is fabricated."
+            )
+            return
+        registry = getattr(self._application, "tcc_provider_registry", None)
+        if registry is None:
+            self._tcc_summary.setText("Application TCC provider registry is unavailable.")
+            return
         try:
+            import hashlib
             from core.application.tcc_coordination import TCCDeviceCurve
             from core.protection.tcc_provider_contract import (
-                TCCCharacteristicPoint,
-                TCCCharacteristicResult,
-                TCCDeviceFamily,
+                TCCCharacteristicRequest, TCCDeviceFamily, TCCScalarInput, TCCTextInput,
             )
             read_models = tuple(curve_reader())
             configuration_reader = getattr(
@@ -1289,20 +1334,29 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                     if diagnostic:
                         refused.append(f"{getattr(item, 'element_id', 'unknown')}: {diagnostic}")
                     continue
-                points = tuple(
-                    TCCCharacteristicPoint(
-                        current_a=float(point.current),
-                        operating_time_s=float(point.time),
-                    )
-                    for point in model.points
+                device_id = f"{item.relay_id}:{item.element_id}"
+                fingerprint = "|".join((
+                    project_scope[0], str(project_scope[1]), device_id,
+                    str(item.function_code), str(model.curve_standard), str(model.curve),
+                    format(float(model.pickup), ".17g"), format(float(model.time_dial), ".17g"),
+                ))
+                request = TCCCharacteristicRequest(
+                    device_id=device_id,
+                    project_id=project_scope[0],
+                    configuration_revision=hashlib.sha256(fingerprint.encode("utf-8")).hexdigest(),
+                    device_family=TCCDeviceFamily.OVERCURRENT_RELAY,
+                    inputs=(
+                        TCCScalarInput("pickup_current", float(model.pickup), "A"),
+                        TCCScalarInput("time_dial", float(model.time_dial), "1"),
+                    ),
+                    attributes=(
+                        TCCTextInput("protection_function_id", str(item.element_id)),
+                        TCCTextInput("ansi_function_code", str(item.function_code)),
+                        TCCTextInput("curve_standard", str(model.curve_standard)),
+                        TCCTextInput("curve_family", str(model.curve)),
+                    ),
                 )
-                characteristic = TCCCharacteristicResult(
-                    provider_id="gridforge.protection.iec-ieee",
-                    provider_version="application-read-model-v1",
-                    standard=str(model.curve_standard),
-                    characteristic_id=str(model.curve),
-                    points=points,
-                )
+                characteristic = registry.calculate(request, provider_id=provider_id)
                 configuration = configuration_by_id.get(str(item.element_id))
                 target_type = str(
                     getattr(configuration, "action_target_type", "") or ""
@@ -1315,7 +1369,7 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                     else None
                 )
                 curves.append(TCCDeviceCurve(
-                    device_id=f"{item.relay_id}:{item.element_id}",
+                    device_id=device_id,
                     device_family=TCCDeviceFamily.OVERCURRENT_RELAY,
                     characteristic=characteristic,
                     function_id=str(item.element_id),
@@ -1348,7 +1402,7 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
         if not curves:
             detail = " ".join(refused[:3])
             self._tcc_summary.setText(
-                "No validated IEC/IEEE device curves are available; TCC coordination fails closed. "
+                f"No validated curves were returned by provider {provider_id}; TCC coordination fails closed. "
                 + detail
             )
             return
@@ -1416,10 +1470,39 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
             ]
             if len(valid) < 2:
                 continue
+            bands = tuple(getattr(curve.characteristic, "operating_band", ()) or ())
+            valid_bands = tuple(
+                band for band in bands
+                if isfinite(float(band.current_a))
+                and isfinite(float(band.minimum_time_s))
+                and isfinite(float(band.maximum_time_s))
+                and float(band.current_a) > 0.0
+                and float(band.minimum_time_s) > 0.0
+                and float(band.maximum_time_s) >= float(band.minimum_time_s)
+            )
+            if len(valid_bands) >= 2:
+                lower = QLineSeries()
+                upper = QLineSeries()
+                for band in valid_bands:
+                    x_value = log10(float(band.current_a))
+                    lower.append(x_value, log10(float(band.minimum_time_s)))
+                    upper.append(x_value, log10(float(band.maximum_time_s)))
+                    x_values.append(x_value)
+                    y_values.extend((log10(float(band.minimum_time_s)), log10(float(band.maximum_time_s)))
+                envelope = QAreaSeries(upper, lower)
+                envelope.setName(f"{study_label} · {curve.device_id} · provider tolerance envelope")
+                envelope.setOpacity(0.22)
+                self._plot.addSeries(envelope)
+                envelope.attachAxis(self._plot_x_axis)
+                envelope.attachAxis(self._plot_y_axis)
+                self._provider_envelope_series.append(envelope)
             series = QLineSeries()
+            evidence_ids = tuple(getattr(curve.characteristic, "source_evidence_ids", ()) or ())
+            evidence_label = f" · evidence {', '.join(evidence_ids)}" if evidence_ids else " · source evidence not supplied"
             series.setName(
                 f"{study_label} · TCC {curve.device_id} · "
                 f"{curve.characteristic.standard} {curve.characteristic.characteristic_id}"
+                + evidence_label
             )
             self._plot.addSeries(series)
             series.attachAxis(self._plot_x_axis)
