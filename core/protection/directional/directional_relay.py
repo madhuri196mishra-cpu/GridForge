@@ -721,22 +721,33 @@ class DirectionalRelay(RelayBase):
             or directional_reference_basis_id(current_channel) != snapshot.current_reference_basis_id
         ):
             raise ValueError("Directional instrument identity, ratio, physical polarity, terminal orientation or channel scale changed after snapshot issuance.")
-        if (
-            not isinstance(snapshot.acquisition_frame_id, str)
-            or not snapshot.acquisition_frame_id.strip()
-            or getattr(voltage_channel, "acquisition_frame_id", None) != snapshot.acquisition_frame_id
-            or getattr(current_channel, "acquisition_frame_id", None) != snapshot.acquisition_frame_id
-        ):
-            raise ValueError("Directional snapshot acquisition frame no longer matches its authenticated bound channels.")
-        if (
-            not isinstance(snapshot.sample_timestamp_domain, str)
-            or not snapshot.sample_timestamp_domain.strip()
-            or getattr(voltage_channel, "timestamp_domain", None) != snapshot.sample_timestamp_domain
-            or getattr(current_channel, "timestamp_domain", None) != snapshot.sample_timestamp_domain
-            or getattr(voltage_channel, "timestamp", None) != snapshot.sample_timestamp
-            or getattr(current_channel, "timestamp", None) != snapshot.sample_timestamp
-        ):
-            raise ValueError("Directional snapshot timestamp/domain no longer matches its authoritative channels.")
+        if snapshot.scenario_id is not None:
+            if (
+                not isinstance(snapshot.scenario_id, str)
+                or not snapshot.scenario_id.strip()
+                or metadata.get("scenario_id") != snapshot.scenario_id
+                or snapshot.topology_revision != getattr(getattr(context, "network_state", None), "topology_revision", None)
+                or snapshot.sample_timestamp_domain != "PROTECTION_STUDY_SCENARIO"
+                or snapshot.acquisition_frame_id != f"PROTECTION_STUDY_SCENARIO:{snapshot.scenario_id}"
+            ):
+                raise ValueError("Directional Study scenario identity/topology provenance is stale or mismatched.")
+        else:
+            if (
+                not isinstance(snapshot.acquisition_frame_id, str)
+                or not snapshot.acquisition_frame_id.strip()
+                or getattr(voltage_channel, "acquisition_frame_id", None) != snapshot.acquisition_frame_id
+                or getattr(current_channel, "acquisition_frame_id", None) != snapshot.acquisition_frame_id
+            ):
+                raise ValueError("Directional snapshot acquisition frame no longer matches its authenticated bound channels.")
+            if (
+                not isinstance(snapshot.sample_timestamp_domain, str)
+                or not snapshot.sample_timestamp_domain.strip()
+                or getattr(voltage_channel, "timestamp_domain", None) != snapshot.sample_timestamp_domain
+                or getattr(current_channel, "timestamp_domain", None) != snapshot.sample_timestamp_domain
+                or getattr(voltage_channel, "timestamp", None) != snapshot.sample_timestamp
+                or getattr(current_channel, "timestamp", None) != snapshot.sample_timestamp
+            ):
+                raise ValueError("Directional snapshot timestamp/domain no longer matches its authoritative channels.")
         for name, value in (
             ("voltage", snapshot.voltage_value),
             ("current", snapshot.current_value),
@@ -896,34 +907,8 @@ class DirectionalRelay(RelayBase):
 
         self._last_pickup = pickup
 
-        # --------------------------------------------------------------
-        # Pickup absent
-        # --------------------------------------------------------------
-
-        if not pickup:
-
-            self._direction = None
-
-            decision = ProtectionDecision.no_operation(
-                relay_id=self.relay_id,
-                function_code=self.FUNCTION_CODE,
-                function_id=self.element_id,
-                reason=(
-                    "Directional overcurrent pickup "
-                    "criterion is not satisfied."
-                ),
-                timestamp=timestamp,
-                metadata={
-                    "current": current,
-                    "current_magnitude": abs(current),
-                    "pickup_setting": self.pickup,
-                    "direction": None,
-                },
-            )
-
-            self._last_decision = decision
-
-            return decision
+        # Direction and polarization are evaluated even below pickup so
+        # Study evidence can distinguish measured direction from operate/trip.
 
         # --------------------------------------------------------------
         # Directional phase-angle evaluation
@@ -978,6 +963,17 @@ class DirectionalRelay(RelayBase):
             return decision
 
         metadata = {
+            "scenario_id": snapshot.scenario_id,
+            "scenario_topology_revision": snapshot.topology_revision,
+            "voltage_channel_id": snapshot.voltage_channel_id,
+            "current_channel_id": snapshot.current_channel_id,
+            "acquisition_frame_id": snapshot.acquisition_frame_id,
+            "sample_timestamp": snapshot.sample_timestamp,
+            "sample_timestamp_domain": snapshot.sample_timestamp_domain,
+            "voltage_reference_basis_id": snapshot.voltage_reference_basis_id,
+            "current_reference_basis_id": snapshot.current_reference_basis_id,
+            "voltage_phasor": snapshot.voltage_value,
+            "current_phasor": snapshot.current_value,
             "current": current,
             "current_magnitude": abs(current),
             "pickup": pickup,
@@ -1003,6 +999,18 @@ class DirectionalRelay(RelayBase):
                 else "INDETERMINATE_DEADBAND"
             ),
         }
+
+        if not pickup:
+            decision = ProtectionDecision.no_operation(
+                relay_id=self.relay_id,
+                function_code=self.FUNCTION_CODE,
+                function_id=self.element_id,
+                reason="Polarized direction was evaluated, but the ANSI 67 current pickup criterion is not satisfied.",
+                timestamp=timestamp,
+                metadata=metadata,
+            )
+            self._last_decision = decision
+            return decision
 
         # --------------------------------------------------------------
         # Reverse direction
