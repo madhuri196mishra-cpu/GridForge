@@ -422,6 +422,7 @@ class BreakerInterruptingDutyEvidence:
     voltage_kv: float
     fault_current_ka_rms: float
     interrupting_rating_ka_rms: float
+    rating_basis: str
     evidence_id: str
 
     def __post_init__(self) -> None:
@@ -431,6 +432,10 @@ class BreakerInterruptingDutyEvidence:
                 raise ValueError(f"{name} must be a canonical non-empty identity.")
         if isinstance(self.topology_revision, bool) or not isinstance(self.topology_revision, int) or self.topology_revision < 0:
             raise ValueError("topology_revision must be a non-negative integer.")
+        basis = str(self.rating_basis).strip().upper()
+        if basis != "SYMMETRICAL_RMS":
+            raise ValueError("rating_basis must be SYMMETRICAL_RMS; incompatible duty bases are not comparable.")
+        object.__setattr__(self, "rating_basis", basis)
         for name in ("voltage_kv", "fault_current_ka_rms", "interrupting_rating_ka_rms"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
@@ -442,7 +447,7 @@ class BreakerInterruptingDutyEvidence:
         return {"breaker_id": self.breaker_id, "study_id": self.study_id, "scenario_id": self.scenario_id,
                 "topology_revision": self.topology_revision, "voltage_kv": self.voltage_kv,
                 "fault_current_ka_rms": self.fault_current_ka_rms,
-                "interrupting_rating_ka_rms": self.interrupting_rating_ka_rms, "evidence_id": self.evidence_id}
+                "interrupting_rating_ka_rms": self.interrupting_rating_ka_rms, "rating_basis": self.rating_basis, "evidence_id": self.evidence_id}
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "BreakerInterruptingDutyEvidence":
@@ -1035,4 +1040,4 @@ class ProtectionProjectConfiguration:
         return result
 
 
-__all__ = ["ProtectionFunctionConfiguration", "DifferentialProtectionSchemeConfiguration", "ProtectionZoneConfiguration", "ProtectionProjectConfiguration", "ProtectionProjectConfigurationSnapshot"]
+__all__ = ["ProtectionFunctionConfiguration", "DifferentialProtectionSchemeConfiguration", "ProtectionZoneDirectionalGrading", "BreakerInterruptingDutyEvidence", "ProtectionZoneConfiguration", "ProtectionProjectConfiguration", "ProtectionProjectConfigurationSnapshot"]
