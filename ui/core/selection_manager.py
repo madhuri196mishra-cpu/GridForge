@@ -146,9 +146,10 @@ class SelectionManager(QObject):
         if not normalized:
             raise ValueError("at least one selection domain is required.")
         previous = self.snapshot_selection()
+        ordered_domains = tuple(dict.fromkeys((*previous.keys(), *normalized)))
         self._selected_ids_by_domain = {
             domain: ([object_id] if domain in normalized else [])
-            for domain in set(previous).union(normalized)
+            for domain in ordered_domains
         }
         self._emit_if_changed(previous)
 
