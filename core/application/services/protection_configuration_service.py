@@ -1804,6 +1804,143 @@ class ProtectionConfigurationService:
             },
         )
 
+    def prepare_protection_zone_commissioning(
+        self, zone: ProtectionZoneConfiguration
+    ) -> ProtectionZoneConfiguration:
+        """Build a detached commissioning candidate from the active Study and Core evidence.
+
+        This method does not mutate project configuration. The caller must submit
+        the returned candidate through UpdateProtectionZoneCommand; the normal
+        transactional service path recomputes and revalidates every evidence item.
+        """
+        if not isinstance(zone, ProtectionZoneConfiguration):
+            raise TypeError("zone must be ProtectionZoneConfiguration.")
+        active = self._require_configuration()
+        if zone.project_id != active.project_id:
+            raise DomainError(
+                code="PROTECTION_ZONE_PROJECT_MISMATCH",
+                message="Protection zone commissioning candidate belongs to another project.",
+                details={"zone_id": zone.zone_id, "zone_project_id": zone.project_id, "active_project_id": active.project_id},
+            )
+        if self._protection_study_result_provider is None:
+            raise DomainError(
+                code="PROTECTION_ZONE_STUDY_EVIDENCE_UNAVAILABLE",
+                message="Commissioning requires the active-project Protection Study result provider.",
+                details={"zone_id": zone.zone_id},
+            )
+        study = self._protection_study_result_provider(active.project_id)
+        network = self._network_provider() if self._network_provider is not None else None
+        if (
+            study is None or network is None
+            or getattr(study, "project_id", None) != active.project_id
+            or getattr(study, "topology_revision", None) != getattr(network, "topology_revision", None)
+            or getattr(study, "measurement_snapshot_evaluated", True)
+            or not getattr(study, "fault_scenarios", ())
+        ):
+            raise DomainError(
+                code="PROTECTION_ZONE_STUDY_EVIDENCE_STALE",
+                message="A current project-matched Protection Study with completed fault scenarios is required.",
+                details={"zone_id": zone.zone_id, "project_id": active.project_id},
+            )
+        scenarios_by_id = {item.scenario_id: item for item in study.fault_scenarios}
+        operating: dict[tuple[str, str], ProtectionZoneDirectionalOperatingEvidence] = {}
+        for relationship in zone.directional_grading:
+            scenario = scenarios_by_id.get(relationship.scenario_id)
+            if scenario is None or not scenario.relay_evaluation_completed:
+                raise DomainError(
+                    code="PROTECTION_ZONE_DIRECTIONAL_SCENARIO_NOT_EVALUATED",
+                    message="The selected grading scenario has no completed relay evaluation.",
+                    details={"zone_id": zone.zone_id, "scenario_id": relationship.scenario_id},
+                )
+            for element_id in (relationship.primary_element_id, relationship.backup_element_id):
+                decisions = tuple(
+                    decision for decision in scenario.execution.decisions
+                    if str(decision.element_id) == element_id
+                    and str(decision.function_code).strip().upper() == "67"
+                )
+                if len(decisions) != 1:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_DIRECTIONAL_DECISION_MISSING",
+                        message="Exactly one actual ANSI 67 decision is required for each graded element/scenario.",
+                        details={"zone_id": zone.zone_id, "element_id": element_id,
+                                 "scenario_id": relationship.scenario_id, "decision_count": len(decisions)},
+                    )
+                try:
+                    evidence = ProtectionZoneDirectionalOperatingEvidence.from_decision(
+                        decision=decisions[0], scenario_id=relationship.scenario_id,
+                        topology_revision=study.topology_revision,
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_DIRECTIONAL_OPERATING_EVIDENCE_INVALID",
+                        message="Actual ANSI 67 operating/polarization evidence is incomplete or invalid.",
+                        details={"zone_id": zone.zone_id, "element_id": element_id,
+                                 "scenario_id": relationship.scenario_id, "reason": str(exc)},
+                    ) from exc
+                if evidence.direction != relationship.direction:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_DIRECTIONAL_DIRECTION_MISMATCH",
+                        message="Measured ANSI 67 direction does not match the authored grading relationship.",
+                        details={"zone_id": zone.zone_id, "element_id": element_id,
+                                 "scenario_id": relationship.scenario_id,
+                                 "measured_direction": evidence.direction,
+                                 "graded_direction": relationship.direction},
+                    )
+                operating[(element_id, relationship.scenario_id)] = evidence
+
+        duty_records: list[Any] = []
+        for breaker_id in zone.trip_target_ids:
+            breaker = network.get_by_identity(breaker_id)
+            rating = getattr(breaker, "interrupting_ka", None)
+            voltage = getattr(breaker, "voltage_kv", None)
+            if breaker is None or rating is None or voltage is None:
+                raise DomainError(
+                    code="PROTECTION_ZONE_BREAKER_RATING_UNAVAILABLE",
+                    message="Every trip target requires live Breaker interrupting and voltage ratings.",
+                    details={"zone_id": zone.zone_id, "breaker_id": breaker_id},
+                )
+            for scenario in study.fault_scenarios:
+                result = scenario.short_circuit_result
+                records = tuple(getattr(result, "conductor_currents", {}).values())
+                phase_records: dict[str, list[Any]] = {"A": [], "B": [], "C": []}
+                for record in records:
+                    if (
+                        record.equipment_id == breaker_id
+                        and record.equipment_type.casefold() == "breaker"
+                        and record.terminal_role == "FROM"
+                        and record.phase_or_sequence in phase_records
+                    ):
+                        phase_records[record.phase_or_sequence].append(record)
+                if any(len(phase_records[phase]) != 1 for phase in ("A", "B", "C")):
+                    raise DomainError(
+                        code="PROTECTION_ZONE_BREAKER_TERMINAL_CURRENT_MISSING",
+                        message="The Study must emit exactly one exact FROM-terminal conductor current for each Breaker phase.",
+                        details={"zone_id": zone.zone_id, "breaker_id": breaker_id,
+                                 "scenario_id": scenario.scenario_id,
+                                 "phase_counts": {phase: len(items) for phase, items in phase_records.items()}},
+                    )
+                conductor_ids = {phase: phase_records[phase][0].conductor_id for phase in ("A", "B", "C")}
+                try:
+                    duty_records.append(BreakerInterruptingDutyEvidence.from_fault_scenario(
+                        breaker_id=breaker_id, terminal_role="FROM", conductor_ids=conductor_ids,
+                        study_result=study, scenario=scenario,
+                        interrupting_rating_ka_rms=float(rating), voltage_kv=float(voltage),
+                    ))
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_BREAKER_DUTY_SOURCE_INVALID",
+                        message="Exact Breaker terminal conductor evidence cannot establish interrupting duty.",
+                        details={"zone_id": zone.zone_id, "breaker_id": breaker_id,
+                                 "scenario_id": scenario.scenario_id, "reason": str(exc)},
+                    ) from exc
+        return replace(
+            zone,
+            directional_operating_evidence=tuple(operating[key] for key in sorted(operating)),
+            breaker_duty_evidence=tuple(duty_records),
+            enabled=False,
+            commissioned=True,
+        )
+
     def create_protection_zone(
         self, *, zone: ProtectionZoneConfiguration, transaction: Transaction
     ) -> ApplicationResult[ProtectionZoneConfiguration]:
