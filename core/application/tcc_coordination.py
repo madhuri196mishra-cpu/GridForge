@@ -26,7 +26,7 @@ def _text(value: str, name: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class TCCDeviceCurve:
-    """One provider-produced curve bound to a canonical device and optional relay function."""
+    """One provider curve bound to a Protection device/function and optional SLD equipment identity."""
 
     device_id: str
     device_family: TCCDeviceFamily
