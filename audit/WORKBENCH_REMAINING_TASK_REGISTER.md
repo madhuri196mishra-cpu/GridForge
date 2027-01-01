@@ -4862,3 +4862,19 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [x] Fence ProtectionWorkspace refresh, tool activation, diagnostic navigation, measurement-binding navigation and non-null instrumentation rebinding after disposal.
 - [ ] Continue auditing remaining child widgets (binding editor, zone panel, diagnostics, status, coordination study), base canvas disposal and any deferred callbacks; authorize runtime/event-loop fault injection separately.
 - **Disposition:** Protection canvas and workspace ingress source corrections committed; fetch-back/static ownership inspection only. No tests/imports/compilation/CI/startup/runtime/GUI/event-loop checks.
+
+
+### TCC integration recovery — refreshed #2022 (2027-01-01)
+
+- [x] Re-fetch latest #2022 head: `f89cfe2228cd5c16e9ccd9876e75306419a1c46c`.
+- [x] Create a fresh fork integration branch from the exact current head.
+- [x] Confirm current WB-114 settings/read-model and WB-115 coordination/breaker timing source; avoid stale file replacement.
+- [x] Preserve current newer provider contract, registry and manufacturer catalogue implementations.
+- [x] Add six focused test files covering breaker timing, TCC coordination, provider contract, provider registry, source evidence and manufacturer catalogue.
+- [ ] Execute tests and static/import/compile checks when authorized.
+- [ ] Connect Application provider registry to explicit plugin/device selection and typed input requests.
+- [ ] Render validated manufacturer operating/tolerance bands and source evidence in the TCC workspace.
+- [ ] Implement exact SLD↔TCC bidirectional selection synchronization.
+- [ ] Integrate real evidence-backed provider plugins; do not fabricate curves or settings.
+- [ ] Complete numerical, GUI and engineering acceptance.
+- **Status:** SOURCE/TEST FILES ADDED TO FRESH CONTINUATION BRANCH; TEST EXECUTION AND ENGINEERING ACCEPTANCE PENDING.
