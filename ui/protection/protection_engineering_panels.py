@@ -636,16 +636,15 @@ class ProtectionTCCPanel(QGroupBox):
         if not isinstance(relay_id, str) or not relay_id.strip():
             return
         identity = relay_id.strip()
-        # The SLD renderer and Protection canvas own distinct transient
-        # selection domains but share canonical object identity. Keep both
-        # projections selected without creating a second equipment registry.
-        self._selection_manager.select_single(
+        # Publish one canonical identity into both canvas domains atomically.
+        # Calling select_single twice would clear the first domain because the
+        # shared manager's ordinary single-selection operation is global.
+        self._selection_manager.select_across_domains(
             identity,
-            domain=self._selection_manager.NODE,
-        )
-        self._selection_manager.select_single(
-            identity,
-            domain=self._selection_manager.PROTECTION,
+            domains=(
+                self._selection_manager.NODE,
+                self._selection_manager.PROTECTION,
+            ),
         )
 
     def _clear_curve_controls(self) -> None:
