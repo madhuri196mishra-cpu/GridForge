@@ -822,6 +822,7 @@ class ProtectionTCCPanel(QGroupBox):
                 f"{model.curve_standard} {model.curve} · pickup {model.pickup:.6g} A "
                 f"· TMS/TD {model.time_dial:.6g}"
                 + (f" · provider {provider_result.provider_id} v{provider_result.provider_version}" if provider_result is not None else "")
+                + (f" · evidence {', '.join(provider_result.source_evidence_ids)}" if provider_result is not None and provider_result.source_evidence_ids else "")
             )
             element_id = f"{relay_id}/{curve_read_model.element_id}"
             chart_points[element_id] = []
@@ -1488,7 +1489,7 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
                     lower.append(x_value, log10(float(band.minimum_time_s)))
                     upper.append(x_value, log10(float(band.maximum_time_s)))
                     x_values.append(x_value)
-                    y_values.extend((log10(float(band.minimum_time_s)), log10(float(band.maximum_time_s)))
+                    y_values.extend((log10(float(band.minimum_time_s)), log10(float(band.maximum_time_s))))
                 envelope = QAreaSeries(upper, lower)
                 envelope.setName(f"{study_label} · {curve.device_id} · provider tolerance envelope")
                 envelope.setOpacity(0.22)
@@ -1528,6 +1529,7 @@ class ProtectionCoordinationStudyPanel(QGroupBox):
     def _refresh_coordination_plot(self, records: list[dict[str, Any]]) -> None:
         """Plot exact-scenario grade data; never extrapolate a TCC from one point."""
         self._plot.removeAllSeries()
+        self._provider_envelope_series.clear()
         x_values: list[float] = []
         y_values: list[float] = []
 
