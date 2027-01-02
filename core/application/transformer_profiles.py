@@ -24,14 +24,6 @@ class TransformerProfileRecord:
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a positive integer.")
 
-    def rebind(self, activation_generation: int):
-        if isinstance(activation_generation, bool) or not isinstance(activation_generation, int) or activation_generation < 1:
-            raise ValueError("activation_generation must be a positive integer.")
-        records = tuple(TransformerProfileRecord(self.project_id, item.profile, item.revision, activation_generation)
-                        for item in self.records)
-        return TransformerProfileCollection(self.project_id, activation_generation, records, self.revision_history)
-
-
 from uuid import uuid4
 from .command import Command
 
@@ -237,6 +229,14 @@ class TransformerProfileCollection:
         for item in self.records:
             transformer = network.get_by_identity(item.profile.transformer_id)
             validate_transformer_profile_windings(item.profile, transformer)
+
+    def rebind(self, activation_generation: int):
+        if isinstance(activation_generation, bool) or not isinstance(activation_generation, int) or activation_generation < 1:
+            raise ValueError("activation_generation must be a positive integer.")
+        records = tuple(TransformerProfileRecord(self.project_id, item.profile, item.revision, activation_generation)
+                        for item in self.records)
+        return TransformerProfileCollection(self.project_id, activation_generation, records, self.revision_history)
+
 
     def to_mapping(self):
         return {"schema": TRANSFORMER_PROFILE_COLLECTION_SCHEMA, "project_id": self.project_id,
