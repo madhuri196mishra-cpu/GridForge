@@ -2,7 +2,7 @@
 
 import inspect
 
-from main import _build_application_impl, build_application
+from main import _build_application_impl, build_application, recover_application_shell
 
 
 def test_application_bootstrap_hands_canvas_composition_to_plugin() -> None:
@@ -81,9 +81,8 @@ def test_dwg_host_composition_receives_canonical_workspace_sources_after_constru
 
 
 def test_dwg_host_composition_callback_is_preserved_across_application_recovery() -> None:
-    source = inspect.getsource(_build_application_impl)
+    source = inspect.getsource(recover_application_shell)
     assert 'current_resources.get("dwg_host_composition_factory")' in source
-    assert "dwg_host_composition_factory=dwg_host_composition_factory" in source
     assert "dwg_host_composition_factory=current_resources.get" in source
 
 
