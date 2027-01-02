@@ -5728,3 +5728,15 @@ Reference: `docs/architecture/GRIDFORGE_PHYSICAL_ENGINEERING_CAD_PANEL_ROUTING_B
 - **WB-141 status:** PARTIAL — Control terminal provenance, explicit qualification gate and event-driven source-picker refresh are SOURCE IMPLEMENTED. Remaining: full temperature signal endpoint/physical route coverage, Protection composite-input lifecycle, project-switch/reopen, undo/redo and authorized GUI/keyboard/screen-reader/engineering acceptance.
 - Evidence: `ui/control/control_inspector.py`, `ui/control/control_workspace.py`, `audit/WB-141_CROSS_WORKSPACE_TEMPERATURE_TERMINAL_CONSUMER_BINDING_2027-01-02.md`.
 - Source fetch-back only. No tests, imports, compilation, lint/type checks, CI/workflows, startup, runtime, GUI, numerical or engineering acceptance checks performed.
+
+## CAD-03 — Canonical Application DWG host activation — source foundation 2027-01-02
+- [x] Add deferred `dwg_host_composition_factory` to the Application composition root; invoke only after the canonical UI DocumentManager and SLDCanvasProjection exist.
+- [x] Supply exact Application, canonical DocumentManager and SLDCanvasProjection to the deployment callback; retain the existing Drawing Manager action/workflow route.
+- [x] Rebind the callback during Application shell recovery to the replacement shell's own workspace objects.
+- [x] Add production factory that resolves active project/document identity at export time, captures existing detached SLD and Control sources under one revision/activation fence, and requires explicit reviewed transforms, symbol registry and Control symbol mappings.
+- [x] Scope paired SLD/Control snapshot state to one DWG workflow execution; clear it after plan preparation so separate single-drawing requests cannot reuse stale paired plans.
+- [x] Reapply fail-closed plugin activation for missing ODA executable, empty symbol registry and unreviewed symbol definitions.
+- [ ] Supply actual reviewed production catalogue, ODA executable, site transforms and complete Control mapping; configure the deployment callback.
+- [ ] Run tests and complete startup/recovery/GUI/ODA/Drawing Register and independent CAD interoperability acceptance.
+- [ ] Complete downstream Blender panel/cabinet design integration.
+- **Status:** Application host activation API and source integration IMPLEMENTED; production deployment and acceptance NOT ESTABLISHED. PR #2278 is draft/unmerged. Source fetch-back only; tests were added but not run.
