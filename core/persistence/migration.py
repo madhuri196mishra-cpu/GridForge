@@ -518,7 +518,7 @@ class _ProjectSchema14To15(ProjectMigration):
             raise ProjectMigrationError("Project schema 14-to-15 requires a canonical project_id.")
         if "transformer_profiles" in result:
             raise ProjectMigrationError("Project schema 14 cannot already contain transformer_profiles.")
-        result["transformer_profiles"] = {"schema": 1, "project_id": project_id, "records": []}
+        result["transformer_profiles"] = {"schema": 1, "project_id": project_id, "records": [], "revision_history": []}
         result["schema"] = self.target_schema
         return result
 
