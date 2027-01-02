@@ -5728,3 +5728,20 @@ Reference: `docs/architecture/GRIDFORGE_PHYSICAL_ENGINEERING_CAD_PANEL_ROUTING_B
 - **WB-141 status:** PARTIAL — Control terminal provenance, explicit qualification gate and event-driven source-picker refresh are SOURCE IMPLEMENTED. Remaining: full temperature signal endpoint/physical route coverage, Protection composite-input lifecycle, project-switch/reopen, undo/redo and authorized GUI/keyboard/screen-reader/engineering acceptance.
 - Evidence: `ui/control/control_inspector.py`, `ui/control/control_workspace.py`, `audit/WB-141_CROSS_WORKSPACE_TEMPERATURE_TERMINAL_CONSUMER_BINDING_2027-01-02.md`.
 - Source fetch-back only. No tests, imports, compilation, lint/type checks, CI/workflows, startup, runtime, GUI, numerical or engineering acceptance checks performed.
+
+## PANEL-01 — Governed Blender panel-design interchange — 2027-01-02
+
+- [x] Add detached, immutable, project/panel/revision/coordinate-frame-bound interchange DTOs.
+- [x] Require explicit enclosure and equipment/accessory placements, physical dimensions, transforms and optional mounting-interface identity.
+- [x] Require reviewed GLB geometry assets with source provenance and SHA-256; verify content before packaging and again in Blender.
+- [x] Add deterministic exchange manifest and Blender-side importer preserving GridForge identities/provenance.
+- [x] Keep Blender downstream-only; no SLD/DWG-symbol-to-solid inference or Core/project writeback.
+- [ ] Define the canonical V2 Panel Design aggregate, Application commands, transactional lifecycle, read model, persistence/migration and workspace.
+- [ ] Establish approved manufacturer/engineer-authored 3D asset catalogue and explicit equipment-to-asset mapping.
+- [ ] Compose the exporter with the Application host and real project-scoped Panel Design read model.
+- [ ] Add multi-object GLB assembly/hierarchy support, mounting-interface geometry and rule-governed clearance/collision analysis.
+- [ ] Verify Blender runtime import, geometry scale/orientation, save/reopen, revision changes, and authorized physical/engineering acceptance.
+- **Status:** INTERCHANGE CONTRACT SOURCE IMPLEMENTED; Application/Panel Design source authority and production Blender integration remain NOT IMPLEMENTED.
+- **Evidence:** `plugins/blender_panel/interchange.py`, `plugins/blender_panel/README.md`, `audit/PANEL-01_GOVERNED_BLENDER_INTERCHANGE_2027-01-02.md`.
+- Source fetch-back only. No tests/imports/compilation/CI/startup/runtime/Blender/GUI/geometry/clearance/persistence/engineering acceptance checks were run.
+
