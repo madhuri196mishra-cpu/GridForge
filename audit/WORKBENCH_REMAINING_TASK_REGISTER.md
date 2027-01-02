@@ -5175,7 +5175,10 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [x] Require every member Protection function to have current measurement boundary coverage; require each binding and declared breaker terminal to intersect the protected-object component.
 - [x] Correct Branch-derived Line/Cable equipment type resolution using the same concrete-class fallback as the canonical Core topology builder.
 - [ ] Add and run focused real-Network tests for stale/dirty topology, incomplete/mismatched action targets, invalid CT associations, connected/disconnected CT boundaries, Bus and Branch protected objects, trip-breaker reachability and open/isolated topology.
-- [ ] Prove directional feeder reachability, interrupting duty, zone selectivity and time-current grading using dedicated canonical contracts and engineering acceptance.
+- [x] Prove rooted feeder reachability from the downstream side of the final ordered CT to every protected-object Bus boundary using unique conducting paths; reject missing, ambiguous or meshed routes and require every declared trip Breaker to lie on the rooted path.
+- [x] Bind explicit ANSI 51/51N primary/backup CTI relationships to exact scenario-bound Protection Study `CoordinationGrade` evidence, including operating times, required/available CTI and project/activation/study/topology provenance; require full pair/scenario coverage.
+- [x] Preserve WB-136's scenario-derived Breaker interrupting-duty and actual ANSI 67 operating evidence as separate authorities; instantaneous ANSI 67 is not assigned inverse-time CTI margins.
+- [ ] Complete manufacturer/test timing-envelope tolerance acceptance and broader engineering selectivity acceptance.
 - [ ] Complete zone authoring UI, project switch/save-reopen, undo/redo and engineering acceptance.
 - **Disposition:** WB-134/WB-135 source changes reconciled onto canonical #2022 continuation branch from Madhuri PRs #2249/#2250, with additional topology-validity, exact membership, Branch equipment-type and direct Bus-attachment corrections. Both contribution PRs are closed unmerged as superseded; original fork branches/history are retained. Source-only; no runtime or engineering acceptance claimed.
 
@@ -5197,37 +5200,29 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 - [x] Preserve existing `DynamicComponentEvaluation(derivatives, terminal_outputs)` construction while adding optional mechanical-power outputs.
 - [x] Validate component ownership, duplicate machine publications, registered machine identity, exact global-state fingerprint, exact algebraic Bus-voltage solution, stage time and lifecycle/base provenance.
 - [x] Consume the output in the same MultiMachineSystem derivative evaluation without persistent mutation or rejected-stage feedback commit.
-- [ ] WB-125: add a separate control-only stage contract/provider for components with no physical conductor injection; do not fabricate an empty algebraic injection.
-- [ ] Adapt GGOV1 blocks to the canonical DynamicComponent protocol, map exact generator machine identity, convert turbine MW-base pu to system MVA-base pu, and preserve accepted-step-only discrete feedback semantics.
-- [ ] Add focused tests and perform numerical/engineering acceptance only in the separately authorized verification tranche.
-- **Disposition:** WB-124 source implementation selectively reconciled from Madhuri PR #2226 into canonical #2022. Original PR #2226 remains open because its transformer telemetry and generator-dynamics contributions require separate reconciliation. Source-only; verification pending.
+- [x] Subsequent control-stage foundation, GGOV1 adapter/factory, Power Flow equilibrium, unified DAE composition, accepted-step feedback and bounded delay history are implemented under WB-125/WB-126/WB-129; these later work items supersede the temporary restrictions and incomplete adapter notes below.
+- [ ] Add focused WB-124 component-stage tests and perform numerical/engineering acceptance only in the separately authorized verification tranche.
+- **Disposition:** WB-124 source implementation integrated in canonical #2022. Remaining status is focused tests and numerical acceptance; no missing mechanical-power source implementation is implied.
 
-## WB-125 — injection-free control stage foundation — source implemented 2027-01-01
+## WB-125 — injection-free control stage foundation — source implemented; temporary separation superseded by WB-129
 - [x] Add a separate immutable control-stage contract; do not weaken the electrical-injection stage or fabricate empty injection nodes.
 - [x] Carry exact project, activation-generation, topology-revision, system-MVA-base, stage-time and global-state-fingerprint provenance.
 - [x] Reject electrical terminal outputs from control-only stage evaluations and validate mechanical-power output provenance.
 - [x] Add a DAESolver control-stage provider path after the ordinary algebraic network solve; fence exact state, time, Bus voltages and topology revision.
 - [x] Consume the exact control-stage mechanical-power output in MultiMachineSystem's same-stage derivative evaluation.
-- [ ] Adapt the existing GGOV1 PID/selector/limiter/actuator/turbine block package to canonical `DynamicComponent` and `DynamicComponentEvaluation`; do not import the fork's alternate DynamicSystemStateLayout/assembly/DAE API.
-- [ ] Bind each governor to exact Core machine and generator terminal identities; reconcile turbine MW rating, turbine-base pu and system MVA-base pu with explicit conversion.
-- [ ] Add a typed candidate discrete-output/accepted-step checkpoint handoff so RK/Newton trial stages cannot advance previous-selected-FSR feedback; commit only after the integrator accepts a step.
-- [ ] Wire the control-stage provider through the Application-owned generator-dynamics composition and canonical StudyService execution path.
-- [ ] Add focused tests and numerical/engineering acceptance only in the separately authorized verification tranche.
-- **Disposition:** WB-125 control-stage foundation is source implemented in #2022. GGOV1 adapter, accepted-step commit and host composition remain pending. Source-only; no verification claimed.
+- [x] GGOV1 canonical adapter, exact machine/terminal binding, base conversion, accepted-step checkpoint handoff and Application StudyService composition were subsequently completed under WB-129.
+- [ ] Focused tests and numerical/engineering acceptance remain in the authorized verification tranche.
+- **Disposition:** The original control-only stage foundation is preserved, but its temporary standalone-stage restriction is superseded by WB-129's unified same-stage electrical/control composition. Do not reopen the separate-stage restriction as a missing feature.
 
-## WB-126 — GGOV1 canonical adapter and accepted-step foundation — source partial 2027-01-01
+## WB-126 — GGOV1 canonical adapter and accepted-step foundation — foundation integrated; end-to-end completion superseded by WB-129
 - [x] Reconcile the existing GGOV1 parameter and six-block control implementation into the canonical generator-dynamics plugin package.
 - [x] Add explicit generator binding and turbine MW-rating to system MVA-base conversion; bind the machine to exact Core equipment and terminal-role identity.
 - [x] Add a canonical `DynamicComponent` adapter that returns same-stage system-base mechanical power and no electrical terminal outputs.
 - [x] Add detached accepted-step checkpoint/attempt/accept/reject records; rejected candidates preserve the prior checkpoint.
 - [x] Add a prepared control-only stage builder with exact state/Bus-voltage/topology provenance and a host external-input callback; no empty/fabricated network injection.
-- [ ] Implement/register an exact-version GGOV1 `DynamicComponentModelFactory` and validate the persisted configuration schema, including turbine rating, machine, terminal role, controller parameters, six initial state groups and sampled inputs.
-- [ ] Derive GGOV1 initialization from the captured Power Flow operating point; compute and verify block equilibrium residual rather than accepting caller-asserted evidence.
-- [ ] Project the exact synchronous-machine electrical power and speed deviation into the GGOV1 stage inputs; bind the accepted FSR checkpoint and sampled interval from the host.
-- [ ] Add an integrator accepted-step observer that commits candidate FSR only after the complete numerical step succeeds; rejected/failed trial stages must not mutate the checkpoint.
-- [ ] Wire control-only GGOV1 provider through Application-owned StudyService composition; support or explicitly reject mixed control-only/electrical-injection component sets without fabricating injection.
-- [ ] Add focused tests and numerical/engineering acceptance only in the separately authorized verification tranche.
-- **Disposition:** WB-126 source foundation selectively reconciled from Madhuri PR #231 into #2022. End-to-end execution is not claimed.
+- [x] Exact-version factory, persisted schema validation, Power Flow-derived equilibrium, live machine electrical power/speed projection, accepted-step observer and Application-owned StudyService composition were completed under WB-129.
+- [ ] Focused tests and numerical/OEM/plant acceptance remain pending.
+- **Disposition:** WB-126's adapter/checkpoint foundation is retained; its remaining factory/equilibrium/host tasks are superseded by WB-129 source implementation. Source fetch-back is not numerical validation.
 
 ## WB-127 — Temporary mixed-stage restriction — superseded by WB-129
 
@@ -5269,9 +5264,19 @@ A3.8.14 source integration note: Application now publishes SLDPresentationChange
 ## WB-131 — canonical switching topology in short-circuit snapshots — source reconciled 2027-01-01
 - [x] Carry the captured immutable Core `TopologySnapshot` into the detached `SequenceNetworkSnapshot` used by short-circuit execution.
 - [x] Preserve conductive switching-edge identities and validate Bus identity plus project/activation/topology provenance against the physical-conductor snapshot.
-- [ ] Reconcile exact Breaker current reconstruction and Protection Zone evidence separately; topology-edge preservation alone does not establish per-breaker current or commissioning.
+- [x] Exact Breaker terminal/pole-current reconstruction and Protection Zone commissioning evidence were subsequently implemented under WB-136; topology-edge propagation remains a separate prerequisite and no duplicate current reconstruction is required here.
 - [ ] Focused snapshot/provenance tests and authorized numerical/engineering acceptance remain pending.
 
+
+## WB-137 — rooted feeder reachability and Study-backed zone grading — source implementation 2027-01-02
+- [x] Resolve unique conducting Bus paths from the downstream side of the final ordered CT to every protected-object Bus boundary.
+- [x] Reject missing, ambiguous and alternate/meshed conducting routes; require every declared trip Breaker to be a conducting Breaker edge on the rooted path.
+- [x] Add immutable scenario-bound ANSI 51/51N primary/backup CTI records and native Protection Zone authoring support.
+- [x] Bind each time-grading relationship to exactly one current Protection Study CoordinationGrade; validate study/project/activation/topology provenance, actual operating times, required CTI and available CTI.
+- [x] Require all inverse-time zone members to participate in grading and each declared pair to be covered across all current fault scenarios.
+- [ ] Manufacturer/test timing-envelope tolerance acceptance and broader engineering selectivity acceptance remain pending.
+- [ ] Focused topology/protection tests and authorized save/reopen, undo/redo, GUI, accessibility, numerical and engineering acceptance remain pending.
+- **Disposition:** dependent source contribution on current #2022 head; no tests or operational acceptance claimed.
 
 ## WB-136 — Protection Zone end-to-end commissioning — source reconciled 2027-01-01
 - [x] Preserve ideal Breaker pole paths in phase-domain admittance preparation as explicit MNA constraints and extract exact pole-current evidence rather than substituting adjacent branch currents.
