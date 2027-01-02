@@ -25,6 +25,7 @@ from core.analysis.dynamic_model_association import (
     DynamicComponentModelRegistry,
 )
 from core.application.project import ProjectContext
+from core.application.transformer_profiles import TransformerProfileCollection
 from core.application.configuration_review import ConfigurationReviewRecord
 from core.cad.drawing_register import DrawingRegister
 from core.measurement.project_instrumentation import ProjectInstrumentationCollection, validate_instrumentation_targets
@@ -119,6 +120,7 @@ class LoadedProject:
     drawing_register: DrawingRegister | None = None
     dynamic_component_models: tuple[DynamicComponentModelAssociation, ...] = ()
     tcc_configuration: TCCProjectConfiguration | None = None
+    transformer_profiles: TransformerProfileCollection | None = None
 
 
 def _reject_duplicate_json_object_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -483,6 +485,9 @@ class ProjectPersistenceService:
             project_history=project_history,
             project_history_archive=project_history_archive,
             tcc_configuration=TCCProjectConfiguration.from_dict(project["tcc_configuration"]),
+            transformer_profiles=TransformerProfileCollection.from_mapping(
+                project["transformer_profiles"], project_id=project_id, activation_generation=1
+            ),
         )
 
     def duplicate_project(
@@ -696,7 +701,8 @@ class ProjectPersistenceService:
              control_fbd_layout: Mapping[str, Any] | None = None,
              project_history: ProjectHistoryRecord | None = None,
              project_history_archive: ProjectHistoryArchive | None = None,
-             history_parent_revision_ids: tuple[str, ...] | None = None) -> ProjectHistoryArchive:
+             history_parent_revision_ids: tuple[str, ...] | None = None,
+             transformer_profiles: TransformerProfileCollection | None = None) -> ProjectHistoryArchive:
         if path is None:
             path = presentation
             presentation = None
@@ -704,6 +710,16 @@ class ProjectPersistenceService:
             raise TypeError("path is required.")
         if not isinstance(context, ProjectContext):
             raise TypeError("context must be a ProjectContext.")
+        if transformer_profiles is None:
+            transformer_profiles = TransformerProfileCollection.empty(context.project_id, 1)
+        if not isinstance(transformer_profiles, TransformerProfileCollection):
+            raise TypeError("transformer_profiles must be a TransformerProfileCollection.")
+        if transformer_profiles.project_id != context.project_id:
+            raise ProjectPersistenceError("Transformer profile collection project_id does not match the project being saved.")
+        try:
+            transformer_profiles.validate_network(network)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid transformer profile/Core identity association: {exc}") from exc
         if drawing_register is None:
             drawing_register = DrawingRegister.empty(context.project_id)
         elif isinstance(drawing_register, Mapping):
@@ -1009,6 +1025,7 @@ class ProjectPersistenceService:
                 item.to_dict() for item in sorted(breaker_timing_evidence, key=lambda item: item.evidence_id)
             ],
             "tcc_configuration": tcc_configuration.to_dict(),
+            "transformer_profiles": transformer_profiles.to_mapping(),
             "engineering_reports": [
                 item.to_dict() for item in sorted(engineering_report_documents, key=lambda item: item.to_json())
             ],
@@ -1842,7 +1859,7 @@ class ProjectPersistenceService:
             "schema", "project", "network", "presentations", "dynamic_models", "dynamic_component_models",
             "measurement", "control", "control_signal_mapping", "protection", "protection_presentation",
             "draft_network", "draft_networks", "study_cases", "instrumentation_wiring", "temperature_instruments",
-            "instrumentation",
+            "instrumentation", "transformer_profiles",
             "configuration_reviews", "acquisition_profiles", "sampling_filter_profiles",
             "ct_transient_models", "ct_commissioning_evidence", "breaker_timing_evidence", "tcc_configuration", "protection_runtime_state",
             "control_fbd_layout", "control_runtime_state", "engineering_reports", "drawing_register", "history", "history_archive",
@@ -1870,6 +1887,16 @@ class ProjectPersistenceService:
                 raise ProjectPersistenceError(f"Invalid canonical project history: {exc}") from exc
         elif archive_data is not None:
             raise ProjectPersistenceError("Canonical history_archive requires a current history record.")
+
+        transformer_profiles_data = project.get("transformer_profiles")
+        if not isinstance(transformer_profiles_data, Mapping):
+            raise ProjectPersistenceError("Canonical transformer_profiles must be an object.")
+        try:
+            TransformerProfileCollection.from_mapping(
+                transformer_profiles_data, project_id=evidence_project_id, activation_generation=1
+            )
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ProjectPersistenceError(f"Invalid canonical transformer profile collection: {exc}") from exc
 
         ProjectPersistenceService._deserialize_ct_transient_models(
             project.get("ct_transient_models", [])
