@@ -82,6 +82,7 @@ class ProductionDWGPlanBuilderFactory:
 
         paired: dict[str, DrawingPlan] = {}
         delivered: set[str] = set()
+        active_profile: SymbolProfile | None = None
 
         def capture_pair(profile: SymbolProfile) -> dict[str, DrawingPlan]:
             lifecycle = application.project_lifecycle
@@ -132,23 +133,35 @@ class ProductionDWGPlanBuilderFactory:
                 "control": DrawingPlanFactory.from_snapshot(replace(control_source, export_id=export_id)),
             }
 
+        def begin_export(profile: SymbolProfile) -> None:
+            nonlocal active_profile
+            if paired or delivered:
+                raise RuntimeError("A DWG export snapshot is already active.")
+            selected_profile = profile if isinstance(profile, SymbolProfile) else SymbolProfile(profile)
+            if selected_profile is not self.symbol_profile:
+                raise ValueError("Requested symbol profile differs from the host-approved profile.")
+            paired.update(capture_pair(selected_profile))
+            active_profile = selected_profile
+
         def build(drawing_type: str, profile: SymbolProfile) -> DrawingPlan:
             if drawing_type not in {"sld", "control"}:
                 raise ValueError("Production DWG host supports separate 'sld' and 'control' plans only.")
-            profile = profile if isinstance(profile, SymbolProfile) else SymbolProfile(profile)
-            if profile is not self.symbol_profile:
-                raise ValueError("Requested symbol profile differs from the host-approved profile.")
-            if not paired or drawing_type in delivered:
-                paired.clear()
-                delivered.clear()
-                paired.update(capture_pair(profile))
-            result = paired[drawing_type]
+            selected_profile = profile if isinstance(profile, SymbolProfile) else SymbolProfile(profile)
+            if active_profile is None or selected_profile is not active_profile or drawing_type not in paired:
+                raise RuntimeError("DWG plan builder must be called inside one active export transaction.")
+            if drawing_type in delivered:
+                raise ValueError(f"Duplicate {drawing_type!r} plan request in one DWG export.")
             delivered.add(drawing_type)
-            if delivered == {"sld", "control"}:
-                paired.clear()
-                delivered.clear()
-            return result
+            return paired[drawing_type]
 
+        def end_export() -> None:
+            nonlocal active_profile
+            paired.clear()
+            delivered.clear()
+            active_profile = None
+
+        setattr(build, "begin_export", begin_export)
+        setattr(build, "end_export", end_export)
         return build
 
 
