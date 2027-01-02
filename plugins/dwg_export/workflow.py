@@ -106,18 +106,28 @@ class DWGExportWorkflow:
             raise TypeError("on_publish_rollback must be callable when supplied")
 
         plans: dict[str, DrawingPlan] = {}
-        for kind in ordered:
-            plan = self._plan_builder(kind, profile)
-            if not isinstance(plan, DrawingPlan):
-                raise TypeError(f"plan_builder({kind!r}) must return DrawingPlan")
-            if plan.drawing_types != (kind,):
-                raise ValueError(f"{kind.upper()} export requires a separate {kind!r}-only DrawingPlan")
-            if plan.symbol_profile is not profile:
-                raise ValueError(f"{kind.upper()} plan symbol profile does not match the export request")
-            metadata = metadata_by_type[kind] if isinstance(document_metadata, Mapping) else document_metadata
-            if metadata is not None:
-                plan = replace(plan, schema_version=max(plan.schema_version, 2), document_metadata=metadata)
-            plans[kind] = plan
+        begin_export = getattr(self._plan_builder, "begin_export", None)
+        end_export = getattr(self._plan_builder, "end_export", None)
+        if callable(begin_export) != callable(end_export):
+            raise TypeError("A stateful plan builder must expose both begin_export() and end_export().")
+        if callable(begin_export):
+            begin_export(profile)
+        try:
+            for kind in ordered:
+                plan = self._plan_builder(kind, profile)
+                if not isinstance(plan, DrawingPlan):
+                    raise TypeError(f"plan_builder({kind!r}) must return DrawingPlan")
+                if plan.drawing_types != (kind,):
+                    raise ValueError(f"{kind.upper()} export requires a separate {kind!r}-only DrawingPlan")
+                if plan.symbol_profile is not profile:
+                    raise ValueError(f"{kind.upper()} plan symbol profile does not match the export request")
+                metadata = metadata_by_type[kind] if isinstance(document_metadata, Mapping) else document_metadata
+                if metadata is not None:
+                    plan = replace(plan, schema_version=max(plan.schema_version, 2), document_metadata=metadata)
+                plans[kind] = plan
+        finally:
+            if callable(end_export):
+                end_export()
 
         provenance = {(plan.project_id, plan.source_revision) for plan in plans.values()}
         export_ids = {plan.export_id for plan in plans.values()}
