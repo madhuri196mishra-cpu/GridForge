@@ -549,12 +549,19 @@ def _build_application_impl(
     show_window: bool = True,
     dwg_export_configuration: DWGExportConfiguration | None = None,
     dwg_plan_builder_factory: Callable[[Application], Callable[[str, SymbolProfile], DrawingPlan]] | None = None,
+    dwg_host_composition_factory: Callable[[Application, object, SLDCanvasProjection], tuple[DWGExportConfiguration, Callable[[Application], Callable[[str, SymbolProfile], DrawingPlan]]]] | None = None,
 ) -> tuple[QApplication, MainWindow, PluginManager, WorkspaceController, UIUpdateBoundary, UILifecycle]:
+    explicit_pair = dwg_export_configuration is not None and dwg_plan_builder_factory is not None
+    host_factory = callable(dwg_host_composition_factory)
     if (dwg_export_configuration is None) != (dwg_plan_builder_factory is None):
         raise ValueError(
             "DWG export activation requires both an explicit DWGExportConfiguration "
             "and a host-owned plan-builder factory."
         )
+    if explicit_pair and host_factory:
+        raise ValueError("Supply either explicit DWG configuration/factory or dwg_host_composition_factory, not both.")
+    if dwg_host_composition_factory is not None and not host_factory:
+        raise TypeError("dwg_host_composition_factory must be callable or None.")
     if dwg_export_configuration is not None and not isinstance(
         dwg_export_configuration, DWGExportConfiguration
     ):
@@ -564,6 +571,8 @@ def _build_application_impl(
     if dwg_export_configuration is not None:
         resources["dwg_export_configuration"] = dwg_export_configuration
         resources["dwg_plan_builder_factory"] = dwg_plan_builder_factory
+    if dwg_host_composition_factory is not None:
+        resources["dwg_host_composition_factory"] = dwg_host_composition_factory
     if application_override is not None and not isinstance(application_override, Application):
         raise TypeError("application_override must be an Application or None.")
     if staging_project_id is not None and (
@@ -623,17 +632,6 @@ def _build_application_impl(
     # its existing Application-owned registration adapter; no services are cloned.
     engineering_plugin_host = EngineeringPluginHost(gridforge_application)
     resources["engineering_plugin_host"] = engineering_plugin_host
-    if dwg_export_configuration is not None:
-        # Explicit trusted activation only. The host-supplied factory must bind
-        # revision-consistent SLD/Control snapshots and reviewed CAD transforms.
-        dwg_export_plugin, dwg_export_workflow = compose_dwg_export_workflow(
-            engineering_plugin_host,
-            application=gridforge_application,
-            configuration=dwg_export_configuration,
-            plan_builder_factory=dwg_plan_builder_factory,
-        )
-        resources["dwg_export_plugin"] = dwg_export_plugin
-        resources["dwg_export_workflow"] = dwg_export_workflow
     motor_dynamics_plugin = MotorDynamicsPlugin()
     engineering_plugin_host.activate(
         motor_dynamics_plugin,
@@ -972,6 +970,29 @@ def _build_application_impl(
         workspace_controller=workspace_controller,
     )
     resources["project_workspace_lifecycle"] = project_workspace_lifecycle
+    # DWG activation waits until the canonical UI document manager and SLD
+    # projection exist, so host composition binds the exact workspace sources.
+    if dwg_host_composition_factory is not None:
+        dwg_export_configuration, dwg_plan_builder_factory = dwg_host_composition_factory(
+            gridforge_application,
+            project_workspace_lifecycle.documents,
+            sld_canvas_projection,
+        )
+        if not isinstance(dwg_export_configuration, DWGExportConfiguration):
+            raise TypeError("dwg_host_composition_factory must return DWGExportConfiguration as item 1.")
+        if not callable(dwg_plan_builder_factory):
+            raise TypeError("dwg_host_composition_factory must return a callable plan-builder factory as item 2.")
+        resources["dwg_export_configuration"] = dwg_export_configuration
+        resources["dwg_plan_builder_factory"] = dwg_plan_builder_factory
+    if dwg_export_configuration is not None:
+        dwg_export_plugin, dwg_export_workflow = compose_dwg_export_workflow(
+            engineering_plugin_host,
+            application=gridforge_application,
+            configuration=dwg_export_configuration,
+            plan_builder_factory=dwg_plan_builder_factory,
+        )
+        resources["dwg_export_plugin"] = dwg_export_plugin
+        resources["dwg_export_workflow"] = dwg_export_workflow
     # Complete the canonical controller/lifecycle graph now that the workspace
     # host exists. SLDController is created earlier because Canvas composition
     # depends on it, so lifecycle ownership is attached explicitly here.
@@ -3989,6 +4010,7 @@ def build_application(
     *,
     dwg_export_configuration: DWGExportConfiguration | None = None,
     dwg_plan_builder_factory: Callable[[Application], Callable[[str, SymbolProfile], DrawingPlan]] | None = None,
+    dwg_host_composition_factory: Callable[[Application, object, SLDCanvasProjection], tuple[DWGExportConfiguration, Callable[[Application], Callable[[str, SymbolProfile], DrawingPlan]]]] | None = None,
 ) -> tuple[QApplication, MainWindow, PluginManager, WorkspaceController, UIUpdateBoundary, UILifecycle]:
     resources: dict[str, object] = {}
     try:
@@ -3996,6 +4018,7 @@ def build_application(
             resources,
             dwg_export_configuration=dwg_export_configuration,
             dwg_plan_builder_factory=dwg_plan_builder_factory,
+            dwg_host_composition_factory=dwg_host_composition_factory,
         )
     except BaseException as startup_error:
         errors = _cleanup_startup_failure(resources)
@@ -4077,8 +4100,15 @@ def recover_application_shell(
             application_override=replacement,
             staging_project_id=f"recovery-staging-{uuid4().hex}",
             show_window=False,
-            dwg_export_configuration=current_resources.get("dwg_export_configuration"),
-            dwg_plan_builder_factory=current_resources.get("dwg_plan_builder_factory"),
+            dwg_export_configuration=(
+                None if callable(current_resources.get("dwg_host_composition_factory"))
+                else current_resources.get("dwg_export_configuration")
+            ),
+            dwg_plan_builder_factory=(
+                None if callable(current_resources.get("dwg_host_composition_factory"))
+                else current_resources.get("dwg_plan_builder_factory")
+            ),
+            dwg_host_composition_factory=current_resources.get("dwg_host_composition_factory"),
         )
         if bundle[0] is not current_app:
             raise RuntimeError("Recovery candidate did not reuse the active QApplication.")
@@ -4285,10 +4315,12 @@ def main(
     *,
     dwg_export_configuration: DWGExportConfiguration | None = None,
     dwg_plan_builder_factory: Callable[[Application], Callable[[str, SymbolProfile], DrawingPlan]] | None = None,
+    dwg_host_composition_factory: Callable[[Application, object, SLDCanvasProjection], tuple[DWGExportConfiguration, Callable[[Application], Callable[[str, SymbolProfile], DrawingPlan]]]] | None = None,
 ) -> int:
     app, window, plugin_manager, workspace_controller, ui_update_boundary, ui_lifecycle = build_application(
         dwg_export_configuration=dwg_export_configuration,
         dwg_plan_builder_factory=dwg_plan_builder_factory,
+        dwg_host_composition_factory=dwg_host_composition_factory,
     )
     resources = getattr(window, "_gridforge_resources", {})
     if not isinstance(resources, dict):
