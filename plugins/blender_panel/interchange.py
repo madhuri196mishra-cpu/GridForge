@@ -48,7 +48,7 @@ def _vector3(value: object, name: str, *, positive: bool = False) -> tuple[float
 
 def _safe_asset_path(value: str) -> str:
     path = PurePosixPath(_required_text(value, "relative_path"))
-    if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
+    if "\\\\" in value or ":" in value or "\\x00" in value or path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
         raise ValueError("asset relative_path must be a safe package-relative path")
     if path.suffix.casefold() != ".glb":
         raise ValueError("only reviewed binary glTF (.glb) assets are supported in schema v1")
@@ -66,11 +66,12 @@ class GeometryAssetReference:
     source_id: str
     source_revision: str
     review_reference: str
+    origin_reference: str
     format: str = _ASSET_FORMAT
     geometry_units: str = "m"
 
     def __post_init__(self) -> None:
-        for field in ("asset_id", "source_kind", "source_id", "source_revision", "review_reference"):
+        for field in ("asset_id", "source_kind", "source_id", "source_revision", "review_reference", "origin_reference"):
             object.__setattr__(self, field, _required_text(getattr(self, field), field))
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", self.asset_id) or self.asset_id in {".", ".."}:
             raise ValueError("asset_id must be a safe filename token")
@@ -153,9 +154,13 @@ class PanelDesignSnapshot:
             raise ValueError("placement_id values must be unique")
         if len({item.asset_id for item in assets}) != len(assets):
             raise ValueError("geometry asset IDs must be unique")
+        equipment_ids = [item.source_id for item in placements if item.source_kind == "equipment"]
+        if len(set(equipment_ids)) != len(equipment_ids):
+            raise ValueError("a canonical equipment identity may be placed only once in a panel snapshot")
         asset_ids = {item.asset_id for item in assets}
-        if any(item.asset_id not in asset_ids for item in placements):
-            raise ValueError("every placement must reference a declared geometry asset")
+        referenced_asset_ids = {item.asset_id for item in placements}
+        if referenced_asset_ids != asset_ids:
+            raise ValueError("geometry assets must be referenced by placements exactly; unused assets are not allowed")
         object.__setattr__(self, "placements", placements)
         object.__setattr__(self, "geometry_assets", assets)
 
@@ -180,6 +185,7 @@ class PanelDesignSnapshot:
                     "source_id": item.source_id,
                     "source_revision": item.source_revision,
                     "review_reference": item.review_reference,
+                    "origin_reference": item.origin_reference,
                     "format": item.format,
                     "geometry_units": item.geometry_units,
                 }
@@ -255,9 +261,10 @@ for placement in manifest["placements"]:
         for old_collection in tuple(obj.users_collection):
             old_collection.objects.unlink(obj)
         collection.objects.link(obj)
+        obj.rotation_euler = Euler((0.0, 0.0, 0.0), "XYZ")
+        obj.dimensions = tuple(float(v) / 1000.0 for v in placement["dimensions_mm"])
         obj.location = tuple(float(v) / 1000.0 for v in placement["location_mm"])
         obj.rotation_euler = Euler(tuple(math.radians(float(v)) for v in placement["rotation_degrees"]), "XYZ")
-        obj.dimensions = tuple(float(v) / 1000.0 for v in placement["dimensions_mm"])
         obj["gridforge_project_id"] = manifest["project_id"]
         obj["gridforge_panel_id"] = manifest["panel_id"]
         obj["gridforge_source_revision"] = manifest["source_revision"]
@@ -266,6 +273,10 @@ for placement in manifest["placements"]:
         obj["gridforge_source_kind"] = placement["source_kind"]
         obj["gridforge_source_id"] = placement["source_id"]
         obj["gridforge_geometry_asset_id"] = placement["asset_id"]
+        obj["gridforge_geometry_origin_reference"] = next(
+            asset["origin_reference"] for asset in manifest["geometry_assets"]
+            if asset["asset_id"] == placement["asset_id"]
+        )
         obj["gridforge_declared_dimensions_mm"] = tuple(placement["dimensions_mm"])
         obj["gridforge_mounting_interface_id"] = placement.get("mounting_interface_id") or ""
 print("GridForge panel assets imported. Blender edits are downstream visualization/design and do not update GridForge engineering data.")
