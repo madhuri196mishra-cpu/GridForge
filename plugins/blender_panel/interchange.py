@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 from typing import Any
@@ -71,6 +72,8 @@ class GeometryAssetReference:
     def __post_init__(self) -> None:
         for field in ("asset_id", "source_kind", "source_id", "source_revision", "review_reference"):
             object.__setattr__(self, field, _required_text(getattr(self, field), field))
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", self.asset_id) or self.asset_id in {".", ".."}:
+            raise ValueError("asset_id must be a safe filename token")
         if self.source_kind not in {"manufacturer_model", "engineer_authored", "approved_library"}:
             raise ValueError("source_kind must identify manufacturer_model, engineer_authored or approved_library")
         path = _safe_asset_path(self.relative_path)
@@ -138,8 +141,14 @@ class PanelDesignSnapshot:
             raise ValueError("geometry_assets must contain reviewed GeometryAssetReference records")
         if any(not isinstance(item, PanelComponentPlacement) for item in placements):
             raise TypeError("placements must contain PanelComponentPlacement records")
-        if sum(item.source_kind == "panel" and item.source_id == self.panel_id for item in placements) != 1:
+        panel_placements = [
+            item for item in placements
+            if item.source_kind == "panel" and item.source_id == self.panel_id
+        ]
+        if len(panel_placements) != 1:
             raise ValueError("exactly one placement must identify the canonical panel enclosure")
+        if panel_placements[0].dimensions_mm != self.enclosure_dimensions_mm:
+            raise ValueError("panel enclosure placement dimensions must match enclosure_dimensions_mm")
         if len({item.placement_id for item in placements}) != len(placements):
             raise ValueError("placement_id values must be unique")
         if len({item.asset_id for item in assets}) != len(assets):
@@ -240,14 +249,15 @@ for placement in manifest["placements"]:
     before = set(bpy.data.objects)
     bpy.ops.import_scene.gltf(filepath=str(assets[placement["asset_id"]]))
     imported = [obj for obj in bpy.data.objects if obj not in before]
-    if not imported:
-        fail("GLB produced no objects: " + placement["asset_id"])
+    if len(imported) != 1:
+        fail("schema v1 requires exactly one Blender object per GLB asset: " + placement["asset_id"])
     for obj in imported:
         for old_collection in tuple(obj.users_collection):
             old_collection.objects.unlink(obj)
         collection.objects.link(obj)
         obj.location = tuple(float(v) / 1000.0 for v in placement["location_mm"])
         obj.rotation_euler = Euler(tuple(math.radians(float(v)) for v in placement["rotation_degrees"]), "XYZ")
+        obj.dimensions = tuple(float(v) / 1000.0 for v in placement["dimensions_mm"])
         obj["gridforge_project_id"] = manifest["project_id"]
         obj["gridforge_panel_id"] = manifest["panel_id"]
         obj["gridforge_source_revision"] = manifest["source_revision"]
@@ -256,6 +266,7 @@ for placement in manifest["placements"]:
         obj["gridforge_source_kind"] = placement["source_kind"]
         obj["gridforge_source_id"] = placement["source_id"]
         obj["gridforge_geometry_asset_id"] = placement["asset_id"]
+        obj["gridforge_declared_dimensions_mm"] = tuple(placement["dimensions_mm"])
         obj["gridforge_mounting_interface_id"] = placement.get("mounting_interface_id") or ""
 print("GridForge panel assets imported. Blender edits are downstream visualization/design and do not update GridForge engineering data.")
 '''
