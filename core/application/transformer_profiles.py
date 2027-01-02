@@ -24,6 +24,128 @@ class TransformerProfileRecord:
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a positive integer.")
 
+    def rebind(self, activation_generation: int):
+        if isinstance(activation_generation, bool) or not isinstance(activation_generation, int) or activation_generation < 1:
+            raise ValueError("activation_generation must be a positive integer.")
+        records = tuple(TransformerProfileRecord(self.project_id, item.profile, item.revision, activation_generation)
+                        for item in self.records)
+        return TransformerProfileCollection(self.project_id, activation_generation, records, self.revision_history)
+
+
+from uuid import uuid4
+from .command import Command
+
+PUT_TRANSFORMER_PROFILE = "transformer_profile.put"
+REMOVE_TRANSFORMER_PROFILE = "transformer_profile.remove"
+
+class PutTransformerProfileCommand(Command):
+    def __init__(self, *, profile: TransformerProfile, expected_revision: int | None,
+                 project_id: str, activation_generation: int):
+        if not isinstance(profile, TransformerProfile):
+            raise TypeError("profile must be a TransformerProfile.")
+        super().__init__(command_type=PUT_TRANSFORMER_PROFILE, payload={
+            "profile": profile, "expected_revision": expected_revision,
+            "project_id": project_id, "activation_generation": activation_generation,
+        }, command_id=uuid4())
+
+class RemoveTransformerProfileCommand(Command):
+    def __init__(self, *, transformer_id: str, expected_revision: int,
+                 project_id: str, activation_generation: int):
+        if not isinstance(transformer_id, str) or not transformer_id:
+            raise ValueError("transformer_id must be canonical non-empty text.")
+        super().__init__(command_type=REMOVE_TRANSFORMER_PROFILE, payload={
+            "transformer_id": transformer_id, "expected_revision": expected_revision,
+            "project_id": project_id, "activation_generation": activation_generation,
+        }, command_id=uuid4())
+
+class TransformerProfileCommandHandlers:
+    def __init__(self, application):
+        self._application = application
+
+    def handlers(self):
+        return {
+            PUT_TRANSFORMER_PROFILE: self.put,
+            REMOVE_TRANSFORMER_PROFILE: self.remove,
+        }
+
+    def _replace(self, replacement, transaction):
+        app = self._application
+        lifecycle = app.project_lifecycle
+        current = app._transformer_profile_collection
+        project_id, generation, network = lifecycle.context.project_id, lifecycle.activation_generation, lifecycle.network
+        if current.project_id != project_id or current.activation_generation != generation:
+            raise RuntimeError("Transformer profile aggregate is outside the active project scope.")
+        app._transformer_profile_collection = replacement
+        def undo():
+            if (app.project_lifecycle.context is None
+                or app.project_lifecycle.context.project_id != project_id
+                or app.project_lifecycle.activation_generation != generation
+                or app.project_lifecycle.network is not network
+                or app._transformer_profile_collection is not replacement):
+                raise RuntimeError("Stale transformer profile undo rejected.")
+            app._transformer_profile_collection = current
+        try:
+            transaction.record_undo(undo)
+        except BaseException:
+            app._transformer_profile_collection = current
+            raise
+        return replacement
+
+    def put(self, command, _context, transaction):
+        app = self._application
+        payload = command.payload
+        lifecycle = app.project_lifecycle
+        if lifecycle.context is None or payload["project_id"] != lifecycle.context.project_id or payload["activation_generation"] != lifecycle.activation_generation:
+            raise RuntimeError("Transformer profile command belongs to a stale project activation.")
+        replacement = app._transformer_profile_collection.put(
+            payload["profile"], expected_revision=payload["expected_revision"],
+            activation_generation=lifecycle.activation_generation, network=lifecycle.network)
+        self._replace(replacement, transaction)
+        from .results import ApplicationResult
+        return ApplicationResult.success_result(message="Transformer profile revision committed.",
+            metadata={"transformer_id": payload["profile"].transformer_id,
+                      "profile_revision": replacement.get(payload["profile"].transformer_id).revision})
+
+    def remove(self, command, _context, transaction):
+        app = self._application
+        payload = command.payload
+        lifecycle = app.project_lifecycle
+        if lifecycle.context is None or payload["project_id"] != lifecycle.context.project_id or payload["activation_generation"] != lifecycle.activation_generation:
+            raise RuntimeError("Transformer profile command belongs to a stale project activation.")
+        replacement = app._transformer_profile_collection.remove(
+            payload["transformer_id"], expected_revision=payload["expected_revision"],
+            activation_generation=lifecycle.activation_generation)
+        self._replace(replacement, transaction)
+        from .results import ApplicationResult
+        return ApplicationResult.success_result(message="Transformer profile removed.",
+            metadata={"transformer_id": payload["transformer_id"]})
+
+class TransformerProfileApplicationService:
+    def __init__(self, application):
+        self._application = application
+
+    @property
+    def collection(self):
+        return self._application._transformer_profile_collection
+
+    def put(self, profile: TransformerProfile, *, expected_revision: int | None):
+        lifecycle = self._application.project_lifecycle
+        if lifecycle.context is None:
+            raise RuntimeError("Transformer profile authoring requires an active project.")
+        return self._application.execute(PutTransformerProfileCommand(
+            profile=profile, expected_revision=expected_revision,
+            project_id=lifecycle.context.project_id,
+            activation_generation=lifecycle.activation_generation))
+
+    def remove(self, transformer_id: str, *, expected_revision: int):
+        lifecycle = self._application.project_lifecycle
+        if lifecycle.context is None:
+            raise RuntimeError("Transformer profile authoring requires an active project.")
+        return self._application.execute(RemoveTransformerProfileCommand(
+            transformer_id=transformer_id, expected_revision=expected_revision,
+            project_id=lifecycle.context.project_id,
+            activation_generation=lifecycle.activation_generation))
+
     def to_mapping(self):
         return {"project_id": self.project_id, "profile_revision": self.revision,
                 "profile": self.profile.to_mapping()}
