@@ -605,6 +605,106 @@ class TopologySnapshot:
             steps=tuple(steps),
         )
 
+    def resolve_unique_bus_path(
+        self,
+        start_bus_id: str,
+        target_bus_ids: tuple[str, ...] | list[str] | set[str] | frozenset[str],
+    ) -> tuple[str, ...]:
+        """Resolve one unambiguous radial Bus path from a feeder-rooted Bus.
+
+        The search is rooted at the downstream side of the last ordered CT.
+        It does not infer current direction or use display order. Multiple
+        reachable target endpoints at the same minimum distance, or any
+        alternate route around the selected path, are rejected as ambiguous.
+        """
+        if not isinstance(start_bus_id, str) or not start_bus_id.strip():
+            raise ValueError("start_bus_id must be a canonical non-empty Bus identity.")
+        start = start_bus_id.strip()
+        if start not in self.bus_adjacency:
+            raise ValueError(f"Feeder path start Bus {start!r} is absent from this topology snapshot.")
+        if isinstance(target_bus_ids, (str, bytes)):
+            raise TypeError("target_bus_ids must be a collection of canonical Bus identities.")
+        targets = tuple(target_bus_ids)
+        if not targets or any(
+            not isinstance(value, str) or not value.strip() or value != value.strip()
+            for value in targets
+        ):
+            raise ValueError("target_bus_ids must contain canonical non-empty Bus identities.")
+        if len(targets) != len(set(targets)):
+            raise ValueError("target_bus_ids cannot contain duplicate identities.")
+        unknown = tuple(sorted(set(targets) - set(self.bus_adjacency)))
+        if unknown:
+            raise ValueError(f"Feeder path target Buses are absent from this topology snapshot: {unknown!r}.")
+        target_set = frozenset(targets)
+        if start in target_set:
+            return (start,)
+
+        from collections import deque
+
+        queue = deque([start])
+        parent: dict[str, str | None] = {start: None}
+        distance = {start: 0}
+        best_distance: int | None = None
+        reached: list[str] = []
+        while queue:
+            current = queue.popleft()
+            current_distance = distance[current]
+            if best_distance is not None and current_distance > best_distance:
+                break
+            if current in target_set:
+                best_distance = current_distance
+                reached.append(current)
+                continue
+            for neighbour in self.bus_adjacency[current]:
+                if neighbour in parent:
+                    continue
+                parent[neighbour] = current
+                distance[neighbour] = current_distance + 1
+                queue.append(neighbour)
+        if not reached:
+            raise ValueError(
+                f"No conducting Bus path exists from feeder-root downstream Bus {start!r} "
+                f"to protected-object Buses {tuple(sorted(target_set))!r}."
+            )
+        if len(reached) != 1:
+            raise ValueError(
+                "The protected object has multiple equally near feeder-root Bus endpoints; "
+                f"directional reachability is ambiguous: {tuple(sorted(reached))!r}."
+            )
+
+        target = reached[0]
+        reverse_path = []
+        current: str | None = target
+        while current is not None:
+            reverse_path.append(current)
+            current = parent[current]
+        path = tuple(reversed(reverse_path))
+
+        # A radial feeder proof must not silently choose one route through a
+        # meshed/looped network. Remove each selected edge in turn and reject
+        # if the target remains reachable by an alternative conducting route.
+        path_edges = tuple(zip(path, path[1:]))
+        for blocked_a, blocked_b in path_edges:
+            pending = deque([start])
+            visited = {start}
+            while pending and target not in visited:
+                current_bus = pending.popleft()
+                for neighbour in self.bus_adjacency[current_bus]:
+                    if (
+                        (current_bus == blocked_a and neighbour == blocked_b)
+                        or (current_bus == blocked_b and neighbour == blocked_a)
+                    ):
+                        continue
+                    if neighbour not in visited:
+                        visited.add(neighbour)
+                        pending.append(neighbour)
+            if target in visited:
+                raise ValueError(
+                    "The feeder-root to protected-object route is not unique; "
+                    f"an alternate conducting path bypasses Bus edge {(blocked_a, blocked_b)!r}."
+                )
+        return path
+
     @property
     def structural_fingerprint(self) -> str:
         """Return a revision-independent digest of canonical topology structure."""
