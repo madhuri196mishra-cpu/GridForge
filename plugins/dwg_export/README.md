@@ -357,3 +357,39 @@ are approved. Without both arguments the New DWG Export action remains
 disabled. No default ODA path, example registry, guessed coordinate transform,
 or synthetic engineering projection is installed. Runtime, ODA, GUI, recovery,
 persistence and CAD interoperability acceptance remain outstanding.
+
+
+## Canonical Application host activation
+
+`main.build_application(..., dwg_host_composition_factory=...)` now offers a
+deferred production-composition hook. The callback is invoked only after the
+canonical `ProjectWorkspaceLifecycle.documents` manager and
+`SLDCanvasProjection` have been constructed. It receives the exact
+Application, DocumentManager and SLD projection owned by that shell and
+returns the explicit `DWGExportConfiguration` plus a plan-builder factory.
+The existing Drawing Manager action then receives the configured workflow
+through the established host resource; no second UI action or export pipeline
+is introduced.
+
+Use `ui.cad.dwg_export_host.make_production_dwg_host_composition_factory`
+to bind a reviewed symbol registry, reviewed SLD/Control coordinate transforms
+and explicit Control component-to-symbol mappings. Project and active SLD
+document identities are resolved at export time, so startup and recovery do
+not require an already-open project. The callback is re-invoked with the
+replacement shell's own DocumentManager and projection during Application
+recovery.
+
+The production plan builder exposes an export-scoped begin/end boundary. The
+existing workflow captures SLD and Control plans under one project,
+activation-generation and Application-revision fence, then clears the paired
+snapshot state after plan preparation. Separate single-drawing requests cannot
+reuse a cached snapshot from a prior request.
+
+The readiness gate rejects a missing ODA executable, empty symbol catalogue
+or any unreviewed symbol definition before plugin activation. This remains
+configuration validation, not proof of CAD engineering correctness. No
+default ODA executable, reviewed symbol catalogue, coordinate transform or
+Control symbol map is provided. Production configuration remains an explicit
+deployment responsibility. Source fetch-back only; no tests/imports/
+compilation/startup/runtime/GUI/ODA/persistence/recovery/interoperability
+acceptance was run.
