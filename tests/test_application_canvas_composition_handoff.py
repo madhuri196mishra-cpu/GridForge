@@ -67,3 +67,29 @@ def test_tool_base_has_no_legacy_renderer_registry_contract() -> None:
     signature = inspect.signature(ToolBase.__init__)
     assert "renderer_registry" not in signature.parameters
     assert not hasattr(ToolBase, "get_renderer_registry")
+
+
+def test_dwg_host_composition_receives_canonical_workspace_sources_after_construction() -> None:
+    source = inspect.getsource(_build_application_impl)
+    projection = source.index("sld_canvas_projection = SLDCanvasProjection(")
+    lifecycle = source.index("project_workspace_lifecycle = ProjectWorkspaceLifecycle(")
+    host_factory = source.index("dwg_host_composition_factory(")
+    assert projection < lifecycle < host_factory
+    assert "project_workspace_lifecycle.documents" in source
+    assert "sld_canvas_projection" in source
+    assert "resources[\"dwg_export_workflow\"] = dwg_export_workflow" in source
+
+
+def test_dwg_host_composition_callback_is_preserved_across_application_recovery() -> None:
+    source = inspect.getsource(_build_application_impl)
+    assert 'current_resources.get("dwg_host_composition_factory")' in source
+    assert "dwg_host_composition_factory=dwg_host_composition_factory" in source
+    assert "dwg_host_composition_factory=current_resources.get" in source
+
+
+def test_dwg_plan_builder_transaction_is_scoped_to_one_workflow_execution() -> None:
+    from plugins.dwg_export.workflow import DWGExportWorkflow
+    source = inspect.getsource(DWGExportWorkflow.execute)
+    assert "begin_export(profile)" in source
+    assert "end_export()" in source
+    assert "finally:" in source
