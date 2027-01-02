@@ -1257,6 +1257,27 @@ class ProtectionConfigurationService:
         return tuple(components)
 
     @staticmethod
+    def _protection_zone_component_bus_ids(
+        snapshot: Any,
+        component: Any,
+    ) -> tuple[str, ...]:
+        """Project exact topology endpoints onto their canonical attached Buses."""
+        attachment_bus = {
+            (item.equipment_id, item.terminal_role): item.bus_id
+            for item in tuple(getattr(snapshot, "equipment_bus_attachments", ()))
+        }
+        bus_ids: set[str] = set()
+        for endpoint in tuple(component):
+            if endpoint.is_bus:
+                bus_ids.add(str(endpoint.bus_reference.object_id))
+            elif endpoint.is_terminal:
+                terminal = endpoint.terminal_reference
+                bus_id = attachment_bus.get((terminal.object_id, terminal.terminal_role))
+                if isinstance(bus_id, str) and bus_id:
+                    bus_ids.add(bus_id)
+        return tuple(sorted(bus_ids))
+
+    @staticmethod
     def _protection_zone_binding_component(
         resolver: ConnectivityResolver,
         binding: ProtectionMeasurementBinding,
@@ -1513,6 +1534,72 @@ class ProtectionConfigurationService:
                                  "bound_ct_ids": tuple(sorted(bound_ct_ids))},
                     )
 
+                # Continue from the downstream side of the last root-ordered
+                # CT. A component-overlap check alone cannot establish feeder
+                # direction or prove that declared trip breakers lie on the
+                # actual root-to-protected-object route.
+                downstream_component = feeder_sequence.steps[-1].exit_component
+                downstream_bus_ids = self._protection_zone_component_bus_ids(
+                    snapshot, downstream_component
+                )
+                protected_bus_ids = self._protection_zone_component_bus_ids(
+                    snapshot, protected_endpoints
+                )
+                if len(downstream_bus_ids) != 1 or not protected_bus_ids:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_FEEDER_BUS_BOUNDARY_UNAVAILABLE",
+                        message="The final ordered CT exit and protected object must resolve to explicit canonical Bus boundaries.",
+                        details={"zone_id": zone.zone_id,
+                                 "downstream_bus_ids": downstream_bus_ids,
+                                 "protected_bus_ids": protected_bus_ids},
+                    )
+                try:
+                    # A two-terminal protected Branch/Transformer has two
+                    # physical boundary Buses. Prove each exact terminal
+                    # boundary from the rooted CT exit instead of choosing
+                    # whichever terminal happens to be nearest.
+                    feeder_bus_paths = tuple(
+                        (
+                            target_bus_id,
+                            snapshot.resolve_unique_bus_path(
+                                downstream_bus_ids[0], (target_bus_id,)
+                            ),
+                        )
+                        for target_bus_id in protected_bus_ids
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_DIRECTIONAL_FEEDER_PATH_INVALID",
+                        message="A unique conducting path from the downstream side of the ordered CT feeder sequence to every protected-object Bus boundary could not be proven.",
+                        details={"zone_id": zone.zone_id,
+                                 "downstream_bus_id": downstream_bus_ids[0],
+                                 "protected_bus_ids": protected_bus_ids,
+                                 "reason": str(exc)},
+                    ) from exc
+                feeder_path_pairs = {
+                    frozenset((left, right))
+                    for _, bus_path in feeder_bus_paths
+                    for left, right in zip(bus_path, bus_path[1:])
+                }
+                feeder_path_breakers = {
+                    edge.equipment_id
+                    for edge in snapshot.conductive_edges
+                    if edge.equipment_type == "breaker"
+                    and frozenset((edge.from_bus_id, edge.to_bus_id)) in feeder_path_pairs
+                }
+                missing_path_breakers = tuple(sorted(
+                    set(zone.trip_target_ids) - feeder_path_breakers
+                ))
+                if missing_path_breakers:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_TRIP_BREAKER_OUTSIDE_FEEDER_PATH",
+                        message="Every declared Protection Zone trip Breaker must be a conducting edge on the unique feeder-root-to-protected-object path.",
+                        details={"zone_id": zone.zone_id,
+                                 "feeder_bus_paths": feeder_bus_paths,
+                                 "path_breaker_ids": tuple(sorted(feeder_path_breakers)),
+                                 "missing_trip_breaker_ids": missing_path_breakers},
+                    )
+
                 # Directional grading is explicit, pairwise and scenario-bound.
                 for grading in zone.directional_grading:
                     if grading.primary_element_id not in member_element_ids or grading.backup_element_id not in member_element_ids:
@@ -1561,6 +1648,137 @@ class ProtectionConfigurationService:
                         details={"zone_id": zone.zone_id, "project_id": active.project_id,
                                  "topology_revision": current_revision},
                     )
+                scenarios_by_id = {scenario.scenario_id: scenario for scenario in study.fault_scenarios}
+                # Bind inverse-time zone relationships to the actual,
+                # scenario-specific Protection Study CoordinationGrade. The
+                # ANSI 67 evidence above remains a separate instantaneous
+                # directional decision contract.
+                member_configurations = {
+                    item.element_id: item for item in active.elements
+                    if item.element_id in member_element_ids
+                }
+                inverse_time_members = {
+                    element_id for element_id, item in member_configurations.items()
+                    if str(item.function_code).strip().upper() in {"51", "51N"}
+                }
+                if inverse_time_members and not zone.time_grading:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_TIME_GRADING_MISSING",
+                        message="A Protection Zone containing ANSI 51/51N members requires explicit primary/backup inverse-time grading relationships.",
+                        details={"zone_id": zone.zone_id,
+                                 "inverse_time_element_ids": tuple(sorted(inverse_time_members))},
+                    )
+                if not inverse_time_members and zone.time_grading:
+                    raise DomainError(
+                        code="PROTECTION_ZONE_TIME_GRADING_FUNCTION_INVALID",
+                        message="Inverse-time CTI relationships may only reference configured ANSI 51/51N Protection functions.",
+                        details={"zone_id": zone.zone_id},
+                    )
+                time_grade_keys: set[tuple[str, str, str]] = set()
+                for relationship in zone.time_grading:
+                    key = (relationship.primary_element_id, relationship.backup_element_id, relationship.scenario_id)
+                    if key in time_grade_keys:
+                        raise DomainError(
+                            code="PROTECTION_ZONE_TIME_GRADING_DUPLICATE",
+                            message="Duplicate inverse-time primary/backup/scenario relationship.",
+                            details={"zone_id": zone.zone_id, "relationship": key},
+                        )
+                    time_grade_keys.add(key)
+                    if relationship.primary_element_id not in inverse_time_members or relationship.backup_element_id not in inverse_time_members:
+                        raise DomainError(
+                            code="PROTECTION_ZONE_TIME_GRADING_MEMBER_INVALID",
+                            message="Both primary and backup members of a time-grading relationship must be configured ANSI 51/51N functions in this zone.",
+                            details={"zone_id": zone.zone_id,
+                                     "primary_element_id": relationship.primary_element_id,
+                                     "backup_element_id": relationship.backup_element_id},
+                        )
+                    if (
+                        relationship.study_id != str(study.study_id)
+                        or relationship.project_id != active.project_id
+                        or relationship.activation_generation != study.activation_generation
+                        or relationship.topology_revision != current_revision
+                    ):
+                        raise DomainError(
+                            code="PROTECTION_ZONE_TIME_GRADING_PROVENANCE_STALE",
+                            message="Inverse-time grading evidence must match the active project, activation, Protection Study and topology revision.",
+                            details={"zone_id": zone.zone_id, "evidence_id": relationship.evidence_id},
+                        )
+                    scenario_result = scenarios_by_id.get(relationship.scenario_id)
+                    if scenario_result is None or not scenario_result.relay_evaluation_completed or scenario_result.coordination_report is None:
+                        raise DomainError(
+                            code="PROTECTION_ZONE_TIME_GRADING_SCENARIO_UNAVAILABLE",
+                            message="Inverse-time grading requires a completed coordination report for the exact fault scenario.",
+                            details={"zone_id": zone.zone_id, "scenario_id": relationship.scenario_id},
+                        )
+                    matching_grades = tuple(
+                        grade for grade in scenario_result.coordination_report.grades
+                        if grade.downstream_function_id == relationship.primary_element_id
+                        and grade.upstream_function_id == relationship.backup_element_id
+                        and grade.scenario_id == relationship.scenario_id
+                    )
+                    if len(matching_grades) != 1:
+                        raise DomainError(
+                            code="PROTECTION_ZONE_TIME_GRADING_STUDY_GRADE_MISSING",
+                            message="The Protection Study must contain exactly one authoritative IEC/IEEE CoordinationGrade for the declared primary/backup pair and scenario.",
+                            details={"zone_id": zone.zone_id, "scenario_id": relationship.scenario_id,
+                                     "primary_element_id": relationship.primary_element_id,
+                                     "backup_element_id": relationship.backup_element_id,
+                                     "matching_grades": len(matching_grades)},
+                        )
+                    grade = matching_grades[0]
+                    expected_evidence_id = (
+                        f"protection-study-cti:{study.study_id}:{relationship.scenario_id}:"
+                        f"{relationship.primary_element_id}:{relationship.backup_element_id}"
+                    )
+                    if (
+                        grade.status != "COORDINATED"
+                        or grade.available_cti_s is None
+                        or grade.downstream_operating_time_s is None
+                        or grade.upstream_operating_time_s is None
+                        or relationship.evidence_id != expected_evidence_id
+                        or abs(grade.required_cti_s - relationship.required_cti_s) > 1e-9
+                        or abs(grade.available_cti_s - relationship.evaluated_cti_s) > 1e-9
+                        or grade.available_cti_s < grade.required_cti_s
+                    ):
+                        raise DomainError(
+                            code="PROTECTION_ZONE_TIME_GRADING_EVIDENCE_MISMATCH",
+                            message="Persisted inverse-time grading must exactly match a coordinated, evaluable Protection Study grade and its required/available CTI.",
+                            details={"zone_id": zone.zone_id, "scenario_id": relationship.scenario_id,
+                                     "evidence_id": relationship.evidence_id,
+                                     "expected_evidence_id": expected_evidence_id,
+                                     "study_grade_status": grade.status,
+                                     "study_available_cti_s": grade.available_cti_s,
+                                     "persisted_available_cti_s": relationship.evaluated_cti_s,
+                                     "study_required_cti_s": grade.required_cti_s,
+                                     "persisted_required_cti_s": relationship.required_cti_s},
+                        )
+
+                time_grade_pairs = {
+                    (item.primary_element_id, item.backup_element_id)
+                    for item in zone.time_grading
+                }
+                if inverse_time_members:
+                    covered_time_members = {
+                        element_id
+                        for primary, backup in time_grade_pairs
+                        for element_id in (primary, backup)
+                    }
+                    expected_time_keys = {
+                        (primary, backup, scenario.scenario_id)
+                        for primary, backup in time_grade_pairs
+                        for scenario in study.fault_scenarios
+                    }
+                    if covered_time_members != inverse_time_members or time_grade_keys != expected_time_keys:
+                        raise DomainError(
+                            code="PROTECTION_ZONE_TIME_GRADING_COVERAGE_INVALID",
+                            message="Every ANSI 51/51N zone member must participate in an explicit primary/backup relationship, with one authoritative CTI grade for every current Protection Study fault scenario.",
+                            details={"zone_id": zone.zone_id,
+                                     "inverse_time_member_ids": tuple(sorted(inverse_time_members)),
+                                     "covered_member_ids": tuple(sorted(covered_time_members)),
+                                     "expected_pair_scenario_keys": tuple(sorted(expected_time_keys)),
+                                     "actual_pair_scenario_keys": tuple(sorted(time_grade_keys))},
+                        )
+
                 # ANSI 67 is an instantaneous directional element in this
                 # contract. Do not pretend the 51/51N inverse-time CTI grader
                 # produced a time margin for two ANSI 67 functions.
