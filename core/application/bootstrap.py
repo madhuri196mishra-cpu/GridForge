@@ -60,6 +60,7 @@ from core.solver.power_flow.result import PowerFlowResult
 from core.solver.short_circuit.fault_types import FaultType
 
 from .application import Application
+from .transformer_profiles import (TransformerProfileCollection, TransformerProfileCommandHandlers, TransformerProfileApplicationService)
 from .commissioning_authorization import OrganisationalCommissioningIdentityProvider
 from .ct_transient_commands import CTTransientModelApplicationService, CTTransientModelCommandHandler
 from .ct_commissioning import (
@@ -1156,6 +1157,12 @@ def create_application(
         project_instrumentation_service=project_instrumentation_service,
         commissioning_identity_provider=commissioning_identity_provider,
     )
+    application._transformer_profile_collection = (
+        TransformerProfileCollection.empty(initial_context.project_id, 1) if initial_context is not None else None
+    )
+    for command_type, handler in TransformerProfileCommandHandlers(application).handlers().items():
+        command_manager.register_handler(command_type, handler)
+    application.transformer_profile_service = TransformerProfileApplicationService(application)
     application.transformer_differential_association_lifecycle = transformer_association_lifecycle_service
     application.transformer_differential_association = TransformerDifferentialAssociationCommandService(
         execute=application.execute,
@@ -1649,6 +1656,7 @@ def create_application(
         previous_ct_commissioning_evidence = ct_commissioning_evidence_manager.export_records()
         previous_breaker_timing_evidence = breaker_timing_evidence_manager.export_records()
         previous_tcc_configuration = application.tcc_device_configuration_service.configuration
+        previous_transformer_profiles = getattr(application, "_transformer_profile_collection", None)
         previous_ct_transient_scope = active_ct_transient_scope
         previous_acquisition_registry_state = acquisition_profile_registry.snapshot_state()
         previous_sampled_signal_state = sampled_signal_conditioning_service.snapshot_state()
@@ -1724,6 +1732,7 @@ def create_application(
                 previous_tcc_configuration,
                 activation_generation=previous_lifecycle_generation if previous_lifecycle_context is not None else 0,
             )
+            application._transformer_profile_collection = previous_transformer_profiles
             active_ct_transient_scope = previous_ct_transient_scope
             acquisition_profile_registry.restore_state(previous_acquisition_registry_state)
             sampled_signal_conditioning_service.restore_state(previous_sampled_signal_state)
@@ -1789,6 +1798,12 @@ def create_application(
                 candidate_tcc_configuration,
                 activation_generation=generation,
             )
+            if context is None:
+                application._transformer_profile_collection = None
+            elif loaded is not None and loaded.transformer_profiles is not None:
+                application._transformer_profile_collection = loaded.transformer_profiles.rebind(generation)
+            else:
+                application._transformer_profile_collection = TransformerProfileCollection.empty(context.project_id, generation)
             active_ct_transient_scope = (
                 (context.project_id, generation) if context is not None else None
             )
@@ -2271,6 +2286,7 @@ def create_application(
             project_history_archive=project_history_archive,
             history_parent_revision_ids=history_parent_revision_ids,
             drawing_register=drawing_register,
+            transformer_profiles=application._transformer_profile_collection,
             engineering_report_documents=tuple(
                 item for item in application.read_engineering_report_catalog(include_stale=True)
                 if item.project_id == context.project_id
