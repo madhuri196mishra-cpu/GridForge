@@ -138,8 +138,15 @@ class ProductionDWGPlanBuilderFactory:
             if paired or delivered:
                 raise RuntimeError("A DWG export snapshot is already active.")
             selected_profile = profile if isinstance(profile, SymbolProfile) else SymbolProfile(profile)
-            if selected_profile is not self.symbol_profile:
-                raise ValueError("Requested symbol profile differs from the host-approved profile.")
+            reviewed_profiles = {
+                item.profile
+                for item in self.symbol_registry.definitions()
+                if item.review_status == "reviewed"
+            }
+            if selected_profile not in reviewed_profiles:
+                raise ValueError(
+                    f"No reviewed symbol definitions are available for profile {selected_profile.value!r}."
+                )
             paired.update(capture_pair(selected_profile))
             active_profile = selected_profile
 
