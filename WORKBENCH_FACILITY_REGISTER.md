@@ -1296,3 +1296,10 @@ This addendum supersedes the stale #1696-era baseline and the earlier #2022 ance
 - Studies: WB-129 GGOV1 exact factory, Power Flow equilibrium, unified DAE stage and accepted-step feedback are source-implemented. Numerical, rollback and OEM/plant acceptance remain open.
 
 **Verification boundary:** source fetch-back and static inspection only. No tests/imports/compilation/CI/workflows/startup/runtime/GUI/numerical/field acceptance was performed. No facility is newly marked accepted.
+
+
+## WB-137 — rooted feeder reachability and Study-backed Zone grading — 2027-01-02
+- Added a canonical unique Bus-path resolver to immutable Core TopologySnapshot, starting from the downstream side of the final ordered CT and checking every protected-object Bus boundary. Missing, ambiguous and alternate/meshed routes fail closed.
+- Protection Zone commissioning requires every declared trip Breaker to be a conducting Breaker edge on the rooted path.
+- Added immutable ANSI 51/51N primary/backup CTI evidence and native Protection Zone authoring fields. Application commissioning binds each pair/scenario to the exact current Protection Study CoordinationGrade, verifies actual operating times, required/available CTI and project/activation/study/topology provenance, and requires full pair/scenario coverage.
+- ANSI 67 instantaneous directional phasor evidence and WB-136 Breaker pole-current/duty evidence remain separate authorities. Manufacturer/test timing-envelope tolerance and broader engineering acceptance remain pending. Source-only; no tests or runtime checks were run.
