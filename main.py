@@ -4100,8 +4100,14 @@ def recover_application_shell(
             application_override=replacement,
             staging_project_id=f"recovery-staging-{uuid4().hex}",
             show_window=False,
-            dwg_export_configuration=current_resources.get("dwg_export_configuration"),
-            dwg_plan_builder_factory=current_resources.get("dwg_plan_builder_factory"),
+            dwg_export_configuration=(
+                None if callable(current_resources.get("dwg_host_composition_factory"))
+                else current_resources.get("dwg_export_configuration")
+            ),
+            dwg_plan_builder_factory=(
+                None if callable(current_resources.get("dwg_host_composition_factory"))
+                else current_resources.get("dwg_plan_builder_factory")
+            ),
             dwg_host_composition_factory=current_resources.get("dwg_host_composition_factory"),
         )
         if bundle[0] is not current_app:
