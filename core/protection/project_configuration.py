@@ -414,6 +414,63 @@ class ProtectionZoneDirectionalGrading:
 
 
 @dataclass(frozen=True, slots=True)
+class ProtectionZoneTimeGrading:
+    """Scenario-bound IEC/IEEE inverse-time primary/backup CTI evidence."""
+
+    primary_element_id: str
+    backup_element_id: str
+    study_id: str
+    project_id: str
+    activation_generation: int
+    scenario_id: str
+    topology_revision: int
+    required_cti_s: float
+    evaluated_cti_s: float
+    evidence_id: str
+
+    def __post_init__(self) -> None:
+        for name in ("primary_element_id", "backup_element_id", "study_id",
+                     "project_id", "scenario_id", "evidence_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a canonical non-empty identity.")
+        if self.primary_element_id == self.backup_element_id:
+            raise ValueError("Primary and backup inverse-time functions must be different.")
+        for name in ("activation_generation", "topology_revision"):
+            value = getattr(self, name)
+            minimum = 1 if name == "activation_generation" else 0
+            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                raise ValueError(f"{name} must be an integer >= {minimum}.")
+        for name in ("required_cti_s", "evaluated_cti_s"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and non-negative.")
+            object.__setattr__(self, name, float(value))
+        if self.evaluated_cti_s < self.required_cti_s:
+            raise ValueError("Evaluated CTI is below the required minimum.")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "primary_element_id": self.primary_element_id,
+            "backup_element_id": self.backup_element_id,
+            "study_id": self.study_id,
+            "project_id": self.project_id,
+            "activation_generation": self.activation_generation,
+            "scenario_id": self.scenario_id,
+            "topology_revision": self.topology_revision,
+            "required_cti_s": self.required_cti_s,
+            "evaluated_cti_s": self.evaluated_cti_s,
+            "evidence_id": self.evidence_id,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "ProtectionZoneTimeGrading":
+        if not isinstance(data, Mapping):
+            raise TypeError("time grading evidence must be a mapping.")
+        return cls(**dict(data))
+
+
+@dataclass(frozen=True, slots=True)
 class ProtectionZoneDirectionalOperatingEvidence:
     """Scenario-bound ANSI 67 decision and its actual polarizing phasor proof."""
     element_id: str
@@ -733,6 +790,7 @@ class ProtectionZoneConfiguration:
     metadata: Mapping[str, Any] = field(default_factory=dict)
     # Appended after the legacy positional fields to preserve constructor compatibility.
     directional_operating_evidence: tuple[ProtectionZoneDirectionalOperatingEvidence, ...] = ()
+    time_grading: tuple[ProtectionZoneTimeGrading, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("zone_id", "project_id", "protected_object_id"):
@@ -770,6 +828,12 @@ class ProtectionZoneConfiguration:
         if len({(item.element_id, item.scenario_id) for item in operating}) != len(operating):
             raise ValueError("directional_operating_evidence cannot contain duplicate element/scenario records.")
         object.__setattr__(self, "directional_operating_evidence", operating)
+        time_grading = tuple(self.time_grading)
+        if any(not isinstance(item, ProtectionZoneTimeGrading) for item in time_grading):
+            raise TypeError("time_grading must contain ProtectionZoneTimeGrading records.")
+        if len({(item.primary_element_id, item.backup_element_id, item.scenario_id) for item in time_grading}) != len(time_grading):
+            raise ValueError("time_grading cannot contain duplicate primary/backup/scenario relationships.")
+        object.__setattr__(self, "time_grading", time_grading)
         duty = tuple(self.breaker_duty_evidence)
         if any(not isinstance(item, BreakerInterruptingDutyEvidence) for item in duty):
             raise TypeError("breaker_duty_evidence must contain BreakerInterruptingDutyEvidence records.")
@@ -812,6 +876,7 @@ class ProtectionZoneConfiguration:
             "expected_ct_sequence_ids": list(self.expected_ct_sequence_ids),
             "directional_grading": [item.to_dict() for item in self.directional_grading],
             "directional_operating_evidence": [item.to_dict() for item in self.directional_operating_evidence],
+            "time_grading": [item.to_dict() for item in self.time_grading],
             "breaker_duty_evidence": [item.to_dict() for item in self.breaker_duty_evidence],
             "enabled": self.enabled,
             "commissioned": self.commissioned,
@@ -836,6 +901,7 @@ class ProtectionZoneConfiguration:
             expected_ct_sequence_ids=tuple(data.get("expected_ct_sequence_ids", ())),
             directional_grading=tuple(ProtectionZoneDirectionalGrading.from_dict(item) for item in data.get("directional_grading", ())),
             directional_operating_evidence=tuple(ProtectionZoneDirectionalOperatingEvidence.from_dict(item) for item in data.get("directional_operating_evidence", ())),
+            time_grading=tuple(ProtectionZoneTimeGrading.from_dict(item) for item in data.get("time_grading", ())),
             breaker_duty_evidence=tuple(BreakerInterruptingDutyEvidence.from_dict(item) for item in data.get("breaker_duty_evidence", ())),
             enabled=data.get("enabled", False),
             commissioned=data.get("commissioned", False),
@@ -1301,4 +1367,4 @@ class ProtectionProjectConfiguration:
         return result
 
 
-__all__ = ["ProtectionFunctionConfiguration", "DifferentialProtectionSchemeConfiguration", "ProtectionZoneDirectionalGrading", "ProtectionZoneDirectionalOperatingEvidence", "BreakerInterruptingDutyEvidence", "ProtectionZoneConfiguration", "ProtectionProjectConfiguration", "ProtectionProjectConfigurationSnapshot"]
+__all__ = ["ProtectionFunctionConfiguration", "DifferentialProtectionSchemeConfiguration", "ProtectionZoneDirectionalGrading", "ProtectionZoneDirectionalOperatingEvidence", "ProtectionZoneTimeGrading", "BreakerInterruptingDutyEvidence", "ProtectionZoneConfiguration", "ProtectionProjectConfiguration", "ProtectionProjectConfigurationSnapshot"]
