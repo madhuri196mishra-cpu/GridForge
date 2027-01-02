@@ -28,7 +28,10 @@ from .sld_entity_builder import SLDNodeEntityBuilder
 from .validation import DrawingPlanValidationError, validate_drawing_plan
 from .backends import ODAFileConverterBackend
 from .plugin import DWGExportConfiguration, DWGExportPlugin, PLUGIN_DESCRIPTOR
-from .composition import PlanBuilderFactory, compose_dwg_export_workflow
+from .composition import (
+    DWGHostReadiness, PlanBuilderFactory, compose_dwg_export_workflow,
+    inspect_dwg_host_readiness,
+)
 
 __all__ = [
     "DrawingDocumentMetadata", "DrawingSheet", "DrawingEntity", "DrawingPlan", "SymbolProfile", "drawing_plan_to_dict",
@@ -45,5 +48,6 @@ __all__ = [
     "ApplicationDrawingSnapshotAdapter", "ApplicationDrawingRegisterAdapter", "SLDProjectionDrawingSnapshotAdapter", "ControlProjectionDrawingSnapshotAdapter", "ControlDrawingEntityBuilder", "ControlDrawingLayout", "SLDCoordinateTransform", "ControlCoordinateTransform",
     "SLDNodeEntityBuilder", "ODAFileConverterBackend",
     "DWGExportConfiguration", "DWGExportPlugin", "PLUGIN_DESCRIPTOR",
-    "PlanBuilderFactory", "compose_dwg_export_workflow",
+    "DWGHostReadiness", "PlanBuilderFactory", "compose_dwg_export_workflow",
+    "inspect_dwg_host_readiness",
 ]
