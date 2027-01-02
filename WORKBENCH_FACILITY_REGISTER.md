@@ -1413,3 +1413,10 @@ The live branch comparison for `balance/engineering-workbench-continuation-2026-
 - Instrumentation schedule export now exposes accessible status/action metadata and non-modal success/failure feedback while preserving atomic publication and no-overwrite semantics.
 - Transient playback operation/timer failures now stop safely and retain actionable status plus technical detail without discarding the selected result.
 - Shared workbench remains PARTIAL; report lifecycle, diagnostic routing, message arbitration and GUI/accessibility acceptance remain outstanding. Source fetch-back only.
+
+
+### WB-142 Transformer profile project integration — 2027-01-02
+- Profile serialization, Application aggregate/revision lineage, command-based authoring, canonical project schema migration/save/load and lifecycle activation fencing implemented in the WB-142 contribution branch.
+- Active telemetry ingress now requires the matching authored profile and exact Core transformer/winding catalogue identity.
+- Status remains PARTIAL pending persistent measurement bindings, adapter health/provider registry, full commissioning/qualification, monitoring UI/reporting and engineering acceptance.
+- Audit: audit/WB-142_TRANSFORMER_PROFILE_PROJECT_INTEGRATION_2027-01-02.md.
