@@ -5523,3 +5523,13 @@ Source fetch-back only. No tests/imports/compilation/CI/workflows/startup/runtim
 **Still OPEN / not implemented:** transformer profile persistence/revision, catalogue authoring, sensor installation/binding UI, adapter registration/health lifecycle, channel provisioning/update/removal and dependent consumer invalidation, full monitoring UI/reporting. Core MeasurementChannel rejects Boolean raw values; digital Boolean transformer points require a deliberate Core measurement-domain contract change and are not coerced. Save/reopen, project-switch, rollback, GUI and engineering acceptance pending.
 
 **Next:** complete transformer profile/catalogue and source-installation lifecycle through Application-owned commands/read models, then adapter health and qualified MeasurementChannel provisioning.
+
+## 2027-01-02 — A3.27 temperature commissioning command contract repair
+
+- [x] Reconcile the #2022 Application/service imports with the canonical temperature command module.
+- [x] Add the missing typed APPEND_TEMPERATURE_COMMISSIONING_RECORD command and immutable payload contract (expected inventory identity, commissioning record, project ID and activation generation).
+- [x] Keep the append command non-reversible; committed approval/revocation history is never erased or replayed by generic undo/redo. Transaction rollback remains owned by TemperatureInstrumentService before commit.
+- [x] Export the command constant and type consumed by Application and TemperatureInstrumentService.
+- [x] Preserve the existing organisational authorization, evidence fingerprinting, append-only inventory history and A3.26 fail-closed qualification path; no parallel commissioning authority introduced.
+- [ ] Execute authorized import, command lifecycle, persistence, undo/redo, project-switch and Control qualification tests; runtime/GUI/engineer acceptance remains separate.
+- **Verification:** command and register source fetch-back confirmed; branch is based on #2022 head 27df542287bd0c7eb0f4bc69404043eecf60071c. No tests, imports, compilation, CI, runtime or GUI checks run.
