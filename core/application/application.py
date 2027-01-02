@@ -2169,6 +2169,25 @@ class Application:
             transformer_id = str(getattr(snapshot, "equipment_id", "")).strip()
             if not transformer_id:
                 raise ValueError("Transformer telemetry snapshot must identify one canonical Core transformer.")
+            profiles = getattr(self, "_transformer_profile_collection", None)
+            if (
+                profiles is None
+                or profiles.project_id != project_id
+                or profiles.activation_generation != generation
+            ):
+                raise RuntimeError("Transformer profile collection is not bound to the active project activation.")
+            profile_record = profiles.get(transformer_id)
+            if profile_record is None:
+                raise ValueError(f"Transformer {transformer_id!r} has no authored construction profile.")
+            from plugins.transformer.profile import validate_transformer_profile_windings
+            core_transformer = lifecycle.network.get_by_identity(transformer_id)
+            validate_transformer_profile_windings(profile_record.profile, core_transformer)
+            for point in tuple(catalogue):
+                if getattr(point, "equipment_id", None) != transformer_id:
+                    raise ValueError("Transformer telemetry catalogue contains a different equipment identity.")
+                winding_id = getattr(point, "winding_id", None)
+                if winding_id is not None and winding_id not in profile_record.profile.winding_ids:
+                    raise ValueError("Transformer telemetry catalogue references a winding outside the authored profile.")
             transformer_matches = tuple(
                 item for item in self.read_network().elements
                 if str(getattr(item, "element_type", "")).strip().casefold() == "transformer"
