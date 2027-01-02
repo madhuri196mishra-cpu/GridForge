@@ -2182,7 +2182,8 @@ class Application:
             from plugins.transformer.profile import validate_transformer_profile_windings
             core_transformer = lifecycle.network.get_by_identity(transformer_id)
             validate_transformer_profile_windings(profile_record.profile, core_transformer)
-            for point in tuple(catalogue):
+            catalogue = tuple(catalogue)
+            for point in catalogue:
                 if getattr(point, "equipment_id", None) != transformer_id:
                     raise ValueError("Transformer telemetry catalogue contains a different equipment identity.")
                 winding_id = getattr(point, "winding_id", None)
